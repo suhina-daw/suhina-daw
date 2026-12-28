@@ -64,13 +64,6 @@ struct Place {
     width: f32,
 }
 
-/// The first of the buses and FX tracks the project ends with, docked in the views or not.
-fn tail(grid: &TrackGrid) -> Option<TrackId> {
-    let free = |c: &Column| c.parent.is_none() && matches!(c.kind, ColumnKind::Bus | ColumnKind::Return);
-    let last = grid.columns.iter().rposition(|c| !free(c))?;
-    grid.columns.get(last + 1).map(|c| c.track)
-}
-
 /// Every strip but Main's, left to right in the project's order, with a gap where only buses and
 /// FX tracks follow.
 /// `hidden` are the tracks folded away in a group. The returns are
@@ -78,7 +71,7 @@ fn tail(grid: &TrackGrid) -> Option<TrackId> {
 fn places(grid: &TrackGrid, hidden: &std::collections::BTreeSet<TrackId>, returns: f32) -> (Vec<Place>, f32) {
     let mut left = 0.0;
     let mut places = Vec::new();
-    let tail = tail(grid);
+    let tail = grid.last_run().map(|c| c.track);
     for (column, c) in grid.columns.iter().enumerate().filter(|(_, c)| !hidden.contains(&c.track)) {
         // One gap, where the tracks end.
         if tail == Some(c.track) {
@@ -178,7 +171,7 @@ pub fn show(ui: &mut Ui, grid: &TrackGrid, state: &mut SessionViewState, actions
             probe.offer(Rect::from_x_y_ranges(*span, area.y_range()).intersect(row), DropTarget::Track(column.track));
         }
     }
-    move_track(ui, &clipped, area, &spans, &tracks, state, actions);
+    move_track(ui, &clipped, Rect::from_x_y_ranges(row.x_range(), area.y_range()), &spans, &tracks, state, actions);
 
     // Main, fixed at the right edge.
     painter.vline(main_x - 0.5, area.y_range(), theme::hairline(band_line));
@@ -244,8 +237,9 @@ fn scroll(ui: &Ui, row: Rect, (places, width): (&[Place], f32), grid: &TrackGrid
     state.panel.scroll = state.panel.scroll.clamp(0.0, (width - row.width()).max(0.0));
 }
 
-/// Marks where a header dragged over the strips would put its track, and moves it there when it
-/// is let go (`track.moveTo`), within the places the track order allows.
+/// Marks where a strip dragged over the others would put its track, and moves it there when it
+/// is let go (`track.moveTo`), within the places the track order allows. Past the last strip, and over
+/// Main, is the end of the list.
 fn move_track(
     ui: &Ui,
     painter: &egui::Painter,
@@ -255,30 +249,29 @@ fn move_track(
     state: &mut SessionViewState,
     actions: &mut Vec<Action>,
 ) {
-    let target_of = |x: f32| {
-        spans.iter().find(|(_, span)| span.contains(x)).map(|(column, span)| {
-            let fraction = (x - span.min) / span.span().max(1.0);
-            (*column, *span, nesting::Placement::at(fraction, column.kind == ColumnKind::Group))
-        })
+    let at: Vec<(TrackId, egui::Rangef)> = spans.iter().map(|(column, span)| (column.track, *span)).collect();
+    let landing = |dragged: &[TrackId], x: f32| {
+        if x <= area.right()
+            && let Some(found) = nesting::column_drop(&tracks.places, dragged, &at, x)
+        {
+            return Some(found);
+        }
+        let last = at.last().map_or(area.left(), |(_, span)| span.max);
+        let end = nesting::end_drop(&tracks.places, dragged, true).filter(|_| x > last.min(area.right()))?;
+        // Beside the FX tracks at the edge, or a gap away from the tracks where there are none.
+        let after = nesting::column_end(&tracks.places, end.after, &at).unwrap_or(last);
+        let first = end.edge && !tracks.places.iter().any(|p| p.docked);
+        let line = after + if first { BUS_GAP } else { 0.5 };
+        Some((nesting::Mark::Line(line.min(area.right() - 1.0)), end.action))
     };
     if let Some(dragged) = &state.track_drag
         && let Some(pointer) = ui.ctx().pointer_interact_pos()
-        && let Some((column, span, placement)) = target_of(pointer.x)
-        && nesting::drop_action(&tracks.places, &dragged.tracks, column.track, placement).is_some()
+        && let Some((mark, _)) = landing(&dragged.tracks, pointer.x)
     {
-        if placement == nesting::Placement::Inside {
-            let color = DROP_TARGET.attribute("kind", "area").look().color();
-            let target = Rect::from_x_y_ranges(span, area.y_range());
-            painter.rect_stroke(target.shrink(1.0), 0.0, egui::Stroke::new(2.0, color), StrokeKind::Inside);
-        } else {
-            let x = if placement == nesting::Placement::After { span.max + 0.5 } else { span.min - 0.5 };
-            let color = DROP_TARGET.attribute("kind", "insert").look().color();
-            painter.vline(x, area.y_range(), egui::Stroke::new(2.0, color));
-        }
+        nesting::paint_column_drop(painter, area, mark);
     }
     if let Some((dragged, x)) = state.track_drop.take()
-        && let Some((column, _, placement)) = target_of(x)
-        && let Some(action) = nesting::drop_action(&tracks.places, &dragged.tracks, column.track, placement)
+        && let Some((_, action)) = landing(&dragged.tracks, x)
     {
         actions.push(action);
     }

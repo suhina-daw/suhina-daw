@@ -290,6 +290,7 @@ fn midi_destinations_are_named_as_their_headers_show_them() {
         audio_input: Default::default(),
         frozen: false,
         bus: false,
+        among_tracks: false,
         extensions: Default::default(),
     };
     project.tracks = vec![track(1, "Lead"), track(2, "# MIDI")];

@@ -244,3 +244,89 @@ fn a_low_fx_tracks_volume_and_pan_are_the_tracks_own_size() {
         }
     }
 }
+
+/// The names of the FX tracks at the views' edge.
+fn at_edge(harness: &Harness<'static, App>) -> Vec<String> {
+    let Some(session) = harness.state().session() else { return Vec::new() };
+    let p = session.project();
+    p.tracks.iter().filter(|t| p.at_the_edge(t.id)).map(|t| t.name.clone()).collect()
+}
+
+/// A strip is moved by its background too, where it has no control; its faders and buttons keep their
+/// own drags.
+#[test]
+fn a_strip_is_dragged_by_its_background() {
+    let mut harness = mixer();
+    let strip = |h: &Harness<'static, App>, name: &str| h.get_by_label(&format!("{name} channel strip")).rect();
+    // The line between the buttons and what is over them.
+    let button = harness.get_all_by_label("Turn Drums off").map(|n| n.rect());
+    let button = button.filter(|r| strip(&harness, "Drums").contains(r.center())).last().unwrap();
+    let from = egui::pos2(strip(&harness, "Drums").center().x, button.top() - 3.0);
+    let to = strip(&harness, "Bass").right_center() - egui::vec2(6.0, 0.0);
+    drag(&mut harness, from, egui::pos2(to.x, from.y));
+    assert_eq!(order(&harness)[..3], ["Bass", "Drums", "Keys"]);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run_steps(6);
+    assert_eq!(order(&harness), ALL, "one undo step");
+    harness.drag_at(from);
+    harness.run_steps(2);
+    harness.drop_at(from);
+    harness.run_steps(4);
+    assert_eq!(order(&harness), ALL, "a click moves nothing");
+}
+
+/// An FX track is put last among the tracks, with the others still at the edge, from the mixer and from
+/// the Arrangement, and back at the edge with a drop on Main; each is one undo step.
+#[test]
+fn an_fx_track_stands_last_among_the_tracks_or_at_the_edge() {
+    let mut harness = mixer();
+    assert_eq!(at_edge(&harness), ["A Reverb", "B Delay"]);
+    let from = strip_header(&harness, "A Reverb").center();
+    let to = strip_header(&harness, "Vox").right_center() - egui::vec2(6.0, 0.0);
+    drag(&mut harness, from, to);
+    assert_eq!(order(&harness), ALL);
+    assert_eq!(at_edge(&harness), ["B Delay"], "beside Vox");
+    let gap = |h: &Harness<'static, App>, a: &str, b: &str| strip_header(h, b).left() - strip_header(h, a).right();
+    assert!(
+        gap(&harness, "Vox", "A Reverb") < 3.0 && gap(&harness, "A Reverb", "B Delay") > 3.0,
+        "the gap is after it"
+    );
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run_steps(6);
+    assert_eq!(at_edge(&harness), ["A Reverb", "B Delay"], "one undo step");
+    // A new track goes after it, not before.
+    drag(&mut harness, from, to);
+    harness.state_mut().projects_mut().execute("track.add", &json!({ "kind": "midi", "name": "New" })).unwrap();
+    harness.state_mut().note_outside_change();
+    harness.run_steps(6);
+    assert_eq!(order(&harness), ["Drums", "Bass", "Keys", "Vox", "A Reverb", "New", "B Delay"]);
+    // Past the last strip is the edge.
+    let from = strip_header(&harness, "A Reverb").center();
+    let last = strip_header(&harness, "B Delay");
+    drag(&mut harness, from, last.right_center() + egui::vec2(20.0, 0.0));
+    assert_eq!(at_edge(&harness), ["B Delay", "A Reverb"]);
+}
+
+/// The same in the Arrangement: the empty space under the last row, and Main at the bottom.
+#[test]
+fn an_fx_track_is_dropped_under_the_last_row_and_on_main() {
+    let mut harness = window(demo_app());
+    harness.get_by_label("Arrangement view").click();
+    harness.run_steps(6);
+    let row = |h: &Harness<'static, App>, name: &str| h.get_by_label(&format!("Track {name}")).rect();
+    let x = row(&harness, "Vox").left() + 60.0;
+    for (track, left) in [("A Reverb", vec!["B Delay"]), ("B Delay", vec![])] {
+        let from = egui::pos2(x, row(&harness, track).top() + 4.0);
+        let under = if track == "A Reverb" { row(&harness, "Vox") } else { row(&harness, "A Reverb") };
+        drag(&mut harness, from, egui::pos2(x, under.bottom() + 30.0));
+        assert_eq!(at_edge(&harness), left, "{track}");
+        assert!((row(&harness, track).top() - under.bottom()).abs() < 8.0, "{track} right under the last");
+    }
+    assert_eq!(order(&harness), ALL);
+    // None is left at the bottom to drop it beside: Main is.
+    let main = harness.get_by_label("Main volume").rect();
+    let from = egui::pos2(x, row(&harness, "A Reverb").top() + 4.0);
+    drag(&mut harness, from, egui::pos2(x, main.center().y));
+    assert_eq!(at_edge(&harness), ["A Reverb"]);
+    assert_eq!(order(&harness), ["Drums", "Bass", "Keys", "Vox", "B Delay", "A Reverb"]);
+}

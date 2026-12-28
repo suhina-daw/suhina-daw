@@ -123,6 +123,7 @@ pub(crate) fn insert_track(
         crossfade_assign: Default::default(),
         frozen: false,
         bus: false,
+        among_tracks: false,
         id,
         name: name.to_string(),
         color: None,

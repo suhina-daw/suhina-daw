@@ -53,7 +53,7 @@ turning a device's knob while watching the strips is the point of having both.
 ## What it shows
 
 - **Order:** the project's own, the one the timeline and the Launcher show too: a strip dragged by its
-  header, or grouped here, moves and is grouped in all of them ([FX tracks](fx-tracks.md)). A gap
+  name or its background, or grouped here, moves and is grouped in all of them ([FX tracks](fx-tracks.md)). A gap
   stands before the buses and FX tracks the list ends with, and before Main.
 - **Main stays in view** at the right edge. The other strips scroll sideways: Shift and the wheel, a
   sideways swipe, or a drag with the middle button. The wheel over a fader or a pan changes its value,
@@ -93,8 +93,8 @@ Clip slots and scenes belong to the Launcher view, and a strip knows nothing abo
   sight. Selecting a strip scrolls the timeline to the track the same way. Neither scrolls when the
   track is already in view, or while something is being dragged.
 - A double-click on a strip shows the track's devices, opening the detail area if it was hidden.
-- A strip dragged by its name moves its track (`track.moveTo`), within the places the track order
-  allows. The timeline shows the new order at once.
+- A strip dragged by its name, or anywhere on it that has no control, moves its track
+  (`track.moveTo`), within the places the track order allows. The Launcher's strips do the same. The timeline shows the new order at once.
 - Keys act on the selected tracks as when a track header was clicked last: Delete, Ctrl+G, copy and
   paste.
 

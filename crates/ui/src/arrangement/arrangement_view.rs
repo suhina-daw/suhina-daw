@@ -1885,6 +1885,20 @@ fn show_lanes(
         let fraction = (y - row.time.top()) / row.time.height().max(1.0);
         Some((*lane, nesting::Placement::at(fraction, lane.kind == ColumnKind::Group)))
     };
+    // Under the last row is after the tracks, and over Main the FX tracks' place at the bottom.
+    let end_of = |dragged: &[TrackId], y: f32| {
+        let end = nesting::end_drop(&places, dragged, y >= fixed.top());
+        end.filter(|_| target_of(y).is_none() && y > lanes_end.min(fixed.top()))
+    };
+    if let Some(dragged) = state.gesture.track()
+        && let Some(pointer) = ui.ctx().pointer_interact_pos()
+        && let Some(end) = end_of(&dragged.tracks, pointer.y)
+    {
+        let ink = crate::kit::element::DROP_TARGET.attribute("kind", "insert").look().color();
+        let main = state.main_height + state.automation.height(TrackId::MAIN, &timeline.automation);
+        let y = if end.edge { fixed.bottom() - main - 1.0 } else { lanes_end.min(fixed.top() - 1.0) };
+        painter.hline(area.x_range(), y, egui::Stroke::new(2.0, ink));
+    }
     if let Some(dragged) = state.gesture.track()
         && let Some(pointer) = ui.ctx().pointer_interact_pos()
         && let Some((lane, placement)) = target_of(pointer.y)
@@ -1906,11 +1920,10 @@ fn show_lanes(
             painter.hline(area.x_range(), y, egui::Stroke::new(2.0, ink));
         }
     }
-    if let Some((dragged, y)) = state.track_drop.take()
-        && let Some((lane, placement)) = target_of(y)
-        && let Some(action) = nesting::drop_action(&places, &dragged.tracks, lane.track, placement)
-    {
-        actions.push(action);
+    if let Some((dragged, y)) = state.track_drop.take() {
+        let onto = target_of(y);
+        let over = onto.and_then(|(lane, at)| nesting::drop_action(&places, &dragged.tracks, lane.track, at));
+        actions.extend(over.or_else(|| end_of(&dragged.tracks, y).map(|end| end.action)));
     }
 
     // Fixed rows: return tracks, then the main track, each a name and a volume.

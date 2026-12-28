@@ -43,6 +43,7 @@ fn track(i: u32) -> Track {
         audio_input: Default::default(),
         frozen: false,
         bus: false,
+        among_tracks: false,
         extensions: Extensions::default(),
     }
 }

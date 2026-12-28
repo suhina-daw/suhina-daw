@@ -87,6 +87,8 @@ pub struct Slot {
 pub struct Column {
     /// An FX track at the end of the list, which stays at the view's edge ([`TrackGrid::dock`]).
     pub docked: bool,
+    /// An FX track put among the other tracks, where it stays though none follows it.
+    pub among: bool,
     /// Presentation-only parent, without an audio mixer strip.
     pub folder: bool,
     pub track: TrackId,
@@ -314,7 +316,7 @@ impl TrackGrid {
     /// Whether the FX tracks at the end, in no folder or group, stay at the view's edge, in sight
     /// (Settings › Arrangement › FX tracks at end), or scroll with the others.
     pub fn dock(&mut self, dock: bool) {
-        let ends = self.columns.iter().rposition(|c| c.kind != ColumnKind::Return || c.parent.is_some());
+        let ends = self.columns.iter().rposition(|c| c.kind != ColumnKind::Return || c.parent.is_some() || c.among);
         for (index, column) in self.columns.iter_mut().enumerate() {
             column.docked = dock && ends.is_none_or(|last| index > last);
         }
@@ -323,10 +325,15 @@ impl TrackGrid {
     /// The first of the buses and FX tracks the scrolling columns end with, before which a gap is
     /// left; `None` with no other track before them.
     pub fn tail(&self) -> Option<TrackId> {
-        let ends =
-            |c: &&Column| !(c.docked || c.parent.is_none() && matches!(c.kind, ColumnKind::Bus | ColumnKind::Return));
-        let last = self.columns.iter().rposition(|c| ends(&c))?;
-        self.columns.get(last + 1).filter(|c| !c.docked).map(|c| c.track)
+        self.last_run().filter(|c| !c.docked).map(|c| c.track)
+    }
+
+    /// The first of the buses and FX tracks the list ends with, docked or not: those in no group that
+    /// were not put right after the other tracks. `None` with no other track before them.
+    pub fn last_run(&self) -> Option<&Column> {
+        let free = |c: &Column| c.parent.is_none() && matches!(c.kind, ColumnKind::Bus | ColumnKind::Return);
+        let last = self.columns.iter().rposition(|c| !free(c))?;
+        self.columns.iter().skip(last + 1).find(|c| !c.among)
     }
 
     /// The grid for `project`; with a monitor, slots show what the engine plays and has queued.
@@ -397,6 +404,7 @@ impl TrackGrid {
             };
             columns.push(Column {
                 docked: false,
+                among: track.among_tracks,
                 folder: track.is_folder(),
                 track: track.id,
                 // Its `#` read as its number (#946).

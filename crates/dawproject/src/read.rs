@@ -452,6 +452,7 @@ impl<'c> Reader<'c> {
             // DAWproject has no frozen-track state; an imported track runs its devices.
             frozen: false,
             bus: false,
+            among_tracks: false,
             extensions: Extensions::default(),
         });
         for child in children {
@@ -483,6 +484,7 @@ impl<'c> Reader<'c> {
             crossfade_assign: Default::default(),
             frozen: false,
             bus: false,
+            among_tracks: false,
             extensions: Extensions::default(),
         });
     }

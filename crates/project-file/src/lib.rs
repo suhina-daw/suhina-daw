@@ -522,6 +522,10 @@ fn track_value(t: &Track) -> Value {
         if t.bus {
             map.insert("bus".into(), json!(true));
         }
+        // Version 32: only an FX track put among the others says so (`docs/spec/fx-tracks.md`).
+        if t.among_tracks {
+            map.insert("among_tracks".into(), json!(true));
+        }
         // Left out while it is the default: every port, every channel.
         if t.midi_input != MidiInput::default() {
             let port = match &t.midi_input.port {
@@ -2108,6 +2112,7 @@ fn read_track(value: &Value, at: &str) -> Result<Track, ProjectFileError> {
         },
         frozen: flag(t, "frozen", false, at)?,
         bus: flag(t, "bus", false, at)?,
+        among_tracks: flag(t, "among_tracks", false, at)?,
         extensions,
     })
 }

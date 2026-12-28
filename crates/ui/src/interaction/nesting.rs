@@ -132,6 +132,91 @@ pub fn drop_action(places: &[Place], dragged: &[TrackId], target: TrackId, place
     ))
 }
 
+/// Where tracks dropped past the last one go.
+pub struct End {
+    pub action: Action,
+    /// The track they go after.
+    pub after: TrackId,
+    /// To the views' edge, where the FX tracks at the end stay.
+    pub edge: bool,
+}
+
+/// What tracks dropped past the last one ask for: FX tracks go to the end, at the views' edge when `edge`,
+/// and anything else after the last track that scrolls. `None` where that changes nothing.
+pub fn end_drop(places: &[Place], dragged: &[TrackId], edge: bool) -> Option<End> {
+    let fx = |t: &TrackId| places.iter().any(|p| p.track == *t && p.fx);
+    let edge = edge && dragged.iter().all(fx);
+    let mut tops = places.iter().filter(|p| p.parent.is_none());
+    if let [track] = dragged
+        && tops.clone().rfind(|p| edge || !p.docked).is_some_and(|p| p.track == *track && p.docked == edge)
+    {
+        return None;
+    }
+    let target = tops.rfind(|p| !dragged.contains(&p.track) && (edge || !p.docked))?;
+    let action = Action::new(
+        "track.moveTo",
+        json!({
+            "tracks": dragged.iter().map(|id| id.0).collect::<Vec<_>>(),
+            "target": target.track.0,
+            "placement": "after",
+            "atEdge": edge,
+        }),
+    );
+    Some(End { action, after: target.track, edge })
+}
+
+/// What a dragged track would land on: a group or folder over this span, or the place at a line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mark {
+    Inside(egui::Rangef),
+    Line(f32),
+}
+
+/// The right edge of `track` among columns at `spans`: for a group, that of the last one shown inside it.
+pub fn column_end(places: &[Place], track: TrackId, spans: &[(TrackId, egui::Rangef)]) -> Option<f32> {
+    let inside = places.get(block(places, track)?)?;
+    spans.iter().filter(|(id, _)| inside.iter().any(|p| p.track == *id)).map(|(_, span)| span.max).reduce(f32::max)
+}
+
+/// Tracks `dragged` to `x` over columns that stand at `spans`, left to right: what the drop marks and
+/// asks for. Between two columns (the gap before the buses and FX tracks) it is the nearer one's side.
+pub fn column_drop(
+    places: &[Place],
+    dragged: &[TrackId],
+    spans: &[(TrackId, egui::Rangef)],
+    x: f32,
+) -> Option<(Mark, Action)> {
+    let (first, last) = (spans.first()?.1, spans.last()?.1);
+    if x < first.min || x > last.max {
+        return None;
+    }
+    let off = |span: &egui::Rangef| (span.min - x).max(x - span.max).max(0.0);
+    let (track, span) = spans.iter().min_by(|a, b| off(&a.1).total_cmp(&off(&b.1)))?;
+    let group = places.iter().any(|p| p.track == *track && p.group);
+    let placement = Placement::at((x - span.min) / span.span().max(1.0), group);
+    let action = drop_action(places, dragged, *track, placement)?;
+    let mark = match placement {
+        Placement::Inside => Mark::Inside(*span),
+        Placement::Before => Mark::Line(span.min - 0.5),
+        Placement::After => Mark::Line(column_end(places, *track, spans).unwrap_or(span.max) + 0.5),
+    };
+    Some((mark, action))
+}
+
+/// Draws where dragged columns would land, over `area`'s height.
+pub fn paint_column_drop(painter: &Painter, area: Rect, mark: Mark) {
+    let ink = |kind| crate::kit::element::DROP_TARGET.attribute("kind", kind).look().color();
+    match mark {
+        Mark::Inside(span) => {
+            let target = Rect::from_x_y_ranges(span, area.y_range());
+            painter.rect_stroke(target.shrink(1.0), 0.0, Stroke::new(2.0, ink("area")), egui::StrokeKind::Inside);
+        }
+        Mark::Line(x) => {
+            painter.vline(x, area.y_range(), Stroke::new(2.0, ink("insert")));
+        }
+    }
+}
+
 /// Whether `dragged` may stand at `target`: see [`drop_action`].
 fn fits(places: &[Place], dragged: &[TrackId], target: usize, placement: Placement) -> bool {
     let first = !target.checked_sub(1).and_then(|i| places.get(i)).is_some_and(|p| p.docked);
@@ -344,5 +429,22 @@ mod tests {
             act("track.setGroup", json!({ "track": 4, "group": "none", "index": 1 }))
         );
         assert_eq!(out_of_group(&places, TrackId(5)), None);
+    }
+
+    /// Dropped after an open group, or past the last one, the line is after what the group holds.
+    #[test]
+    fn the_line_after_a_group_is_after_its_tracks() {
+        let places = places();
+        let spans: Vec<(TrackId, egui::Rangef)> =
+            (1..=5).map(|t| (TrackId(t), egui::Rangef::new(t as f32 * 10.0, t as f32 * 10.0 + 9.0))).collect();
+        let at = |dragged: u32, x: f32| column_drop(&places, &[TrackId(dragged)], &spans, x).map(|(mark, _)| mark);
+        assert_eq!(at(5, 18.5), Some(Mark::Line(49.5)), "after Band and what is in it");
+        assert_eq!(at(5, 28.5), Some(Mark::Line(39.5)), "after Drums");
+        assert_eq!(at(5, 14.5), Some(Mark::Inside(egui::Rangef::new(10.0, 19.0))));
+        assert_eq!(at(5, 11.0), Some(Mark::Line(9.5)));
+        assert_eq!(at(1, 80.0), None, "past the last");
+        let end = end_drop(&places, &[TrackId(3)], true).unwrap();
+        assert_eq!((end.after, end.edge), (TrackId(5), false), "only FX tracks go to the edge");
+        assert!(end_drop(&places, &[TrackId(5)], false).is_none(), "it is the last already");
     }
 }

@@ -152,6 +152,7 @@ fn a_presentation_folder_assign_has_no_effect() {
                     crossfade_assign: folder,
                     frozen: false,
                     bus: false,
+                    among_tracks: false,
                     extensions: Extensions::default(),
                 },
                 None,

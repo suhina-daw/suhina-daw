@@ -348,13 +348,15 @@ fn paste_at(
     p.tracks.splice(at..at, others);
     let beside = after_free
         .and_then(|id| p.tracks.iter().position(|t| t.id == id))
-        .and_then(|at| Some((at + 1, p.tracks.get(at)?.parent)));
+        .and_then(|at| p.tracks.get(at).map(|t| (at + 1, t.parent, t.among_tracks)));
     match beside {
-        Some((at, parent)) => {
-            p.tracks.splice(at..at, free.into_iter().map(|t| Track { parent, ..t }));
+        Some((at, parent, among)) => {
+            let beside = |t: Track| Track { parent, among_tracks: among && !t.bus, ..t };
+            p.tracks.splice(at..at, free.into_iter().map(beside));
         }
         None => {
-            let (buses, returns): (Vec<Track>, Vec<Track>) = free.into_iter().partition(|t| t.bus);
+            let free = free.into_iter().map(|t| Track { among_tracks: false, ..t });
+            let (buses, returns): (Vec<Track>, Vec<Track>) = free.partition(|t| t.bus);
             let at = end_of_buses(p);
             p.tracks.splice(at..at, buses);
             p.tracks.extend(returns);

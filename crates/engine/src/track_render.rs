@@ -70,6 +70,7 @@ fn alone(project: &Project, track: TrackId) -> Project {
             crossfade_assign: Default::default(),
             frozen: false,
             bus: false,
+            among_tracks: false,
             id: track,
             name: source.map(|t| t.name.clone()).unwrap_or_default(),
             color: None,
