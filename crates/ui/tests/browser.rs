@@ -1254,6 +1254,13 @@ fn f4_hands_a_browser_sample_to_windows_once_and_rejection_leaves_the_lane_uncha
         repeat: false,
         modifiers: Modifiers::NONE,
     });
+    harness.input_mut().events.push(egui::Event::Key {
+        key: Key::F4,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
     harness.step();
     let files = harness.state_mut().take_drag_out().unwrap();
     assert_eq!(files, [folder.join("Loop 120bpm.wav")]);

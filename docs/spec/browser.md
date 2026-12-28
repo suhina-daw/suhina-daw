@@ -463,6 +463,8 @@ sounds (#865). The originals stay where they are; nothing is ever moved or overw
   samples becomes a copy-only system drag. The editor decides whether to accept the files.
   Escape, rejection or releasing before the handoff leaves the project unchanged. F4 while
   dragging starts the same system drag manually, including for an editor in its own process.
+  Tap F4 in the window where the sample drag began. It takes precedence over a custom F4
+  shortcut during that drag. MIDI files and devices can cross an editor and continue to a lane.
 
 ### Moving and copying samples between folders
 

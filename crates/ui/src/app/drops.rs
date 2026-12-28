@@ -19,8 +19,38 @@ pub(super) fn browser_over_editor(
     release.map_or_else(live, at)
 }
 
-pub(super) fn manual_handoff(i: &egui::InputState) -> bool {
-    cfg!(windows) && i.modifiers.is_none() && i.key_down(Key::F4)
+/// Reserve only a fresh, unmodified press for a local sample drag, before the key map runs.
+pub(super) fn manual_handoff(ui: &Ui, items: Option<&[BrowserItem]>) -> bool {
+    if !cfg!(windows)
+        || !ui.input(|i| i.key_pressed(Key::F4))
+        || !items.is_some_and(|items| !items.is_empty() && drag_out_files(items).len() == items.len())
+    {
+        return false;
+    }
+    ui.input_mut(|i| {
+        let mut fresh = false;
+        i.events.retain(|event| {
+            if let egui::Event::Key { key: Key::F4, pressed: true, repeat, modifiers, .. } = event
+                && modifiers.is_none()
+            {
+                fresh |= !repeat;
+                return false;
+            }
+            true
+        });
+        fresh
+    })
+}
+
+/// Native drops may arrive without a pointer event. Trust the receiving window in that
+/// case, since the live cursor may already be over a different window.
+pub(super) fn system_over_editor(
+    ui: &Ui,
+    dropped: bool,
+    live: impl FnOnce() -> bool,
+    at: impl FnOnce((i32, i32)) -> bool,
+) -> bool {
+    if dropped { ui.input(release_position).is_some_and(at) } else { live() }
 }
 
 /// The recorded release remains authoritative if the cursor moves before the next frame.
@@ -365,7 +395,7 @@ impl App {
 
     /// While items are dragged from the browser: the label beside the pointer, Escape to stop,
     /// and the drop when the button is let go.
-    pub(super) fn browser_drag(&mut self, ui: &Ui, over_editor: bool) {
+    pub(super) fn browser_drag(&mut self, ui: &Ui, over_editor: bool, manual: bool) {
         let Some(items) = self.browser.drag.clone() else { return };
         let (mut released, mut escape, mut ctrl, mut pointer) = ui.input(|i| {
             (
@@ -387,11 +417,15 @@ impl App {
         }
         // Transfer ownership before entering the nested Windows drag loop. A rejected
         // or canceled drag must never resume on a folder, tag, pad or lane underneath.
-        let manual = self.map_window.drag.map_or_else(|| ui.input(manual_handoff), |d| d.manual);
+        let manual = self.map_window.drag.map_or(manual, |d| d.manual);
         if over_editor || manual {
             let files = drag_out_files(&items);
+            let unsupported = files.is_empty() || files.len() != items.len();
+            if unsupported && !released {
+                return;
+            }
             self.clear_browser_drag(ui);
-            if files.is_empty() || files.len() != items.len() {
+            if unsupported {
                 self.status = Status::Hint("Only local samples can be dragged into a plug-in".into());
             } else if released {
                 self.status = Status::Hint("Hold the mouse button until the file drag starts".into());
@@ -1860,6 +1894,17 @@ mod editor_drag_tests {
     }
 
     #[test]
+    fn system_drop_without_a_release_event_ignores_the_later_cursor() {
+        egui::Context::default()
+            .run_ui(egui::RawInput::default(), |ui| {
+                assert!(system_over_editor(ui, false, || true, |_| false));
+                assert!(!system_over_editor(ui, true, || true, |_| false));
+            })
+            .textures_delta
+            .clear();
+    }
+
+    #[test]
     fn queued_release_uses_scaled_desktop_coordinates_even_after_the_pointer_moves() {
         let mut input = drag_input(false, None);
         let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
@@ -1869,8 +1914,10 @@ mod editor_drag_tests {
         egui::Context::default()
             .run_ui(input, |ui| {
                 assert_eq!(ui.input(release_position), Some((-960, 45)));
+                assert!(!system_over_editor(ui, true, || true, |_| false));
+                assert!(system_over_editor(ui, true, || false, |p| p == (-960, 45)));
                 assert_eq!(ui.input(release_point), Some(Pos2::ZERO));
-                let map = ui.input(RemoteDrag::read);
+                let map = ui.input(|i| RemoteDrag::read(i, false));
                 assert_eq!(map.release, Some((-960, 45)));
                 for remote in [None, Some(map)] {
                     assert!(!browser_over_editor(ui, remote, || true, |_| false));
@@ -1888,15 +1935,20 @@ mod editor_drag_tests {
         let items = vec![drop::system_file(&path).unwrap()];
         let mut app = covered_lane(&items);
         app.browser.drag = Some(items);
+        app.keymap.set("file.save", vec![crate::settings::keymap::Shortcut::parse("F4").unwrap()]);
         egui::Context::default()
             .run_ui(drag_input(true, Some(Key::F4)), |ui| {
-                app.map_window.drag = Some(ui.input(RemoteDrag::read));
+                let manual = manual_handoff(ui, app.browser.drag.as_deref());
+                assert!(manual);
+                assert!(!manual_handoff(ui, app.browser.drag.as_deref()));
+                assert!(ui.input_mut(|i| app.keymap.pressed(i, |_| true)).is_empty());
+                app.map_window.drag = Some(ui.input(|i| RemoteDrag::read(i, manual)));
             })
             .textures_delta
             .clear();
         egui::Context::default()
             .run_ui(egui::RawInput::default(), |ui| {
-                app.browser_drag(ui, false);
+                app.browser_drag(ui, false, false);
             })
             .textures_delta
             .clear();
@@ -1917,12 +1969,12 @@ mod editor_drag_tests {
             app.browser.drop_tag = Some("covered".into());
             app.browser.drop_folder = Some(std::env::temp_dir());
             let ctx = egui::Context::default();
-            ctx.run_ui(drag_input(held, key), |ui| app.browser_drag(ui, true)).textures_delta.clear();
+            ctx.run_ui(drag_input(held, key), |ui| app.browser_drag(ui, true, false)).textures_delta.clear();
             if held && key.is_none() {
                 assert_eq!(app.take_drag_out().unwrap(), files);
                 app.drag_out_ended(Ok(accepted));
             }
-            ctx.run_ui(drag_input(false, None), |ui| app.browser_drag(ui, false)).textures_delta.clear();
+            ctx.run_ui(drag_input(false, None), |ui| app.browser_drag(ui, false, false)).textures_delta.clear();
             assert!(app.browser.drag.is_none() && app.take_drag_out().is_none());
             assert!(app.browser.drop_tag.is_none() && app.browser.drop_folder.is_none());
             assert!(app.arrangement.drop.is_none() && app.pending_drop.is_none());
@@ -1941,8 +1993,17 @@ mod editor_drag_tests {
             .textures_delta
             .clear();
         assert!(app.arrangement.drop.is_none() && app.pending_drop.is_none());
-        app.browser.drag = Some(vec![sample, midi]);
-        ctx.run_ui(drag_input(true, None), |ui| app.browser_drag(ui, true)).textures_delta.clear();
+        let mut device = midi.clone();
+        device.kind = drop::ItemKind::Instrument;
+        for items in [vec![device], vec![midi.clone()], vec![sample, midi]] {
+            app.browser.drag = Some(items);
+            ctx.run_ui(drag_input(true, None), |ui| app.browser_drag(ui, true, false)).textures_delta.clear();
+            assert!(app.browser.drag.is_some() && app.take_drag_out().is_none());
+            ctx.run_ui(drag_input(true, None), |ui| app.browser_drag(ui, false, false)).textures_delta.clear();
+            assert!(app.browser.drag.is_some());
+            ctx.run_ui(drag_input(false, None), |ui| app.browser_drag(ui, true, false)).textures_delta.clear();
+            assert!(app.browser.drag.is_none());
+        }
         assert!(app.browser.drag.is_none() && app.take_drag_out().is_none());
         assert_eq!(app.session().unwrap().project(), &before);
     }

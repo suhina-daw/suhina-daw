@@ -259,7 +259,9 @@ impl App {
                     _ => ctx.pointer_latest_pos(),
                 }
             }
-            None if self.browser.drag.is_some() => ctx.input(drops::release_point).or_else(|| ctx.pointer_latest_pos()),
+            None if self.browser.drag.is_some() || ctx.input(|i| !i.raw.dropped_files.is_empty()) => {
+                ctx.input(drops::release_point).or_else(|| ctx.pointer_latest_pos())
+            }
             None => ctx.pointer_latest_pos(),
         }
     }
@@ -292,6 +294,7 @@ impl App {
         builder = crate::kit::own_window::builder(builder, own_frame);
         let revision = self.revision;
         let had_drag = self.browser.drag.is_some();
+        let owns_drag = self.map_window.drag.is_some() || !had_drag;
         let mut settings = self.settings.clone();
         let (panel, browser, projects, keymap) =
             (&mut self.sample_map, &mut self.browser, &mut self.projects, &self.keymap);
@@ -316,6 +319,7 @@ impl App {
             let changed = panel.show(ui, rect, browser, projects, &mut settings, revision);
             // The window has its own keyboard: its keys run the same actions as the main window's,
             // unless a field in it is being typed in. Embedded, the main window reads them.
+            let manual = !embedded && owns_drag && drops::manual_handoff(ui, browser.drag.as_deref());
             let keys = if embedded || ui.ctx().egui_wants_keyboard_input() {
                 Vec::new()
             } else {
@@ -335,7 +339,7 @@ impl App {
                     ]),
                     _ => None,
                 },
-                drag: RemoteDrag::read(i),
+                drag: RemoteDrag::read(i, manual),
                 time: i.time,
                 focused: i.viewport().focused.unwrap_or(false),
             })
@@ -376,7 +380,7 @@ impl App {
         }
         // A drag that starts in the map's own window stays with that window until the button is
         // let go; the main window reads it from there. Embedded, the window shares the input.
-        if !frame.embedded && self.browser.drag.is_some() && (self.map_window.drag.is_some() || !had_drag) {
+        if !frame.embedded && self.browser.drag.is_some() && owns_drag {
             self.map_window.drag = Some(frame.drag);
         }
         // Where the window is, saved once it has stayed put for a moment.
@@ -538,7 +542,7 @@ pub(super) struct RemoteDrag {
 }
 
 impl RemoteDrag {
-    pub(super) fn read(i: &egui::InputState) -> Self {
+    pub(super) fn read(i: &egui::InputState, manual: bool) -> Self {
         let pointer = drops::release_point(i).or_else(|| i.pointer.latest_pos());
         Self {
             screen: i.viewport().inner_rect.zip(pointer).map(|(r, p)| p + r.min.to_vec2()),
@@ -546,7 +550,7 @@ impl RemoteDrag {
             released: !i.pointer.primary_down(),
             escape: i.key_pressed(Key::Escape),
             ctrl: i.modifiers.command,
-            manual: drops::manual_handoff(i),
+            manual,
         }
     }
 }

@@ -4193,6 +4193,7 @@ impl App {
         suhina_plugins::trace::timed("sample map analysis poll", || self.projects.poll_sound_map());
         self.frame_trace.mark("sample map analysis");
         let dropped = self.dropped_files(ui);
+        let manual = self.map_window.drag.is_none() && drops::manual_handoff(ui, self.browser.drag.as_deref());
         let device_keyboard = crate::detail::device_canvas::owns_keyboard(ui.ctx());
         if !self.color_window_owns_keyboard(ui.ctx()) && !device_keyboard {
             keys_for_shortcuts(ui.ctx());
@@ -4485,7 +4486,12 @@ impl App {
                         suhina_plugins::plugin_editor_at,
                     )
                 } else {
-                    suhina_plugins::over_plugin_editor()
+                    drops::system_over_editor(
+                        ui,
+                        system.as_ref().is_some_and(|(_, dropped)| *dropped),
+                        suhina_plugins::over_plugin_editor,
+                        suhina_plugins::plugin_editor_at,
+                    )
                 };
             self.detail_drop = None;
             self.sample_drops.clear();
@@ -5027,7 +5033,7 @@ impl App {
                 .unwrap_or_default();
             drop_overlay(ui, view_area);
         }
-        self.browser_drag(ui, over_editor);
+        self.browser_drag(ui, over_editor, manual);
         self.tag_drag(ui);
         self.device_drag(ui);
         if let Some((items, dropped)) = system {
