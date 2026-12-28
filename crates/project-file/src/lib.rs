@@ -39,6 +39,7 @@ use suhina_model::{
     ExpressionKind, ExpressionPoint, MAX_CONTENT_EXPRESSION_POINTS, MAX_CURVE_POINTS, NoteExpression, Shared,
 };
 use suhina_model::{LaneGroup, LaneLayout, LaneRef, MAX_LAYOUT_GROUPS, MAX_LAYOUT_LANES};
+use suhina_model::{MAX_PANEL_PAGE, MAX_PANEL_PAGES, PanelPage};
 
 /// The file extension, without the dot.
 pub const EXTENSION: &str = suhina_model::PROJECT_EXTENSION;
@@ -48,8 +49,8 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 31;
-/// A larger file is refused before it is parsed.
+pub const VERSION: u64 = 32;
+/// The same encoded size limit applies to opening, saving and backing up a project.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
 /// Why a file could not be read as a project.
@@ -92,14 +93,32 @@ pub fn read_file(path: &Path) -> Result<Project, ProjectFileError> {
 /// Writes `project` to `path`: to a file beside it first, then moved over it, so a failed save
 /// never leaves half a project.
 pub fn write_file(path: &Path, project: &Project) -> Result<(), ProjectFileError> {
-    suhina_fs::write_atomic(path, to_json(project))
-        .map_err(|e| ProjectFileError(format!("could not save {}: {e}", path.display())))
+    write_file_with_limit(path, project, MAX_FILE)
+}
+
+fn write_file_with_limit(path: &Path, project: &Project, limit: u64) -> Result<(), ProjectFileError> {
+    // Count the actual JSON bytes (including base64 and indentation) on the way to
+    // the temporary file. Only a complete, readable-size project replaces the old one.
+    suhina_fs::write_atomic_with(path, |file| {
+        let mut out = CappedWriter::new(file, limit);
+        serde_json::to_writer_pretty(&mut out, &project_document(project)).map_err(|e| {
+            if out.over {
+                std::io::Error::other(format!("the project is larger than {} MiB", limit / 1024 / 1024))
+            } else {
+                e.into()
+            }
+        })
+    })
+    .map_err(|e| ProjectFileError(format!("could not save {}: {e}", path.display())))
+}
+
+fn project_document(project: &Project) -> Value {
+    json!({ "format": FORMAT, "version": VERSION, "project": project_value(project) })
 }
 
 /// The project as the text of a `.suhina` file.
 pub fn to_json(project: &Project) -> String {
-    let file = json!({ "format": FORMAT, "version": VERSION, "project": project_value(project) });
-    serde_json::to_string_pretty(&file).unwrap_or_default()
+    serde_json::to_string_pretty(&project_document(project)).unwrap_or_default()
 }
 
 /// Reads the text of a `.suhina` file. The project must validate (ids unique, references
@@ -434,6 +453,12 @@ fn project_value(p: &Project) -> Value {
     // From version 11 (#1322); left out when no channel's lanes were laid out.
     if !p.lane_layouts.is_empty() {
         out.insert("lane_layouts".into(), p.lane_layouts.iter().map(lane_layout_value).collect());
+    }
+    // From version 32; left out while every device's panel shows its first page.
+    if !p.panel_pages.is_empty() {
+        let pages: Vec<Value> =
+            p.panel_pages.iter().map(|page| json!({ "device": page.device.0, "page": page.page })).collect();
+        out.insert("panel_pages".into(), Value::Array(pages));
     }
     // From version 18 (#1082): the devices folded to a strip, by id, in order, each once; left out
     // when none is.
@@ -912,7 +937,7 @@ pub fn group_preset_json(device: &Device, name: &str) -> Result<Vec<u8>, Project
         "tags": [],
         "device": device_value(&device),
     });
-    let mut out = CappedWriter::new(MAX_GROUP_PRESET_BYTES);
+    let mut out = CappedWriter::new(Vec::new(), MAX_GROUP_PRESET_BYTES as u64);
     serde_json::to_writer_pretty(&mut out, &root).map_err(|e| {
         if out.over {
             ProjectFileError(preset_size_error())
@@ -920,42 +945,39 @@ pub fn group_preset_json(device: &Device, name: &str) -> Result<Vec<u8>, Project
             ProjectFileError(format!("the preset could not be written: {e}"))
         }
     })?;
-    if out.bytes.len() > MAX_GROUP_PRESET_BYTES {
-        return Err(ProjectFileError(preset_size_error()));
-    }
-    Ok(out.bytes)
+    Ok(out.inner)
 }
 
 fn preset_size_error() -> String {
     format!("a drum kit preset is limited to {} MiB", MAX_GROUP_PRESET_BYTES / (1024 * 1024))
 }
 
-/// A writer that refuses the byte that would take a preset past [`MAX_GROUP_PRESET_BYTES`],
-/// so serializing a large value never grows a second buffer past the cap.
-struct CappedWriter {
-    bytes: Vec<u8>,
-    limit: usize,
+/// Enforce the encoded size limit for project files and in-memory group presets.
+struct CappedWriter<W> {
+    inner: W,
+    remaining: u64,
     over: bool,
 }
 
-impl CappedWriter {
-    fn new(limit: usize) -> Self {
-        Self { bytes: Vec::new(), limit, over: false }
+impl<W> CappedWriter<W> {
+    fn new(inner: W, limit: u64) -> Self {
+        Self { inner, remaining: limit, over: false }
     }
 }
 
-impl std::io::Write for CappedWriter {
+impl<W: std::io::Write> std::io::Write for CappedWriter<W> {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        if self.bytes.len().saturating_add(data.len()) > self.limit {
+        if data.len() as u64 > self.remaining {
             self.over = true;
-            return Err(std::io::Error::other("preset too large"));
+            return Err(std::io::Error::other("size limit exceeded"));
         }
-        self.bytes.extend_from_slice(data);
-        Ok(data.len())
+        let written = self.inner.write(data)?;
+        self.remaining -= written as u64;
+        Ok(written)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+        self.inner.flush()
     }
 }
 
@@ -1859,6 +1881,7 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
         controller_mappings,
         modulations: read_modulations(p, version)?,
         lane_layouts: read_lane_layouts(p)?,
+        panel_pages: read_panel_pages(p)?,
         collapsed_devices: read_collapsed_devices(p)?,
         next_id: optional_whole(p, "next_id", "project")?.unwrap_or(0),
     };
@@ -1916,6 +1939,31 @@ fn lane_layout_value(layout: &LaneLayout) -> Value {
 fn read_lane_ref(value: &Value, at: &str) -> Result<LaneRef, ProjectFileError> {
     let o = object(value, at)?;
     Ok(LaneRef { device: optional_whole(o, "device", at)?.map(DeviceId), param: text(o, "param", at)? })
+}
+
+/// The project's `panel_pages` (version 32 on): `{device, page}` each, a page from 1 to 15, a
+/// device once.
+fn read_panel_pages(p: &Obj) -> Result<Vec<PanelPage>, ProjectFileError> {
+    let listed = list(p, "panel_pages", "project")?;
+    if listed.len() > MAX_PANEL_PAGES {
+        return Err("project.panel_pages: too many pages".into());
+    }
+    let mut pages: Vec<PanelPage> = Vec::new();
+    for (i, v) in listed.iter().enumerate() {
+        let at = format!("project.panel_pages[{i}]");
+        let o = object(v, &at)?;
+        let device = DeviceId(whole(o, "device", &at)?);
+        let page: u64 = whole(o, "page", &at)?;
+        let page = u16::try_from(page)
+            .ok()
+            .filter(|page| (1..=MAX_PANEL_PAGE).contains(page))
+            .ok_or_else(|| ProjectFileError(format!("{at}.page: a page from 1 to {MAX_PANEL_PAGE}")))?;
+        if pages.iter().any(|p| p.device == device) {
+            return Err(format!("{at}: device {} has a page twice", device.0).into());
+        }
+        pages.push(PanelPage { device, page });
+    }
+    Ok(pages)
 }
 
 /// The project's `modulations` (version 31 on): LFO modulation mappings, each whole and within

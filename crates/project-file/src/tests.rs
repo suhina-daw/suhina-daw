@@ -320,6 +320,7 @@ fn everything() -> Project {
                 device: Some(DeviceId(5)),
             }],
         }],
+        panel_pages: vec![suhina_model::PanelPage { device: DeviceId(5), page: 3 }],
         collapsed_devices: Vec::new(),
         next_id: 0,
     };
@@ -695,6 +696,27 @@ fn a_muted_note_survives_a_round_trip() {
     assert_eq!(from_json(&text), Ok(project));
 }
 
+/// A device's panel page is saved with the project; the first page and a page out of range or
+/// given twice are not.
+#[test]
+fn panel_pages_survive_a_round_trip_and_bad_pages_are_refused() {
+    let mut project = everything();
+    let text = to_json(&project);
+    assert!(text.contains(r#""panel_pages""#), "{text}");
+    assert_eq!(from_json(&text), Ok(project.clone()));
+    assert!(project.set_panel_page(DeviceId(5), 0));
+    assert!(!to_json(&project).contains("panel_pages"), "the first page is kept by keeping nothing");
+    for bad in [
+        r#"[{"device": 5, "page": 0}]"#,
+        r#"[{"device": 5, "page": 16}]"#,
+        r#"[{"device": 5, "page": 1}, {"device": 5, "page": 2}]"#,
+    ] {
+        let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        file["project"]["panel_pages"] = serde_json::from_str(bad).unwrap();
+        assert!(from_json(&file.to_string()).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn a_project_without_muted_notes_writes_no_muted_key() {
     // The fixture holds notes, all of them unmuted: none of them names a mute, so a project
@@ -728,6 +750,27 @@ fn files_are_written_and_read() {
         std::fs::read_dir(&dir).map(|d| d.filter_map(Result::ok).map(|e| e.file_name()).collect()).unwrap_or_default();
     assert_eq!(names, ["song.suhina"]);
     let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_oversized_save_preserves_the_last_readable_project() {
+    let dir = std::env::temp_dir().join(format!("suhina-save-limit-{}", std::process::id()));
+    let path = dir.join("song.suhina");
+    let old = Project::default();
+    write_file(&path, &old).unwrap();
+    let mut next = everything();
+    next.extensions.0.push(Extension { format: "suhina".into(), key: "payload".into(), data: vec![0xab; 4096] });
+    // Test the encoded size, including base64 and indentation, without a 512 MiB fixture.
+    let text = to_json(&next);
+    let size = text.len() as u64;
+    let error = write_file_with_limit(&path, &next, size - 1).unwrap_err();
+    assert!(error.0.contains("larger than"), "{error}");
+    assert_eq!(read_file(&path).unwrap(), old);
+    assert!(!suhina_fs::beside(&path).exists());
+    write_file_with_limit(&path, &next, size).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    assert_eq!(read_file(&path).unwrap(), next);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -2013,6 +2056,10 @@ fn a_file_of_every_version_reads() {
             expected.tracks.retain(|t| !t.folder);
             expected.channels[0].devices.retain(|d| d.name != "Lost synth");
         }
+        if version < 32 {
+            // Panel pages came with version 32.
+            expected.panel_pages.clear();
+        }
         if version < 13 {
             // A note's velocity range came with version 13 (#1282).
             for lane in expected.contents.iter_mut().flat_map(|c| c.lanes.iter_mut()) {
@@ -2669,6 +2716,8 @@ fn malformed_kept_lfos_are_refused() {
 #[test]
 fn a_project_without_curves_writes_what_version_24_wrote() {
     let mut project = every_feature();
+    // Panel pages came after version 24 (version 32), so this project has none.
+    project.panel_pages.clear();
     // A drum kit needs version 27 and an LFO with its mappings version 31; version 24 could not
     // hold either.
     for channel in &mut project.channels {

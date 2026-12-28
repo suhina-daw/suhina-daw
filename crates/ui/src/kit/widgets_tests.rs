@@ -445,6 +445,31 @@ fn a_lit_toggle_is_the_palette_s_where_no_rule_reaches_it() {
     output.textures_delta.clear();
 }
 
+/// A text button in spaced capitals is as wide as its spaced word and its accessible label is its
+/// label, not its capitals; a disabled one is laid out alike but takes no click.
+#[test]
+fn a_caps_button_fits_its_spaced_word_and_a_disabled_one_takes_no_click() {
+    let ctx = egui::Context::default();
+    let mut seen = Vec::new();
+    let mut plain = 0.0;
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        let _frame = crate::kit::native_css::frame_with_motion(ui, false);
+        let font = crate::kit::theme::ui_font(9.0);
+        plain = spaced_galley(ui, "FIT FOLDER…", font.clone(), 0.0, Color32::BLACK).size().x;
+        for enabled in [true, false] {
+            let response =
+                caps_button(ui, "Fit folder…", "Fit folder…", font.clone(), 2.0, Color32::BLACK, None, enabled);
+            seen.push((response.rect.width(), response.sense.senses_click()));
+        }
+    });
+    output.textures_delta.clear();
+    assert_eq!(seen.len(), 2);
+    // About ten gaps of two points between its eleven letters.
+    assert!(seen[0].0 > plain + 15.0 && seen[0].0 < plain + 23.0, "{seen:?} {plain}");
+    assert_eq!(seen[0].0, seen[1].0);
+    assert_eq!((seen[0].1, seen[1].1), (true, false));
+}
+
 /// A push face paints its fill, its words and its edge in the base sheet's colors where no theme's
 /// rule reaches it, and the colors of a rule for `button` where one does. Drawn as its CSS shape
 /// (`image: none`), so its fill is a rectangle's color, its corners rounded 4px by the base sheet's
