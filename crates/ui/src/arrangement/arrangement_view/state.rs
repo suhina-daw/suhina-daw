@@ -370,6 +370,9 @@ pub struct ArrangementViewState {
     pub automation: LanesState,
     /// The beat a right-click on the ruler or the marker row would add a marker at.
     pub(super) marker_menu_beat: f64,
+    /// During playback allow a second click to fit the song before issuing the seek.
+    pub(super) ruler_jump: Option<(f64, f64)>,
+    pub(super) ruler_previous_start: Option<f64>,
     /// The beat of that right-click as it was, not snapped to the grid: the bar line nearest it
     /// is the one its time-signature entries are for.
     pub(super) signature_menu_beat: f64,
@@ -469,6 +472,8 @@ impl Default for ArrangementViewState {
             open_devices: None,
             automation: LanesState::default(),
             marker_menu_beat: 0.0,
+            ruler_jump: None,
+            ruler_previous_start: None,
             signature_menu_beat: 0.0,
             marker_name: None,
         }
