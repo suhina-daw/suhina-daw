@@ -1195,6 +1195,15 @@ fn device_list(
     if ui.rect_contains_pointer(clip) {
         scroll -= ui.input(|i| i.smooth_scroll_delta().y);
     }
+    // The device picked last, here or in the detail area, is brought into view once.
+    let picked = state.device_picks.last().filter(|(on, _)| *on == track);
+    if let Some(picked) = picked.filter(|picked| state.pick_followed.as_ref() != Some(picked)) {
+        if let Some(row) = devices.iter().position(|d| picked.1.index() == Some(d.at)) {
+            let top = row as f32 * row_height;
+            scroll = scroll.min(top).max(top + row_height - rect.height());
+        }
+        state.pick_followed = Some(picked.clone());
+    }
     let scroll = scroll.clamp(0.0, most);
     if scroll > 0.0 {
         state.device_scroll.insert(track, scroll);
@@ -1235,6 +1244,8 @@ fn device_list(
         // Its fill fades in under the pointer; `[selected]` and `[muted]` give the lit fill and the
         // dim ink.
         let fill = el.hover_fade(widgets::hover(ui, &response), crate::kit::element::Look::background);
+        // A pick shows whatever fill the theme gives its rows, in the color of the picked panels' edge.
+        let fill = if lit { motion::mix(fill, el.accent(), 0.16) } else { fill };
         list_painter.rect_filled(row.shrink(0.7), 2.0, fill);
         let mut text = row.shrink2(Vec2::new(4.0, 0.0));
         if tall {
@@ -1261,6 +1272,10 @@ fn device_list(
                     json!({"track":track.0,"device":index,"enabled":!device.enabled}),
                 ));
             }
+        }
+        if lit {
+            let edge = theme::hairline(el.accent());
+            list_painter.rect_stroke(row.shrink(0.7), 2.0, edge, egui::StrokeKind::Inside);
         }
         text.min.x += 13.0;
         let color = el.color();
