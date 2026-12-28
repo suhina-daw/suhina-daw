@@ -1481,11 +1481,7 @@ fn show_lanes(
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             state.gesture.begin(Gesture::Draw((clips_lane.track, beat_at(origin.x, ui.input(|i| i.modifiers.alt)))));
-        } else if !goes_on
-            && !drawing
-            && state.tool != ArrangementTool::Range
-            && state.finger_pan.starts(ui, &body)
-        {
+        } else if !goes_on && !drawing && state.tool != ArrangementTool::Range && state.finger_pan.starts(ui, &body) {
             // A finger has no wheel: its drag moves the view. The Range tool still selects time.
         } else if body.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
