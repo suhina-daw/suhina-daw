@@ -131,3 +131,23 @@ fn an_armed_track_hears_its_input_and_monitoring_follows_the_setting() {
     run(&mut projects, "track.setAudioInput", json!({ "track": audio_track, "input": "2" })).unwrap();
     assert_eq!(stand.run_with_input(), 0.0);
 }
+
+#[test]
+fn undo_between_callbacks_does_not_replay_a_stale_pan() {
+    let stand = Arc::new(Stand::default());
+    let mut projects = Projects::new();
+    projects.set_audio_system(stand.clone());
+    projects.add(Session::new(suhina_session::blank_project()), None).unwrap();
+    let id = track_ids(&mut projects)[2];
+    run(&mut projects, "track.setAudioInput", json!({"track":id,"input":"1","monitor":"in"})).unwrap();
+    projects.open_output(None).unwrap();
+    let initial = stand.run_with_input();
+    assert!(initial > 0.1);
+    run(&mut projects, "track.setPan", json!({"tracks":[id],"pan":0.2})).unwrap();
+    run(&mut projects, "edit.undo", json!({})).unwrap();
+    // Allow any previously started ramp to settle.
+    for _ in 0..8 {
+        stand.run_with_input();
+    }
+    assert_eq!(initial, stand.run_with_input());
+}

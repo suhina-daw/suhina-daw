@@ -127,6 +127,8 @@ pub(crate) struct SwapState {
     /// The last parameter messages, oldest overwritten first.
     recent: Vec<ParamChange>,
     recent_next: usize,
+    /// Mixer messages through this sequence are already represented by the active graph.
+    mixer_through: u64,
     mappings: Option<Consumer<MappingChange>>,
     /// The latest mapping range message per `(track, source, slot)`, bounded by
     /// [`RECENT_MAPPINGS`]; when full, the oldest distinct mapping gives way.
@@ -237,11 +239,14 @@ impl Renderer {
         let (retired_envelopes_producer, retired_envelopes) = RingBuffer::new(RETIRED_ENVELOPES);
         self.swap.envelopes = Some(envelope_consumer);
         self.swap.retired_envelopes = Some(retired_envelopes_producer);
+        // A staged graph belongs to the previous controller and its sequence counters.
+        self.swap.pending = None;
         self.swap.incoming = Some(incoming);
         self.swap.retired = Some(retired_producer);
         self.swap.params = Some(param_consumer);
         self.swap.recent = Vec::with_capacity(RECENT_PARAMS);
         self.swap.recent_next = 0;
+        self.swap.mixer_through = 0;
         self.swap.mappings = Some(mapping_consumer);
         self.swap.recent_mappings = Vec::with_capacity(RECENT_MAPPINGS);
         self.swap.plugins = Some(plugin_consumer);
@@ -404,6 +409,21 @@ impl Renderer {
     pub(crate) fn receive_params(&mut self) {
         let Some(consumer) = self.swap.params.as_mut() else { return };
         while let Ok(change) = consumer.pop() {
+            // If edit and undo both arrived between callbacks, a newer graph can
+            // precede the old fader message. Do not replay it over the undo.
+            if change.seq <= self.swap.mixer_through
+                && matches!(
+                    change.device,
+                    crate::MIXER_VOLUME
+                        | crate::MIXER_PAN
+                        | crate::MIXER_SEND
+                        | crate::MIXER_CROSSFADE
+                        | crate::MIXER_BRANCH
+                        | crate::MIXER_NESTED
+                )
+            {
+                continue;
+            }
             apply_param(&mut self.graph, change);
             let recent = &mut self.swap.recent;
             if recent.len() < RECENT_PARAMS {
@@ -477,6 +497,7 @@ impl Renderer {
         let Some(swap) = self.swap.pending.take() else { return };
         let old_time = self.time();
         let param_seq = swap.param_seq;
+        self.swap.mixer_through = param_seq;
         let envelope_seq = swap.envelope_seq;
         let mapping_seq = swap.mapping_seq;
         let mut old = std::mem::replace(&mut self.graph, swap.graph);
