@@ -172,9 +172,9 @@ without grains.
 
 ## Not yet
 
-The level match and the left-out recent grains (heard as restarts and loops in the first Rust
-renders) await listening; a handover at the held part's start, as the prototype's, is being
-compared with the handover at the continuation's join. Two controls heard of but not tried: a noise amount (the
+The level match and the left-out recent grains were heard against a handover at the held part's
+start, as the prototype's; the listener preferred the handover at the continuation's join with
+them (2026-12-28). Two controls heard of but not tried: a noise amount (the
 residual's gain) and level motion (0 freezing every partial's level at its mean, 1 as recorded:
 a synth-like hold). Short held parts under 0.5 s give few candidates and are open, as for the
 continuation.
