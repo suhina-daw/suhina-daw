@@ -306,7 +306,9 @@ Return tracks, along the bottom, have a track's header: volume and pan, the on s
 the menu, automation lanes under them (shown with the header's button), a click to select them
 (the detail area shows their devices) and a top edge that sets their height (tall enough for
 volume and pan by default): the fixed rows sit along the bottom, so they grow upward, as the
-pointer goes. The main track's row has a volume bar that a drag sets (`mixer.setMainVolume`, heard
+pointer goes. In a short view they take at most half the room under the rulers: Main's row and
+lanes keep the bottom, and the wheel over the returns scrolls them in the room above it (#1798).
+The main track's row has a volume bar that a drag sets (`mixer.setMainVolume`, heard
 while dragging, one undo step), and its top edge sets its height the same way. A click on its
 header selects Main, so the detail area shows its devices, and a double-click also opens a hidden
 detail area on them, as a track's header does (#1800); devices dropped on the row go onto it;
