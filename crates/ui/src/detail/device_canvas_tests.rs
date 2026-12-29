@@ -2492,6 +2492,36 @@ fn pointer_gesture_at(
     }
     actions
 }
+
+#[test]
+fn utility_centers_zero_db_and_sets_its_sliders_in_their_own_units() {
+    use crate::detail::detail_view::{Detail, build};
+    use suhina_engine::model::{Device, DeviceKind};
+    let mut project = crate::demo::demo_project();
+    project.channels[0].devices = vec![Device::new("Utility", DeviceKind::Builtin("utility".into()))];
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let graph = chain.devices[0].graph.as_ref().unwrap();
+    let canvas = graph.canvas.as_ref().unwrap();
+    let gain = graph.parameters.iter().find(|p| p.id == "gain").unwrap();
+    assert_eq!(normalized(gain, false), 0.5);
+    assert_eq!(value_at_share(gain, 0.25, false), -17.5);
+    for (id, fraction, expected) in [
+        ("balance", 0.75, 0.5),
+        ("midSide", 0.25, -0.5),
+        ("bassMonoFrequency", 0.5, 50.0 * 10_f64.sqrt()),
+        ("bassMonoListen", 0.5, 1.0),
+    ] {
+        let [x, y, w, h] = canvas.controls.iter().find(|c| c.id == id).unwrap().bounds;
+        let actions = click(canvas, &graph.parameters, Pos2::new(x + w * fraction, y + h / 2.0));
+        assert!(
+            actions.iter().any(|a| a.id == "device.setParam"
+                && a.params["param"] == id
+                && a.params["value"].as_f64().is_some_and(|v| (v - expected).abs() < 1e-5)),
+            "{id}: {actions:?}"
+        );
+    }
+}
+
 #[test]
 fn slow_drag_on_an_integer_control_adds_up_across_frames() {
     let canvas = Arc::new(DeviceUi {

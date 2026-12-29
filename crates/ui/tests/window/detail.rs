@@ -498,7 +498,7 @@ fn a_launcher_header_click_after_a_device_pick_gives_delete_to_the_track() {
 }
 
 /// `project` with every device of Drums' channel folded to a strip, so the whole chain shows in the
-/// window: a Utility's panel is wide enough that only two fit.
+/// window even with several devices.
 #[allow(clippy::expect_used)] // a test helper outside #[test] functions
 fn folded(mut project: suhina_engine::model::Project) -> suhina_engine::model::Project {
     project.assign_ids().expect("the demo's ids");

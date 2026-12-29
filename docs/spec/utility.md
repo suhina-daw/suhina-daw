@@ -43,6 +43,22 @@ Values are plain values in their unit (ADR 0004). Ids are stable.
 | 11 | `mute` | Mute | off/on | off | toggle |
 | 12 | `bassMonoListen` | Bass Mono Listen | off/on | off | toggle |
 
+## Panel
+
+The compact panel shows all thirteen parameters at once. The top row selects the channels,
+inverts polarity for each side, switches the DC filter and mutes the output. Balance, Mid/Side
+and Mono sit between Width and Gain. Gain points straight up at 0 dB. The bottom row groups
+Bass Mono and Listen with a logarithmic crossover slider and its frequency readout. Both edit
+the same frequency. The sliders use the active theme's text and accent colors.
+
+The controller's default knob order starts with Width and Gain, followed by Balance, Mid/Side
+and Bass Mono Frequency.
+
+These examples show Bass Mono on, with Balance and Mid/Side moved away from center.
+[Studio](../design/reference/utility-suhina-studio.png) ·
+[Light](../design/reference/utility-suhina-light.png) ·
+[High Contrast](../design/reference/utility-high-contrast.png)
+
 ## Signal path
 
 DC filter, then one 2×2 matrix that does channel selection, phase inversion, width, mid/side and
@@ -94,9 +110,5 @@ motion is followed 1.3 ms behind. While the knob rests, the gain is worked out o
 
 ## Known differences
 
-- **The panel's Gain slider moves evenly in dB.** The generated parameter list draws every
-  continuous parameter as a slider over its range (linear or logarithmic); it has no control
-  with the gain law yet, so the slider's travel is not the knob's. The value, the lane and the
-  sound follow the law.
 - **The jump lands later**, as above.
 - **Mute and balance** ramp over 20 ms; Live's times are not measured.

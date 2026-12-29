@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! SDK drawing programs are evaluated only on the UI thread.
-use crate::detail::detail_view::GraphParameter;
+use crate::detail::detail_view::{GraphParameter, ParameterTravel};
 use crate::kit::menu;
 use crate::kit::widgets::{Action, fixed};
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
@@ -2053,12 +2053,7 @@ impl HandleAxis<'_> {
     fn value_at(self, share: f64) -> f64 {
         let share = share.clamp(0.0, 1.0);
         let t = if self.drag_scale < 0.0 { 1.0 - share } else { share };
-        let p = self.parameter;
-        if self.logarithmic && p.min > 0.0 {
-            (p.min.ln() + t * (p.max.ln() - p.min.ln())).exp()
-        } else {
-            p.min + t * (p.max - p.min)
-        }
+        value_at_share(self.parameter, t, self.logarithmic)
     }
 }
 
@@ -2375,13 +2370,28 @@ fn with_alpha([r, g, b, a]: [u8; 4], alpha: u8) -> Color32 {
     let alpha = (u16::from(a) * u16::from(alpha) + 127) / 255;
     Color32::from_rgba_unmultiplied(r, g, b, u8::try_from(alpha).unwrap_or(u8::MAX))
 }
+// Gain has its own travel (including silence at the bottom). The pointer, the drag
+// and modulation must agree on where a value sits, in both directions.
 fn normalized_value(p: &GraphParameter, value: f64, log: bool) -> f64 {
-    if log && p.min > 0.0 {
+    if p.travel == ParameterTravel::Gain {
+        p.shape().to_normalized(value)
+    } else if log && p.min > 0.0 {
         ((value.max(p.min).ln() - p.min.ln()) / (p.max.ln() - p.min.ln())).clamp(0.0, 1.0)
     } else if p.max > p.min {
         ((value - p.min) / (p.max - p.min)).clamp(0.0, 1.0)
     } else {
         0.0
+    }
+}
+
+fn value_at_share(p: &GraphParameter, share: f64, log: bool) -> f64 {
+    let share = share.clamp(0.0, 1.0);
+    if p.travel == ParameterTravel::Gain {
+        p.shape().from_normalized(share)
+    } else if log && p.min > 0.0 {
+        (p.min.ln() + share * (p.max.ln() - p.min.ln())).exp()
+    } else {
+        p.min + share * (p.max - p.min)
     }
 }
 
@@ -4361,26 +4371,15 @@ pub(crate) fn show_scaled(
                     } else {
                         f64::from(value)
                     };
-                    next = if binding.logarithmic {
-                        (value.ln() - p.min.ln()) / (p.max.ln() - p.min.ln())
-                    } else {
-                        (value - p.min) / (p.max - p.min)
-                    };
+                    next = normalized_value(p, value, binding.logarithmic);
                 }
                 UiGesture::Momentary => next = f64::from(response.is_pointer_button_down_on() || button),
                 _ => {}
             }
-            if !matches!(
-                control.gesture,
-                UiGesture::Toggle | UiGesture::Momentary | UiGesture::Set(_) | UiGesture::Tab(_) | UiGesture::Menu
-            ) {
+            if takes_values {
                 next += (if axis == 0 { dx } else { dy }) as f64 * 0.01 * fine * f64::from(binding.drag_scale.signum());
             }
-            let mut value = if binding.logarithmic {
-                (p.min.ln() + next.clamp(0.0, 1.0) * (p.max.ln() - p.min.ln())).exp()
-            } else {
-                p.min + next.clamp(0.0, 1.0) * (p.max - p.min)
-            };
+            let mut value = value_at_share(p, next, binding.logarithmic);
             let step_click = if matches!(control.widget, Some(Widget::Stepper { .. }))
                 && response.clicked()
                 && mapped_targets.is_empty()
@@ -4398,13 +4397,7 @@ pub(crate) fn show_scaled(
             // and an octave with Shift: a tenth of a semitone would round away on a whole-semitone
             // value, and an octave is the step a pitch is moved by.
             let semitones = p.unit == "st";
-            if key_delta != 0
-                && !matches!(
-                    control.gesture,
-                    UiGesture::Toggle | UiGesture::Momentary | UiGesture::Set(_) | UiGesture::Tab(_) | UiGesture::Menu
-                )
-                && (discrete || p.ui.step > 0.0 || step_click != 0 || semitones)
-            {
+            if key_delta != 0 && takes_values && (discrete || p.ui.step > 0.0 || step_click != 0 || semitones) {
                 let step = if semitones && step_click == 0 {
                     if fine < 1.0 { crate::kit::widgets::OCTAVE } else { 1.0 }
                 } else if discrete {
@@ -4514,23 +4507,19 @@ pub(crate) fn show_scaled(
             format!("{} mapped by LFO", names.join(" and "))
         });
         response.widget_info(|| {
-            let kind = if matches!(
-                control.gesture,
-                UiGesture::Toggle | UiGesture::Momentary | UiGesture::Set(_) | UiGesture::Tab(_) | UiGesture::Menu
-            ) {
-                egui::Role::Button
-            } else {
-                egui::Role::SpinButton
-            };
+            let kind = if takes_values { egui::Role::SpinButton } else { egui::Role::Button };
             let label = mapped_label.as_deref().unwrap_or(&control.name);
             let mut info = egui::WidgetInfo::labeled(kind, true, label);
+            if takes_values && let [(id, _)] = bound.as_slice() {
+                info.value = values.get(id).map(|p| p.value);
+            }
             info.current_text_value = Some(descriptions.join(", "));
             info
         });
         if focused || response.is_pointer_button_down_on() || response.dragged() {
             let r = bounds.shrink(0.5);
             let leg = 3.0_f32.min(r.width() * 0.25).min(r.height() * 0.25);
-            let stroke = Stroke::new(1., Color32::WHITE);
+            let stroke = Stroke::new(1., colors().text_primary);
             for (corner, dx, dy) in [
                 (r.left_top(), 1., 1.),
                 (r.right_top(), -1., 1.),
