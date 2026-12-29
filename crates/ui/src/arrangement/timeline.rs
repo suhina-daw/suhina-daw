@@ -193,8 +193,8 @@ pub struct Lane {
 /// A marker on the timeline, as the marker row under the ruler draws it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MarkerFlag {
-    /// Index in beat order, as `marker.move` and `project.markers` count it.
-    pub index: usize,
+    /// Stays with the marker when another edit changes the beat order.
+    pub id: u64,
     pub beat: f64,
     pub name: String,
 }
@@ -545,10 +545,9 @@ impl Timeline {
         let markers: Vec<MarkerFlag> = project
             .arrangement
             .markers
-            .iter()
-            .enumerate()
+            .entries()
             .filter(|(_, m)| m.is_valid())
-            .map(|(index, m)| MarkerFlag { index, beat: m.beat, name: m.name.clone() })
+            .map(|(id, m)| MarkerFlag { id: id.0, beat: m.beat, name: m.name.clone() })
             .collect();
         let transport = &project.transport;
         let loop_brace = transport.loop_range.filter(|r| r.is_valid_region()).map(|r| LoopBrace {

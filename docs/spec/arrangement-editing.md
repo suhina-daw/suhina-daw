@@ -864,11 +864,13 @@ A **marker** is a named position on the arrangement's timeline (other DAWs call 
 a cue): a beat from 0 on and a name. Playback jumps to it. A project keeps its markers in beat
 order; two can share a beat, and the one added later comes after. A marker is named by its index
 in that order, as `project.markers` lists it, so moving one can change its index (the command
-returns the new one).
+returns the new one). Each command can also take `{"id": n}` as its index. The menu and drag
+use this stable ID, so a change in beat order cannot redirect an edit. Removing the marker or
+pressing Escape closes its menu and discards the draft.
 
 | Command | Does |
 |---|---|
-| `project.markers` | Lists the markers: `index`, `beat`, `name`. `project.info` counts them. |
+| `project.markers` | Lists the markers: `index`, `id`, `beat`, `name`. `project.info` counts them. |
 | `marker.add {beat, name?}` | Adds a marker at `beat` (0 … 120 000). Without a name it is "Marker n", n the first number from the marker count up that no marker uses. Returns its index. |
 | `marker.move {index, beat}` | Moves a marker to `beat`; it goes after any marker already there. Returns its new index. |
 | `marker.rename {index, name}` | Renames it; the name is trimmed and may not be empty. |
