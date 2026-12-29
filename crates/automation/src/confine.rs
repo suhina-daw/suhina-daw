@@ -28,6 +28,11 @@ pub fn confine(workspace: &Workspace, id: &str, mut params: Value, source: Optio
     match id {
         "project.save" => confine_save(workspace, &mut params, source)?,
         "project.export" => confine_export(workspace, &mut params)?,
+        "queue.add" | "queue.edit" | "queue.duplicate" => {
+            if let Some(text) = params.get("path").and_then(Value::as_str) {
+                params["path"] = json!(display_path(&workspace.writable_new_folder(text)?));
+            }
+        }
         "project.autosave" => confine_autosave(workspace, &params, source)?,
         "project.collect" => confine_collect(workspace, &mut params, source)?,
         "clip.reverse" => confine_reverse(workspace, source)?,
@@ -155,7 +160,11 @@ fn confine_export(workspace: &Workspace, params: &mut Value) -> Result<(), Strin
         // The command itself asks for a path, or refuses what was given.
         return Ok(());
     };
-    let target = workspace.writable(text, overwrite)?;
+    let target = if params.get("matrix").is_some_and(Value::is_object) {
+        workspace.writable_new_folder(text)?
+    } else {
+        workspace.writable(text, overwrite)?
+    };
     let shown = json!(display_path(&target));
     params["path"] = shown.clone();
     params["output"] = shown;
@@ -194,7 +203,11 @@ fn confine_save(workspace: &Workspace, params: &mut Value, source: Option<&Path>
     // file checked here is exactly the file the writer replaces.
     let (path, _) = suhina_session::save_destination(source, path, format)?;
     let text = path.to_str().ok_or("the path is not valid text")?;
-    let target = workspace.writable(text, overwrite)?;
+    let target = if params.get("matrix").is_some_and(Value::is_object) {
+        workspace.writable_new_folder(text)?
+    } else {
+        workspace.writable(text, overwrite)?
+    };
     params["path"] = json!(display_path(&target));
     Ok(())
 }

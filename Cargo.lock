@@ -6905,6 +6905,7 @@ dependencies = [
  "suhina-soundmap",
  "suhina-stretch",
  "suhina-test-support",
+ "sysinfo",
  "trash",
  "zip",
 ]

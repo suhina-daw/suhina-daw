@@ -28,6 +28,7 @@ mod device_groups;
 mod devices;
 mod editing;
 mod export;
+mod export_queue;
 mod extensions;
 mod files;
 mod flp_import;

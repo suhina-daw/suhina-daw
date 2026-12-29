@@ -55,6 +55,7 @@ mod editing;
 pub mod excerpt;
 mod execute;
 mod export;
+pub mod export_queue;
 pub mod extensions;
 mod files;
 mod follow;
@@ -133,7 +134,7 @@ pub use demo::{demo_project, grouped_project};
 pub use devices::{VALUE_EDITS, faust_instrument, reads_a_key};
 pub use export::{
     EXPORT_CANCELLED, ExportData, ExportGather, ExportProgress, ExportProgressSnapshot, ExportStage, export_from,
-    export_from_with_progress,
+    export_from_with_progress, export_preview,
 };
 pub use files::stage_and_rename;
 pub use files::{MAX_FILES, file_tempo};

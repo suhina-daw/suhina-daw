@@ -462,7 +462,7 @@ impl SuhinaMcp {
             .await
             .map_err(|e| format!("analysis worker failed: {e}"))?;
         }
-        if p.id == "project.export"
+        if (p.id == "project.export" || p.id.starts_with("queue."))
             && let Host::App(app) = &self.host
         {
             let mut request = ExportRequest {
@@ -470,12 +470,42 @@ impl SuhinaMcp {
                 params: p.params.unwrap_or_else(|| json!({})),
                 pending: None,
             };
-            let (data, params) = app.poll(move |projects, cancelled| request.poll(projects, cancelled)).await?;
-            return tokio::task::spawn_blocking(move || {
-                suhina_session::export_from(&data, &params).map_err(String::from)
-            })
-            .await
-            .map_err(|e| format!("export worker failed: {e}"))?;
+            let id = p.id.clone();
+            let (data, params, workspace) = app
+                .poll(move |projects, cancelled| {
+                    let target = request.pending.map(|(id, _)| id).or(request.target).or_else(|| projects.active());
+                    let workspace = Files::PerProject.workspace(projects, target);
+                    if id == "project.export" {
+                        return request
+                            .poll(projects, cancelled)
+                            .map(|result| result.map(|(data, params)| (data, params, workspace)));
+                    }
+                    if cancelled {
+                        request.cancel(projects);
+                        return Some(Err("queue request cancelled".into()));
+                    }
+                    let result = (|| -> Result<_, String> {
+                        let params = confine(&workspace, &id, request.params.clone(), None)?;
+                        let project = target.ok_or("no project is open")?;
+                        let data = if id == "queue.add" {
+                            request.gather(projects, project)?
+                        } else {
+                            let env = projects.plugin_env();
+                            let session = projects.session_mut(target).map_err(String::from)?;
+                            session.rack_mut().set_env(env);
+                            Some(session.queue_context())
+                        };
+                        Ok(data.map(|data| (data, params, workspace)))
+                    })();
+                    if result.is_err() {
+                        request.cancel(projects);
+                    }
+                    result.transpose()
+                })
+                .await?;
+            return tokio::task::spawn_blocking(move || run_export(&workspace, &data, &p.id, &params))
+                .await
+                .map_err(|e| format!("export worker failed: {e}"))?;
         }
         let output = self.audio_output;
         let files = self.files();
@@ -492,7 +522,9 @@ impl SuhinaMcp {
         }
         let stop_on_error = p.stop_on_error.unwrap_or(true);
         if self.is_attached()
-            && p.steps.iter().any(|step| matches!(step.id.as_str(), "project.export" | "audio.analyze"))
+            && p.steps.iter().any(|step| {
+                step.id.starts_with("queue.") || matches!(step.id.as_str(), "project.export" | "audio.analyze")
+            })
         {
             let mut results = Vec::new();
             let mut failed = false;
@@ -728,6 +760,26 @@ fn history_disk_refusal(projects: &mut Projects, target: Option<ProjectId>, id: 
     ))
 }
 
+/// Use only the invoking agent's grants, including for previously queued captures.
+fn run_export(
+    workspace: &Workspace,
+    data: &suhina_session::ExportData,
+    id: &str,
+    params: &Value,
+) -> Result<Value, String> {
+    if id == "project.export" {
+        if params.get("matrix").is_some_and(Value::is_object) {
+            for path in suhina_session::export_queue::media_origins(data).map_err(String::from)? {
+                workspace.readable(&display_path(path))?;
+            }
+        }
+        return suhina_session::export_from(data, params).map_err(String::from);
+    }
+    let (read, write) = workspace.grants();
+    suhina_session::export_queue::execute_confined(data, id, params, &Default::default(), read, write)
+        .map_err(String::from)
+}
+
 /// One step of `command_run` or `command_batch`, on the projects, once the agent may run it:
 /// its paths confined to the agent's roots, the command run, and a project it switched to started
 /// playing, which the result names as `audio_output`.
@@ -745,6 +797,14 @@ fn run_step(
     confine_preset_device_files(&workspace, projects, target, id, &params)?;
     if let Some(why) = history_disk_refusal(projects, target, id) {
         return Err(why);
+    }
+    if id.starts_with("queue.") || (id == "project.export" && params.get("matrix").is_some_and(Value::is_object)) {
+        let env = projects.plugin_env();
+        let session = projects.session_mut(target).map_err(String::from)?;
+        session.rack_mut().set_env(env);
+        let data =
+            if matches!(id, "queue.add" | "project.export") { session.export_data() } else { session.queue_context() };
+        return run_export(&workspace, &data, id, &params);
     }
     let mut value = projects.execute_in(target, id, &params).map_err(String::from)?;
     if let Some(audio_output) = play_active(projects, id, output)

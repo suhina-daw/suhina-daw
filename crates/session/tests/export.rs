@@ -402,3 +402,129 @@ fn an_export_takes_out_the_main_channels_latency() {
         assert_eq!(last(&limited), last(&plain), "it keeps its end (track too: {track})");
     }
 }
+
+#[test]
+fn six_cells_share_one_pass_and_match_independent_exports_without_saving() {
+    let dir = crate::temp_dir::TempDir::new("matrix-six");
+    let mut project = one_track();
+    project.transport.tempo_changes = vec![TempoPoint { beat: 0.75, bpm: 95.0, ramp: true }].into();
+    project.transport.time_signature_changes =
+        vec![TimeSignatureChange { bar: 1, time_signature: TimeSignature { numerator: 3, denominator: 4 } }];
+    let mut session = crate::support::toned(project);
+    let sources = json!(["main",1,{"name":"Backing","tracks":[1]}]);
+    let matrix = json!({"pattern":"{range}/{source}","formats":[{"format":"wav"},{"format":"mp3","mp3Rate":"192"}],
+        "ranges":[{"name":"A","start":0,"end":0.55,"sources":sources},{"name":"B","start":0.25,"end":1.0,"sources":sources}]});
+    let preview = suhina_session::export_preview(session.project(), "", &dir, &matrix).unwrap();
+    let result = run(&mut session, json!({"matrix":matrix,"path":dir.as_os_str().to_string_lossy()})).unwrap();
+    assert_eq!(result["passes"], 1);
+    let files = result["files"].as_array().unwrap();
+    assert_eq!(files.len(), 12);
+    assert_eq!(preview.len(), 12);
+    for (f, path) in files.iter().zip(preview) {
+        assert_eq!(f["path"], json!(path));
+        let audio = suhina_media::decode_file(&path).unwrap();
+        assert_eq!(audio.channels, 2);
+        assert!(audio.samples.iter().any(|s| s.abs() > 0.01));
+    }
+    for (name, start, end) in [("A", 0.0, 0.55), ("B", 0.25, 1.0)] {
+        let reference = dir.join(format!("{name}.wav"));
+        run(&mut session, json!({"path":reference,"range":{"start":start,"end":end}})).unwrap();
+        let original = std::fs::read(reference).unwrap();
+        for stem in ["Main", "Bass", "Backing"] {
+            let bytes = std::fs::read(dir.join(name).join(format!("{stem}.wav"))).unwrap();
+            assert!(bytes == original, "{name}/{stem} differs from a separate render");
+        }
+    }
+    assert!(session.source().is_none());
+    assert!(!session.can_undo());
+}
+
+#[test]
+fn exact_frame_ranges_include_the_first_frame_and_exclude_the_end() {
+    let dir = crate::temp_dir::TempDir::new("matrix-frame");
+    let mut session = crate::support::toned(one_track());
+    let reference = dir.join("reference.wav");
+    run(&mut session, json!({"path":reference})).unwrap();
+    let matrix = json!({"pattern":"{range}","formats":[{"format":"wav"}],
+        "ranges":[{"name":"Frame","start":513,"end":514,"frameRate":SR,"sources":["main"]}]});
+    let result = run(&mut session, json!({"path":dir.display().to_string(),"matrix":matrix})).unwrap();
+    assert_eq!(result["files"][0]["frames"], 1);
+    assert_eq!(samples_of(&dir.join("Frame.wav")), samples_of(&reference)[1026..1028]);
+    let legacy = dir.join("short.wav");
+    run(&mut session, json!({"path":legacy,"range":{"start":513.0/24000.0,"end":514.0/24000.0}})).unwrap();
+    assert_eq!(samples_of(&legacy), samples_of(&dir.join("Frame.wav")));
+}
+
+#[test]
+fn every_encoder_writes_one_channel_and_pcm_keeps_the_normalized_peak() {
+    let dir = crate::temp_dir::TempDir::new("matrix-mono");
+    let mut session = crate::support::toned(one_track());
+    let matrix = json!({"mono":true,"normalize":true,"pattern":"{source}",
+        "ranges":[{"name":"Part","sources":[1],"start":0,"end":1}],
+        "formats":[{"format":"wav"},{"format":"flac","bitDepth":"16"},{"format":"ogg"},{"format":"mp3","mp3Rate":"v2"}]});
+    let params = json!({"path":dir.display().to_string(),"matrix":matrix,"overwrite":true});
+    run(&mut session, params.clone()).unwrap();
+    let flac = std::fs::read(dir.join("Bass.flac")).unwrap();
+    run(&mut session, params).unwrap();
+    assert!(flac == std::fs::read(dir.join("Bass.flac")).unwrap());
+    for format in ["wav", "flac", "ogg", "mp3"] {
+        let audio = suhina_media::decode_file(&dir.join(format!("Bass.{format}"))).unwrap();
+        assert_eq!(audio.channels, 1, "{format}");
+        let peak = audio.samples.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+        assert!(peak > 0.1);
+        if matches!(format, "wav" | "flac") {
+            assert_eq!(audio.samples.len(), 24000);
+            assert!((peak - 10f32.powf(-0.3 / 20.0)).abs() < 0.0001);
+        }
+    }
+}
+
+#[test]
+fn tails_cut_continue_release_and_fold_at_the_same_boundary() {
+    let dir = crate::temp_dir::TempDir::new("matrix-tail");
+    let mut project = one_track();
+    project.arrangement.lanes[0].clips.push(Clip::new(ContentId(1), 1.0, 1.0));
+    project.assign_ids().unwrap();
+    let mut session = crate::support::toned(project);
+    let mut take = |kind: &str| {
+        let matrix = json!({"tailMode":kind,"tail":0.5,"pattern":kind,"ranges":[{"name":"A","sources":["main"],"start":0,"end":1}],"formats":[{"format":"wav"}]});
+        run(&mut session, json!({"matrix":matrix,"path":dir.display().to_string()})).unwrap();
+        samples_of(&dir.join(format!("{kind}.wav")))
+    };
+    let (cut, extra, decay, wrap) = (take("cut"), take("extra"), take("decay"), take("wrap"));
+    assert_eq!(cut.len(), 48000);
+    assert_eq!(wrap.len(), cut.len());
+    assert_eq!(extra.len(), 72000);
+    assert_eq!(decay.len(), extra.len());
+    assert!(extra[48000..] != decay[48000..]);
+    for (i, sample) in wrap.iter().enumerate() {
+        assert_eq!(*sample, cut[i] + decay.get(48000 + i).copied().unwrap_or_default());
+    }
+}
+
+#[test]
+fn the_whole_batch_is_checked_before_writing() {
+    let dir = crate::temp_dir::TempDir::new("matrix-conflict");
+    let mut session = crate::support::toned(one_track());
+    let existing = dir.join("Bass.wav");
+    std::fs::write(&existing, b"previous take").unwrap();
+    for pattern in ["{source}", "../{source}", "/absolute", "{unknown}", "same", "CON/{source}"] {
+        let params = json!({"matrix":{"pattern":pattern,"formats":[{"format":"wav"}],"ranges":[{"name":"A","sources":["main",1]}]},"path":dir.display().to_string()});
+        assert!(run(&mut session, params).is_err(), "{pattern}");
+        assert_eq!(std::fs::read(&existing).unwrap(), b"previous take");
+        assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 1);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn matrix_does_not_follow_links_in_output_patterns() {
+    let dir = crate::temp_dir::TempDir::new("matrix-link");
+    let outside = crate::temp_dir::TempDir::new("matrix-outside");
+    std::os::unix::fs::symlink(&*outside, dir.join("A")).unwrap();
+    let mut session = crate::support::toned(one_track());
+    let matrix =
+        json!({"pattern":"{range}/{source}","formats":[{"format":"wav"}],"ranges":[{"name":"A","sources":[1]}]});
+    assert!(run(&mut session, json!({"matrix":matrix,"path":dir.display().to_string(),"overwrite":true})).is_err());
+    assert_eq!(std::fs::read_dir(&*outside).unwrap().count(), 0);
+}

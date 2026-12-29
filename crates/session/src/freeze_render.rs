@@ -142,3 +142,19 @@ impl Session {
         files
     }
 }
+
+impl FrozenFiles {
+    /// A queued project has no live player. Look up frozen renders only from the files
+    /// verified against the snapshot, using the same dependency stamps as a live export.
+    pub(crate) fn for_queue(project: &Project, origins: &HashMap<String, PathBuf>, settings: Option<&Path>) -> Self {
+        let mut files = Self { settings: settings.map(Path::to_path_buf), ..Self::default() };
+        if project.tracks.iter().any(|t| t.frozen) {
+            for source in freeze_cache::sources(project) {
+                let stamp = origins.get(source.name()).and_then(|path| freeze_cache::stamp_of(path));
+                let map = if matches!(source, Source::Device(_)) { &mut files.devices } else { &mut files.audio };
+                map.insert(source.name().to_owned(), stamp);
+            }
+        }
+        files
+    }
+}

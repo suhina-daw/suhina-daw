@@ -22,6 +22,9 @@ use suhina_engine::model::*;
 const USAGE: &str = "\
 usage: suhina-cli render (<project.als> | --demo) -o <out.wav> [--cue <cue.wav>] [--scene <n>] [--sample-rate <hz>]
                          [--source <track or group>] [<fm>]
+       suhina-cli render (<project> | --demo) -o <folder> --matrix <matrix.json> [--overwrite]
+       suhina-cli queue add (<project> | --demo) -o <folder> --matrix <matrix.json> [--overwrite]
+       suhina-cli queue <operation> [params.json]
        suhina-cli save (<project.als> | --demo) -o (<out.suhina> | <out.dawproject>)
        suhina-cli play (<project.als> | --demo) [--scene <n> | --launcher] [<fm>] [<output>]
        suhina-cli fm-synth voices <file.syx>
@@ -133,6 +136,8 @@ struct Args {
     cue: Option<PathBuf>,
     /// `render --source`: one node of the track tree instead of the whole mix.
     node: Option<String>,
+    matrix: Option<PathBuf>,
+    overwrite: bool,
     scene: Option<usize>,
     launcher: bool,
     sample_rate: u32,
@@ -229,6 +234,7 @@ fn subcommand(name: &str) -> Option<Subcommand> {
         "plugins" => plugins,
         "commands" => list_commands,
         "mcp" => mcp,
+        "queue" => queue,
         _ => return None,
     })
 }
@@ -256,6 +262,8 @@ fn parse_args(args: &[String], command: Command) -> Result<Args, String> {
     let mut output = None;
     let mut cue = None;
     let mut node = None;
+    let mut matrix = None;
+    let mut overwrite = false;
     let mut sample_rate = 48_000;
     let mut scene = None;
     let mut launcher = false;
@@ -277,6 +285,14 @@ fn parse_args(args: &[String], command: Command) -> Result<Args, String> {
             }
             "--cue" => {
                 cue = Some(PathBuf::from(it.next().ok_or("--cue needs a path")?));
+                None
+            }
+            "--matrix" => {
+                matrix = Some(PathBuf::from(it.next().ok_or("--matrix needs a JSON file")?));
+                None
+            }
+            "--overwrite" => {
+                overwrite = true;
                 None
             }
             "--source" => {
@@ -356,6 +372,19 @@ fn parse_args(args: &[String], command: Command) -> Result<Args, String> {
     if cue.is_some() && command != Command::Render {
         return Err(format!("--cue works with render\n\n{USAGE}"));
     }
+    if matrix.is_some()
+        && (command != Command::Render
+            || node.is_some()
+            || cue.is_some()
+            || scene.is_some()
+            || fm.is_some()
+            || audio_output.sample_rate.is_some())
+    {
+        return Err("use --matrix with render and set sources, ranges and sample rates inside the JSON file".into());
+    }
+    if overwrite && matrix.is_none() {
+        return Err("--overwrite requires --matrix".into());
+    }
     if node.is_some() && command != Command::Render {
         return Err(format!("--source works with render\n\n{USAGE}"));
     }
@@ -371,6 +400,8 @@ fn parse_args(args: &[String], command: Command) -> Result<Args, String> {
         output,
         cue,
         node,
+        matrix,
+        overwrite,
         scene,
         launcher,
         sample_rate,
@@ -562,7 +593,67 @@ fn fm_synth(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn read_job(path: &std::path::Path) -> Result<serde_json::Value, String> {
+    use std::io::Read;
+    const MAX: u64 = 4 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX + 1).read_to_end(&mut bytes))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() as u64 > MAX {
+        return Err("export settings exceed 4 MiB".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn dispatch_export(
+    mut session: suhina_session::Session,
+    id: &str,
+    params: &serde_json::Value,
+    demo: bool,
+) -> Result<(), String> {
+    let mut library = suhina_plugins::library::Library::default();
+    let env = suhina_session::PluginEnv::from_library(&mut library);
+    let mut data =
+        if matches!(id, "project.export" | "queue.add") { session.export_data() } else { session.queue_context() };
+    data.plugins = Some(std::sync::Arc::new(env));
+    data.implicit_tones = demo;
+    let result = if id == "project.export" {
+        suhina_session::export_from(&data, params)
+    } else {
+        suhina_session::export_queue::execute(&data, id, params, &suhina_session::ExportProgress::default())
+    }
+    .map_err(String::from)?;
+    println!("{result}");
+    Ok(())
+}
+
+fn render_matrix(args: &Args, id: &str) -> Result<(), String> {
+    let matrix = read_job(args.matrix.as_deref().ok_or("missing --matrix")?)?;
+    let path = args.output.as_deref().ok_or("missing --output")?;
+    let params = serde_json::json!({"path":path,"matrix":matrix,"overwrite":args.overwrite});
+    dispatch_export(open_session(args, true)?, id, &params, matches!(args.source, Source::Demo))
+}
+
+fn queue(args: &[String]) -> Result<(), String> {
+    match args {
+        [op, rest @ ..] if op == "add" => render_matrix(&parse_args(rest, Command::Render)?, "queue.add"),
+        [op, rest @ ..] if rest.len() <= 1 => {
+            let params = rest
+                .first()
+                .map(|p| read_job(std::path::Path::new(p)))
+                .transpose()?
+                .unwrap_or_else(|| serde_json::json!({}));
+            dispatch_export(suhina_session::Session::new(Default::default()), &format!("queue.{op}"), &params, false)
+        }
+        _ => Err("usage: suhina-cli queue <operation> [params.json]".into()),
+    }
+}
+
 fn render(args: &Args) -> Result<(), String> {
+    if args.matrix.is_some() {
+        return render_matrix(args, "project.export");
+    }
     let path = args.output.as_ref().ok_or("missing --output")?;
     let (project, audio, assets, _, frozen) = load_project(args)?;
     let mut library = suhina_plugins::library::Library::default();
@@ -576,6 +667,8 @@ fn render(args: &Args) -> Result<(), String> {
             Source::Demo => String::new(),
         };
         let data = suhina_session::ExportData {
+            origins: Default::default(),
+            imported_media: Vec::new(),
             warnings: Vec::new(),
             project,
             audio,

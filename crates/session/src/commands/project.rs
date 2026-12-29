@@ -76,6 +76,11 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
                 "the file to write (output is an alias); its extension decides the format when format is left out",
             ),
             optional("output", ParamType::Path(PathKind::WriteFile), "the file to write; an alias of path"),
+            optional(
+                "matrix",
+                ParamType::ExportMatrix,
+                "ranges with sources, formats and a naming pattern; path is the output folder",
+            ),
             optional("format", ParamType::Text, "wav (default), flac, ogg or mp3"),
             optional("sampleRate", ParamType::Integer, "hertz; 48000 by default; with mp3, 32, 44.1 or 48 kHz"),
             optional("bitDepth", ParamType::Text, "32f (the default for wav), 24 or 16; an error with ogg or mp3"),

@@ -141,6 +141,7 @@ impl ParamType {
             Self::Item => "index or id",
             Self::Items => "indices or ids",
             Self::MappingTarget => "mapping target",
+            Self::ExportMatrix => "export matrix",
             Self::ModalProfile => "modal profile",
             Self::Path(PathKind::File) => "file",
             Self::Path(PathKind::Files) => "files",
@@ -180,6 +181,7 @@ impl ParamType {
             Self::Item => "an index, from 0, or {\"id\": n}",
             Self::Items => "a list of indices, from 0, or {\"id\": n}",
             Self::MappingTarget => "a target, {\"command\", \"track\", \"scene\"}",
+            Self::ExportMatrix => "an export job object",
             Self::ModalProfile => "a profile, {referenceKey, referenceHz, modes}",
             Self::Path(_) => "a path",
         }
@@ -213,7 +215,7 @@ impl ParamType {
                 .is_some_and(|l| l.iter().all(|p| p.as_array().is_some_and(|p| matches!(p.len(), 2 | 3)))),
             Self::Items => value.is_array(),
             Self::Path(PathKind::Files) => value.is_array(),
-            Self::Range | Self::MappingTarget | Self::ModalProfile => value.is_object(),
+            Self::Range | Self::MappingTarget | Self::ExportMatrix | Self::ModalProfile => value.is_object(),
         }
     }
 }
@@ -296,6 +298,8 @@ pub enum ParamType {
     MappingTarget,
     /// A bounded modal profile, `{referenceKey, referenceHz, modes}`.
     ModalProfile,
+    /// A structured export request.
+    ExportMatrix,
     /// A place on disk the command reads or writes, as text (a list of them for
     /// [`PathKind::Files`]). An agent's is checked against its roots before the command runs
     /// (`suhina-automation`'s `confine`), by this kind.
@@ -651,7 +655,9 @@ impl<T> CommandSpec<T> {
                 ParamType::DevicePath => json!(["integer", "string", "object"]),
                 ParamType::Item => json!(["integer", "object"]),
                 ParamType::Decibels | ParamType::NameOrNumber => json!(["number", "string"]),
-                ParamType::Range | ParamType::MappingTarget | ParamType::ModalProfile => json!("object"),
+                ParamType::Range | ParamType::MappingTarget | ParamType::ExportMatrix | ParamType::ModalProfile => {
+                    json!("object")
+                }
                 ParamType::Text | ParamType::Path(_) => json!("string"),
             };
             properties.insert(p.name.to_string(), json!({ "type": ty, "description": p.doc }));
@@ -729,6 +735,7 @@ pub fn commands() -> &'static [CommandSpec] {
 static NAMESPACES: &[&[CommandSpec]] = &[
     registry::COMMANDS,
     project::COMMANDS,
+    crate::export_queue::COMMANDS,
     clip::COMMANDS,
     transport::COMMANDS,
     tempo::COMMANDS,

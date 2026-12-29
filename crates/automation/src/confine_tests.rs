@@ -420,3 +420,19 @@ fn sd_sample_path_obeys_the_same_read_boundary_as_the_graph() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn matrix_and_queue_folders_are_resolved_against_the_current_grants() {
+    let (dir, read_only) = roots("matrix");
+    let inside = dir.join("inside");
+    let workspace = Workspace::new(Some(&inside), Some(&inside)).unwrap();
+    for id in ["project.export", "queue.add", "queue.edit", "queue.duplicate"] {
+        let params = json!({"path":"Bounces","matrix":{}});
+        assert!(confine(&read_only, id, params.clone(), None).is_err());
+        assert!(confine(&workspace, id, json!({"path":"../outside","matrix":{}}), None).is_err());
+        let result = confine(&workspace, id, params, None).unwrap();
+        assert!(Path::new(result["path"].as_str().unwrap()).is_absolute());
+        assert!(!inside.join("Bounces").exists());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -138,6 +138,8 @@ fn project() -> Project {
 fn export_ratio(mut project: Project, plugins: Option<Arc<PluginEnv>>) -> (f32, u64) {
     assert_eq!(project.assign_ids(), Ok(()));
     let data = ExportData {
+        origins: Default::default(),
+        imported_media: Vec::new(),
         warnings: Vec::new(),
         project,
         audio: AudioPool::new(),
@@ -808,6 +810,8 @@ fn an_export_follows_a_latency_the_saved_settings_bring() {
         }
         assert_eq!(project.assign_ids(), Ok(()));
         let data = ExportData {
+            origins: Default::default(),
+            imported_media: Vec::new(),
             warnings: Vec::new(),
             project,
             audio: AudioPool::new(),
