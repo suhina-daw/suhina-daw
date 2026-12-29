@@ -6,6 +6,8 @@ status: draft
 last_verified: 2026-12-29
 covers:
   - crates/session/src/export.rs
+  - crates/session/src/export_queue/presets.rs
+  - crates/ui/src/app/export_dialog/presets.rs
   - crates/ui/src/app/export_dialog.rs
   - crates/media/src/write.rs
   - crates/engine/src/sends.rs
@@ -138,6 +140,20 @@ Use `queue.presets` to list names and the default. `queue.presetSave` takes `nam
 project and a list of source bindings. If any binding has no unique match, the
 matrix is withheld. Supply the chosen track IDs in binding order as `tracks`.
 `queue.presetRemove` takes `name`. Agent presets use the same isolation as jobs.
+For example, save this as `preset.json` and use `{"name":"Delivery"}` in `load.json`.
+
+```json
+{
+  "name": "Delivery",
+  "matrix": {
+    "prefix": "01-",
+    "suffix": "-dry",
+    "pattern": "{range}/{source}",
+    "formats": [{"format":"wav","bitDepth":"24","dither":true}],
+    "ranges": [{"name":"Song","sources":[1,2]}]
+  }
+}
+```
 
 ```sh
 suhina-cli queue presetSave --demo preset.json

@@ -257,7 +257,9 @@ impl ExportDialog {
         let output = self.queue.edit.as_mut().map_or(&mut self.output, |e| &mut e.output);
         let pattern = self.preview.request["matrix"]["pattern"].as_str().unwrap_or_default();
         let free = format!("{pattern} ({n})");
-        if matrix {
+        if !output.suffix.is_empty() {
+            output.suffix.push_str(&format!(" ({n})"));
+        } else if matrix {
             output.pattern = free;
         } else {
             output.rename(&free);

@@ -264,3 +264,82 @@ fn a_failed_index_commit_releases_new_private_assets() {
     assert_eq!(count(&root, "suhina"), 0);
     assert_eq!(store.list().unwrap()["jobs"], json!([]));
 }
+
+#[test]
+fn preset_matches_groups_and_mix_members_by_kind_and_name_across_sessions() {
+    use suhina_model::ChannelRole;
+    let dir = TempDir::new("preset-bus");
+    let store = Store::desktop(dir.join("queue"));
+    let mut data = example();
+    data.project.channels[0].role = ChannelRole::Submix;
+    let preset = json!({"name":"Mix delivery","default":true,"matrix":{
+        "project":"Yesterday","date":"2001-01-01","pattern":"{range}/{source}",
+        "prefix":"{project}-","suffix":"-dry",
+        "formats":[{"format":"wav"}],
+        "ranges":[{"name":"Intro","start":0,"end":2,"sources":[1,{"name":"Duo","tracks":[1,2],"routed":true}]}]
+    }});
+    let save = run(&store, &data, "queue.presetSave", preset.clone());
+    assert_eq!(save["default"], "Mix delivery");
+    assert!(store.preset(&data.project, "queue.presetSave", &preset).is_err());
+    let next = Store::desktop(dir.join("queue"));
+    let name = json!({"name":"Mix delivery"});
+    let mut another = example();
+    another.project.channels[2].role = ChannelRole::Submix;
+    another.project.tracks[2].name = "Drums".into();
+    let load = run(&next, &another, "queue.presetLoad", name.clone());
+    let matrix = &load["matrix"];
+    assert_eq!(matrix["ranges"][0]["sources"][0], 3);
+    assert_eq!(matrix["ranges"][0]["sources"][1]["tracks"], json!([3, 2]));
+    assert_eq!(matrix["ranges"][0]["sources"][1]["routed"], true);
+    assert!(matrix.get("date").is_none() && matrix.get("project").is_none());
+    let paths = export_preview(&another.project, "Today", &dir, matrix).unwrap();
+    assert_eq!(paths[0], dir.join("Intro/Today-Drums-dry.wav"));
+    assert_eq!(paths[1], dir.join("Intro/Today-Duo-dry.wav"));
+    another.project.channels[0].role = ChannelRole::Submix;
+    let ambiguous = run(&next, &another, "queue.presetLoad", name.clone());
+    assert!(ambiguous["matrix"].is_null());
+    another.project.tracks[0].name = "Kick".into();
+    another.project.tracks[2].name = "Snare".into();
+    assert!(run(&next, &another, "queue.presetLoad", name.clone())["matrix"].is_null());
+    let picked = json!({"name":"Mix delivery","tracks":[3,2]});
+    assert_eq!(run(&next, &another, "queue.presetLoad", picked)["matrix"], *matrix);
+    let wrong = json!({"name":"Mix delivery","tracks":[2,3]});
+    assert!(next.preset(&another.project, "queue.presetLoad", &wrong).is_err());
+    assert!(run(&next, &data, "queue.presetRemove", name)["default"].is_null());
+    assert_eq!(run(&next, &data, "queue.presets", json!({}))["presets"], json!([]));
+}
+
+#[test]
+fn filename_affixes_are_applied_inside_the_folder_before_extension_and_checked_before_writing() {
+    let dir = TempDir::new("preset-affix");
+    let store = Store::desktop(dir.join("queue"));
+    let data = example();
+    let mut params = settings(&dir, "{range}/{source}");
+    for key in ["prefix", "suffix"] {
+        for bad in ["../", "no/", "bad\\", "{bogus}"] {
+            params["matrix"][key] = json!(bad);
+            assert!(export_preview(&data.project, "Test", &dir, &params["matrix"]).is_err());
+        }
+        params["matrix"][key] = json!("");
+    }
+    params["matrix"]["prefix"] = json!("v1-");
+    params["matrix"]["suffix"] = json!("-{samplerate}");
+    run(&store, &data, "queue.add", params);
+    run(&store, &data, "queue.duplicate", json!({"job":1}));
+    run(&store, &data, "queue.run", json!({}));
+    assert!(dir.join("Verse/v1-Main-48000.wav").is_file());
+    assert!(dir.join("Verse/v1-Main-48000 (2).wav").is_file());
+}
+
+#[test]
+fn broken_preset_data_is_rejected_without_overwriting_the_library() {
+    let dir = TempDir::new("preset-broken");
+    let store = Store::desktop(dir.join("queue"));
+    let data = example();
+    let (path, _) = store.preset_file(false).unwrap();
+    let damaged =
+        br#"{"version":1,"default":"Kit","presets":{"Kit":{"sources":{},"matrix":42,"follow":false,"single":false}}}"#;
+    fs::write(&path, damaged).unwrap();
+    assert!(store.preset(&data.project, "queue.presetLoad", &json!({"name":"Kit"})).is_err());
+    assert_eq!(fs::read(path).unwrap(), damaged);
+}

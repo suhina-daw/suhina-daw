@@ -143,6 +143,34 @@ impl Range {
         }
     }
 
+    pub fn whole(&self) -> bool {
+        self.origin == Origin::Whole
+    }
+
+    pub fn restore(clock: &Clock, r: &Value, follow: bool, cells: BTreeSet<Source>) -> Result<Self, String> {
+        let mut range = Self::first(clock);
+        if !follow {
+            if let (Some(a), Some(b)) = (r["start"].as_f64(), r["end"].as_f64()) {
+                let frame_rate = r["frameRate"].as_u64();
+                let bounds = if let Some(hz) = frame_rate {
+                    if hz == 0 {
+                        return Err("Invalid frame rate.".into());
+                    }
+                    [a, b].map(|n| clock.tempo.beat_at(n / hz as f64))
+                } else {
+                    [a, b]
+                };
+                range.set(Origin::Custom, bounds);
+                range.frames = frame_rate == Some(u64::from(clock.rate));
+            } else {
+                range.set(Origin::Whole, [0.0, clock.whole]);
+            }
+        }
+        range.name = r["name"].as_str().ok_or("Missing range name.")?.into();
+        range.cells = cells;
+        Ok(range)
+    }
+
     fn mark_custom(&mut self) {
         if matches!(self.name.as_str(), "Whole" | "Selection" | "Loop") {
             self.name = "Custom".into();

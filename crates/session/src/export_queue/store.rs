@@ -233,6 +233,18 @@ impl<'a> Store<'a> {
         suhina_fs::write_atomic(path, bytes).map_err(error)
     }
 
+    pub(super) fn preset_file(&self, write: bool) -> Result<(PathBuf, Option<File>), CommandError> {
+        directory(&self.root)?;
+        let lock = if write {
+            let lock = self.open_lock("presets.lock")?;
+            lock.try_lock().map_err(|_| "export presets are in use")?;
+            Some(lock)
+        } else {
+            None
+        };
+        Ok((self.file("presets.json")?, lock))
+    }
+
     fn open_lock(&self, name: &str) -> Result<File, CommandError> {
         File::options().create(true).truncate(false).read(true).write(true).open(self.file(name)?).map_err(error)
     }

@@ -23,6 +23,7 @@ use crate::kit::{
 };
 
 mod output;
+mod presets;
 mod preview;
 mod queue;
 mod ranges;
@@ -51,6 +52,7 @@ pub struct ExportDialog {
     preview: Preview,
     more_files: bool,
     queue: Queue,
+    presets: presets::Presets,
     pub(super) failure: Option<String>,
     pub(super) started: Option<Instant>,
     pub(super) stage_clock: Option<(Instant, u32)>,
@@ -81,6 +83,7 @@ impl ExportDialog {
             preview: Preview::default(),
             more_files: false,
             queue: Queue::default(),
+            presets: presets::Presets::default(),
             failure: None,
             started: None,
             stage_clock: None,
@@ -135,6 +138,7 @@ impl ExportDialog {
             {
                 self.output.file = name;
             }
+            self.open_default_preset(project);
         }
     }
     #[cfg(test)]
@@ -293,6 +297,10 @@ impl ExportDialog {
             if self.busy && !self.gathering {
                 return Some(ExportChoice::Background);
             }
+            if escaped && self.presets.open {
+                self.presets.open = false;
+                return None;
+            }
             if escaped && !self.busy && self.queue.open {
                 if self.queue.edit.take().is_none() {
                     self.queue.open = false;
@@ -308,7 +316,7 @@ impl ExportDialog {
         let queue = self.queue.open && !editing;
         let inks = Inks::read("export");
         let mut parts = Parts::new(inside, 32.0, if self.busy { 72.0 } else { 58.0 }, 356.0);
-        if !queue {
+        if !queue && !self.presets.open {
             parts = parts.inspector(if self.matrix || editing { 310.0 } else { 292.0 });
         }
         let painter = ui.painter_at(inside);
@@ -316,10 +324,14 @@ impl ExportDialog {
         let mut choice = None;
         let mut body = widgets::cell(ui, inside, !self.busy);
         body.set_clip_rect(inside.intersect(ui.clip_rect()));
-        let before = (self.queue.open, self.queue.edit.is_some(), self.matrix);
+        let before = (self.queue.open, self.queue.edit.is_some(), self.matrix, self.presets.open);
         self.toolbar(&mut body, &parts, &inks);
-        if before != (self.queue.open, self.queue.edit.is_some(), self.matrix) {
+        if before != (self.queue.open, self.queue.edit.is_some(), self.matrix, self.presets.open) {
             ui.ctx().request_repaint();
+            return None;
+        }
+        if self.presets.open {
+            self.preset_panel(&mut body, &parts, &inks, p);
             return None;
         }
         if queue {
@@ -381,7 +393,11 @@ impl ExportDialog {
         let mut top = ui.new_child(widgets::centered_row(parts.top));
         let ui = &mut top;
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if self.queue.open {
+            if self.presets.open {
+                if controls::button(ui, "Back to export").clicked() {
+                    self.presets.open = false;
+                }
+            } else if self.queue.open {
                 if self.queue.edit.is_some() {
                     if controls::button(ui, "Back to queue").clicked() {
                         self.queue.edit = None;
@@ -401,14 +417,22 @@ impl ExportDialog {
                     self.queue.open = true;
                     self.queue.load();
                 }
+                if controls::button(ui, "Presets…").clicked() {
+                    self.presets.open = true;
+                    self.presets.error.clear();
+                    self.presets.removing = false;
+                }
             }
-            if parts.detail.is_none()
+            if !self.presets.open
+                && parts.detail.is_none()
                 && (!self.queue.open || self.queue.edit.is_some())
                 && controls::button(ui, if self.inspector { "Sources" } else { "Settings" }).clicked()
             {
                 self.inspector = !self.inspector;
             }
-            let label = if self.queue.open {
+            let label = if self.presets.open {
+                "Export presets".into()
+            } else if self.queue.open {
                 "Render queue".into()
             } else if self.unsaved {
                 format!("{} · Unsaved", self.title)

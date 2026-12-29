@@ -16,7 +16,7 @@ pub(super) enum Source {
     Mix(usize),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Mix {
     name: String,
     tracks: BTreeSet<TrackId>,
@@ -24,6 +24,27 @@ pub(super) struct Mix {
 }
 
 impl Source {
+    pub fn restore(v: &Value, mixes: &mut Vec<Mix>) -> Result<Self, String> {
+        let id = |t: &Value| t.as_u64().and_then(|n| u32::try_from(n).ok()).map(TrackId).ok_or("Invalid preset track.");
+        if v == "main" {
+            return Ok(Self::Main);
+        }
+        if !v.is_object() {
+            return Ok(Self::Track(id(v)?));
+        }
+        let mix = Mix {
+            name: v["name"].as_str().ok_or("Invalid mix name.")?.into(),
+            tracks: v["tracks"].as_array().ok_or("Missing mix members.")?.iter().map(id).collect::<Result<_, _>>()?,
+            routed: v["routed"] == true,
+        };
+        if let Some(i) = mixes.iter().position(|m| m == &mix) {
+            return Ok(Self::Mix(i));
+        }
+        let i = mixes.len();
+        mixes.push(mix);
+        Ok(Self::Mix(i))
+    }
+
     pub fn params(self, mixes: &[Mix]) -> Option<Value> {
         match self {
             Self::Main => Some(json!("main")),
@@ -99,6 +120,26 @@ impl Sources {
                 ancestors: project.ancestors(t.id),
             });
         }
+    }
+
+    pub fn replace_mixes(&mut self, mixes: Vec<Mix>) {
+        self.mixes = mixes;
+        self.edit = None;
+        self.search.clear();
+        self.filter = "";
+        self.folded.clear();
+        self.cursor = None;
+    }
+
+    pub fn candidates(&self, kind: &str) -> Vec<(u32, String)> {
+        self.rows
+            .iter()
+            .filter(|row| row.kind == kind)
+            .filter_map(|row| {
+                let Source::Track(id) = row.key else { return None };
+                Some((id.0, format!("{} · #{} → {}", row.name, id.0, row.output)))
+            })
+            .collect()
     }
 
     fn rows(&self) -> Vec<Row> {

@@ -683,6 +683,11 @@ suhina-cli mcp --attach
 - **Render matrix and queue.** For `project.export` with a [matrix](spec/export-matrix.md),
   give a folder under the write root in `path`. Use `queue.add` with the same parameters to
   capture a job, `queue.list` to get its number and `queue.run` to run pending jobs.
+  Use `queue.presetSave` to remember the matrix without its project audio or destination.
+  `queue.presets` lists names. `queue.presetLoad` matches sources in the open project.
+  If its matrix is null, choose track IDs in the returned binding order and load with
+  `tracks`. Pass the matrix to `project.export` or `queue.add` with a fresh path.
+  `queue.presetRemove` deletes a preset. Presets and jobs share the same access boundaries.
   The canonical read and write roots identify the client's queue. Changing those grants
   selects a different queue. The desktop queue is private. These rules also apply inside
   `command_batch`. Launch scripts cannot operate the queue.

@@ -6,7 +6,9 @@
 //! even when the session now belongs to another project (docs/spec/export-matrix.md).
 
 mod capture;
+mod presets;
 mod store;
+pub use presets::preset;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,6 +28,7 @@ use capture::Capture;
 pub use capture::{media_origins, media_problems};
 use store::{Index, Store};
 
+const NAME: Param = param("name", ParamType::Text, "export preset name");
 const JOB: Param = param("job", ParamType::Integer, "the job number from queue.list");
 const PATH: Param = param("path", ParamType::Path(PathKind::WriteFolder), "the destination folder");
 const MATRIX: Param =
@@ -36,6 +39,45 @@ const EDIT_MATRIX: Param = Param { required: false, ..MATRIX };
 const CHANGE: CommandKind = CommandKind::on(Target::Project, Effect::Change);
 
 pub(crate) const COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        id: "queue.presets",
+        label: "List reusable export presets and the default",
+        params: &[],
+        kind: CommandKind::READ,
+        policy: Policy::UNHEARD,
+        run: |s, p| preset(s.project(), "queue.presets", p),
+    },
+    CommandSpec {
+        id: "queue.presetSave",
+        label: "Save reusable export settings and named sources without audio or a destination",
+        params: &[
+            NAME,
+            MATRIX,
+            optional("replace", ParamType::Bool, "update an existing preset"),
+            optional("default", ParamType::Bool, "apply on opening a fresh export dialog"),
+            optional("single", ParamType::Bool, "use the compact view"),
+            optional("followSelection", ParamType::Bool, "use the current time selection for a single range"),
+        ],
+        kind: CHANGE,
+        policy: Policy::UNHEARD,
+        run: |s, p| preset(s.project(), "queue.presetSave", p),
+    },
+    CommandSpec {
+        id: "queue.presetLoad",
+        label: "Match preset sources against the current project and return its export matrix",
+        params: &[NAME, optional("tracks", ParamType::Integers, "explicit track IDs in returned binding order")],
+        kind: CommandKind::READ,
+        policy: Policy::UNHEARD,
+        run: |s, p| preset(s.project(), "queue.presetLoad", p),
+    },
+    CommandSpec {
+        id: "queue.presetRemove",
+        label: "Remove an export preset without changing queued jobs",
+        params: &[NAME],
+        kind: CHANGE,
+        policy: Policy::UNHEARD,
+        run: |s, p| preset(s.project(), "queue.presetRemove", p),
+    },
     CommandSpec {
         id: "queue.add",
         label: "Capture this project and its export settings as a new render job",
@@ -139,6 +181,15 @@ fn directory() -> Result<PathBuf, CommandError> {
 }
 
 impl Session {
+    /// Presets resolve track names without loading any plug-in state or audio.
+    pub fn queue_command_context(&self, id: &str) -> ExportData {
+        let mut data = self.queue_context();
+        if matches!(id, "queue.presetSave" | "queue.presetLoad") {
+            data.project = self.project().clone();
+        }
+        data
+    }
+
     /// The environment for an existing job. No interaction with the current project's
     /// plug-ins, audio or history. Use the export gather for a new job instead.
     pub fn queue_context(&self) -> ExportData {
@@ -238,10 +289,10 @@ impl Job {
             && (index.conflict(self.job, &files).is_some()
                 || files.iter().any(|file| file.try_exists().unwrap_or(true)))
         {
-            let pattern =
-                self.matrix.get("pattern").and_then(Value::as_str).unwrap_or("{range} - {source}").to_string();
+            let key = if self.matrix["suffix"].as_str().is_some_and(|s| !s.is_empty()) { "suffix" } else { "pattern" };
+            let pattern = self.matrix[key].as_str().unwrap_or("{range} - {source}").to_string();
             for n in 2..=1024 {
-                self.matrix["pattern"] = json!(format!("{pattern} ({n})"));
+                self.matrix[key] = json!(format!("{pattern} ({n})"));
                 files = export_preview(project, &self.title, &self.path, &self.matrix)?;
                 store.outputs(&self.path, &files)?;
                 if index.conflict(self.job, &files).is_none()
@@ -287,6 +338,9 @@ impl Store<'_> {
         params: &Value,
         progress: &ExportProgress,
     ) -> Result<Value, CommandError> {
+        if id.starts_with("queue.preset") {
+            return self.preset(&data.project, id, params);
+        }
         let spec = COMMANDS.iter().find(|s| s.id == id).ok_or("unknown render queue command")?;
         check_params(id, spec.params, params)?;
         let args = Args::new(params);

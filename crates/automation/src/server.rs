@@ -493,7 +493,7 @@ impl SuhinaMcp {
                             let env = projects.plugin_env();
                             let session = projects.session_mut(target).map_err(String::from)?;
                             session.rack_mut().set_env(env);
-                            Some(session.queue_context())
+                            Some(session.queue_command_context(&id))
                         };
                         Ok(data.map(|data| (data, params, workspace)))
                     })();
@@ -802,8 +802,11 @@ fn run_step(
         let env = projects.plugin_env();
         let session = projects.session_mut(target).map_err(String::from)?;
         session.rack_mut().set_env(env);
-        let data =
-            if matches!(id, "queue.add" | "project.export") { session.export_data() } else { session.queue_context() };
+        let data = if matches!(id, "queue.add" | "project.export") {
+            session.export_data()
+        } else {
+            session.queue_command_context(id)
+        };
         return run_export(&workspace, &data, id, &params);
     }
     let mut value = projects.execute_in(target, id, &params).map_err(String::from)?;

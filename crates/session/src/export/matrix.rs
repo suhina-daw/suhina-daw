@@ -18,6 +18,10 @@ struct Matrix {
     #[serde(default = "pattern")]
     pattern: String,
     #[serde(default)]
+    prefix: String,
+    #[serde(default)]
+    suffix: String,
+    #[serde(default)]
     mono: bool,
     #[serde(default)]
     normalize: bool,
@@ -218,6 +222,17 @@ fn compile(project: &Project, title: &str, root: &Path, v: &Value) -> Result<Pla
     {
         return Err("select 1 to 4 formats, up to 1024 ranges and a valid tail".into());
     }
+    // Only the pattern may create subfolders. Affixes always belong to
+    // the file itself, next to its stem and before the encoder extension.
+    if [&job.prefix, &job.suffix].iter().any(|a| a.contains(['/', '\\'])) {
+        return Err("a file prefix or suffix cannot contain a path separator".into());
+    }
+    let at = job.pattern.rfind('/').map_or(0, |i| i + 1);
+    let (folder, leaf) = job.pattern.split_at(at);
+    if leaf.trim().is_empty() || matches!(leaf, "." | "..") {
+        return Err("enter a file name after the last folder".into());
+    }
+    let pattern = format!("{folder}{}{leaf}{}", job.prefix, job.suffix);
     let mut files = Vec::new();
     let mut warnings = Vec::new();
     let mut names = HashSet::new();
@@ -268,7 +283,7 @@ fn compile(project: &Project, title: &str, root: &Path, v: &Value) -> Result<Pla
             for (spec, settings) in formats.iter().zip(&job.formats) {
                 let (start, end, extra) = bounds(project, r, spec.sample_rate, &job)?;
                 let stem = expand(
-                    &job.pattern,
+                    &pattern,
                     &[
                         ("source", &name),
                         ("tracknumber", &format!("{number:02}")),

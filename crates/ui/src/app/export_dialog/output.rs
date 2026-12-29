@@ -109,6 +109,8 @@ pub(super) struct Output {
     pub folder: String,
     pub file: String,
     pub pattern: String,
+    pub prefix: String,
+    pub suffix: String,
     codecs: [Codec; 4],
     primary: usize,
     auto: bool,
@@ -126,6 +128,8 @@ impl Output {
             folder: path.parent().unwrap_or_else(|| Path::new(".")).display().to_string(),
             file: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             pattern: "{source} - {range}".into(),
+            prefix: String::new(),
+            suffix: String::new(),
             codecs: [
                 Codec::new("WAV", "wav", hz),
                 Codec::new("FLAC", "flac", hz),
@@ -150,6 +154,8 @@ impl Output {
         let mut out = Self::new(Path::new(""), 48000);
         out.folder = job["path"].as_str().unwrap_or_default().into();
         out.pattern = m["pattern"].as_str().unwrap_or("{range} - {source}").into();
+        out.prefix = m["prefix"].as_str().unwrap_or_default().into();
+        out.suffix = m["suffix"].as_str().unwrap_or_default().into();
         out.normalize = m["normalize"] == true;
         out.mono = m["mono"] == true;
         out.returns = m["returns"] == true;
@@ -257,6 +263,14 @@ impl Output {
                 }
             });
         }
+        ui.horizontal(|ui| {
+            let width = ((ui.available_width() - 94.0) * 0.5).max(56.0);
+            for (name, value) in [("Prefix", &mut self.prefix), ("Suffix", &mut self.suffix)] {
+                controls::text(ui, name);
+                field(ui, name, value, width)
+                    .on_hover_text("Applies to each file, before the extension. Fields such as {date} also work.");
+            }
+        });
         controls::separator(ui);
         controls::heading(ui, "Audio format");
         if matrix {
@@ -390,8 +404,14 @@ impl Output {
             }
         };
         let formats: Vec<_> = self.enabled(matrix).map(Codec::settings).collect();
-        Ok(json!({"pattern":pattern,"formats":formats,"mono":self.mono,"normalize":self.normalize,
-            "returns":self.returns,"mainFx":self.main_fx,"tailMode":TAILS[self.tail_mode].1,"tail":self.tail()?}))
+        let mut settings = json!({"pattern":pattern,"formats":formats,"mono":self.mono,"normalize":self.normalize,
+            "returns":self.returns,"mainFx":self.main_fx,"tailMode":TAILS[self.tail_mode].1,"tail":self.tail()?});
+        for (key, value) in [("prefix", &self.prefix), ("suffix", &self.suffix)] {
+            if !value.is_empty() {
+                settings[key] = json!(value);
+            }
+        }
+        Ok(settings)
     }
 }
 

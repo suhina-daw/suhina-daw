@@ -24,6 +24,7 @@ usage: suhina-cli render (<project.als> | --demo) -o <out.wav> [--cue <cue.wav>]
                          [--source <track or group>] [<fm>]
        suhina-cli render (<project> | --demo) -o <folder> --matrix <matrix.json> [--overwrite]
        suhina-cli queue add (<project> | --demo) -o <folder> --matrix <matrix.json> [--overwrite]
+       suhina-cli queue (presetSave | presetLoad) (<project> | --demo) params.json
        suhina-cli queue <operation> [params.json]
        suhina-cli save (<project.als> | --demo) -o (<out.suhina> | <out.dawproject>)
        suhina-cli play (<project.als> | --demo) [--scene <n> | --launcher] [<fm>] [<output>]
@@ -614,8 +615,11 @@ fn dispatch_export(
 ) -> Result<(), String> {
     let mut library = suhina_plugins::library::Library::default();
     let env = suhina_session::PluginEnv::from_library(&mut library);
-    let mut data =
-        if matches!(id, "project.export" | "queue.add") { session.export_data() } else { session.queue_context() };
+    let mut data = if matches!(id, "project.export" | "queue.add") {
+        session.export_data()
+    } else {
+        session.queue_command_context(id)
+    };
     data.plugins = Some(std::sync::Arc::new(env));
     data.implicit_tones = demo;
     let result = if id == "project.export" {
@@ -637,6 +641,11 @@ fn render_matrix(args: &Args, id: &str) -> Result<(), String> {
 
 fn queue(args: &[String]) -> Result<(), String> {
     match args {
+        [op, project, params] if matches!(op.as_str(), "presetSave" | "presetLoad") => {
+            let args = parse_args(std::slice::from_ref(project), Command::Play)?;
+            let session = open_session(&args, false)?;
+            dispatch_export(session, &format!("queue.{op}"), &read_job(std::path::Path::new(params))?, false)
+        }
         [op, rest @ ..] if op == "add" => render_matrix(&parse_args(rest, Command::Render)?, "queue.add"),
         [op, rest @ ..] if rest.len() <= 1 => {
             let params = rest
