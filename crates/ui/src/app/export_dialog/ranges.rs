@@ -240,8 +240,8 @@ impl Range {
         });
         let length = self.seconds(clock, 0.0).max(0.0);
         let frames = clock.frame(self.bounds[1]).saturating_sub(clock.frame(self.bounds[0]));
-        let unit = if frames == 1 { "frame" } else { "frames" };
-        controls::note(ui, &format!("{}  ·  {frames} {unit} at {} Hz  ·  end excluded", duration(length), clock.rate));
+        let noun = if frames == 1 { "frame" } else { "frames" };
+        controls::note(ui, &format!("{}  ·  {frames} {noun} at {} Hz  ·  end excluded", duration(length), clock.rate));
         if !self.valid(clock, *unit) {
             controls::words(ui, "Enter a valid start and a later end.", inks.error);
         }
