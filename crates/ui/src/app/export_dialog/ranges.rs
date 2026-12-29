@@ -240,7 +240,8 @@ impl Range {
         });
         let length = self.seconds(clock, 0.0).max(0.0);
         let frames = clock.frame(self.bounds[1]).saturating_sub(clock.frame(self.bounds[0]));
-        controls::note(ui, &format!("{}  ·  {frames} frames at {} Hz  ·  end excluded", duration(length), clock.rate));
+        let unit = if frames == 1 { "frame" } else { "frames" };
+        controls::note(ui, &format!("{}  ·  {frames} {unit} at {} Hz  ·  end excluded", duration(length), clock.rate));
         if !self.valid(clock, *unit) {
             controls::words(ui, "Enter a valid start and a later end.", inks.error);
         }
@@ -378,6 +379,7 @@ mod tests {
             [clock.parse("100000", Unit::Frames).unwrap(), clock.parse("100001", Unit::Frames).unwrap()],
         );
         range.frames = true;
+        assert_eq!(duration(range.seconds(&clock, 0.0)), "<1 ms");
         for unit in [Unit::Bars, Unit::Time, Unit::Frames] {
             let _displayed = range.bounds.map(|b| clock.at(b, unit));
             assert!(range.valid(&clock, unit));

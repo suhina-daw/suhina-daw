@@ -90,11 +90,15 @@ impl Preview {
                 if self.seconds == 0.0 {
                     return format!("{action}{count} file{}", if count == 1 { "" } else { "s" });
                 }
+                let size = if self.bytes < 10_000.0 {
+                    "<0.01 MB".to_owned()
+                } else {
+                    format!("≈ {:.2} MB", self.bytes / 1e6)
+                };
                 format!(
-                    "{action}{count} file{} · {} · ≈ {:.2} MB",
+                    "{action}{count} file{} · {} · {size}",
                     if count == 1 { "" } else { "s" },
-                    duration(self.seconds),
-                    self.bytes / 1e6
+                    duration(self.seconds)
                 )
             }
         }

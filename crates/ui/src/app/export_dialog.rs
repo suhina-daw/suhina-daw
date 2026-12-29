@@ -254,6 +254,9 @@ fn combo<T>(
 }
 
 fn duration(seconds: f64) -> String {
+    if seconds > 0.0 && seconds < 0.001 {
+        return "<1 ms".into();
+    }
     let millis = (seconds * 1000.0).round() as u64;
     format!("{}:{:02}.{:03}", millis / 60000, millis / 1000 % 60, millis % 1000)
 }
