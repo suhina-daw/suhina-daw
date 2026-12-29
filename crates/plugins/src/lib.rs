@@ -36,6 +36,7 @@
 
 pub mod arch;
 pub mod bridge;
+mod host_retry;
 pub mod library;
 pub mod matching;
 pub mod offline;
@@ -48,6 +49,8 @@ pub mod surface;
 pub mod trace;
 pub mod vst2;
 pub mod vstpreset;
+
+pub use host_retry::set_host_retry_prompt;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -104,6 +107,10 @@ const CANCEL_POLL: Duration = Duration::from_millis(10);
 
 #[derive(Debug)]
 pub enum PluginError {
+    /// Windows canceled creation of the host process (ERROR_CANCELLED).
+    LaunchCanceled,
+    /// Windows application control refused to create the process.
+    LaunchBlocked(PathBuf, std::io::Error),
     Io(std::io::Error),
     Ipc(IpcError),
     /// The host did not answer in time; the text says to what.
@@ -117,6 +124,8 @@ pub enum PluginError {
 impl fmt::Display for PluginError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::LaunchCanceled => write!(f, "Host start canceled. Choose Restart to try again."),
+            Self::LaunchBlocked(host, e) => write!(f, "Windows App Control blocked {} ({e})", host.display()),
             Self::Io(e) => write!(f, "plug-in host: {e}"),
             Self::Ipc(e) => write!(f, "plug-in host: {e}"),
             Self::Timeout(what) => write!(f, "plug-in host did not answer: {what}"),
@@ -633,7 +642,12 @@ impl HostProcess {
                 command.creation_flags(0x0800_0000 | BELOW_NORMAL_PRIORITY_CLASS);
             }
         }
-        let mut child = command.args(["--control", &address]).stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
+        let mut child = command
+            .args(["--control", &address])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .map_err(|error| host_retry::spawn_error(&launch.host, error, cfg!(windows)))?;
         let began = Instant::now();
         crate::trace!("host process started");
         let deadline = Instant::now() + launch.timeout;
@@ -1203,25 +1217,42 @@ pub struct Plugin {
     last_health: Health,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum StartMode {
+    Live,
+    Normal,
+    Background,
+}
+
 impl Plugin {
     /// Loads the plug-in into a host process and returns both halves: into the running process
     /// of its group ([`Launch::group`]), or a new one when the group has none running or the
     /// instance has no group.
     pub fn start(launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
-        Self::start_with_priority(launch, false)
+        Self::start_in(launch, StartMode::Normal)
+    }
+
+    /// The live rack starts on a worker that can ask about a previously canceled Windows launch.
+    pub fn start_live(launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
+        Self::start_in(launch, StartMode::Live)
     }
 
     /// Never change a live group's priority or run speculative work on its editor thread.
     pub fn start_background(mut launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
         launch.group = None;
-        Self::start_with_priority(launch, true)
+        Self::start_in(launch, StartMode::Background)
     }
 
-    fn start_with_priority(mut launch: Launch, background: bool) -> Result<(Self, PluginAudio), PluginError> {
+    fn start_in(mut launch: Launch, mode: StartMode) -> Result<(Self, PluginAudio), PluginError> {
         check_sample_rate(launch.sample_rate)?;
         // A 32-bit plug-in runs in the 32-bit host beside this one, when it is there; its group
         // is then that host's ([`bridge`]).
         launch.host = bridge::host_for_spec(&launch.host, &launch.plugin);
+        let retry = if mode == StartMode::Live { host_retry::for_launch(&launch) } else { None };
+        host_retry::run(retry, || Self::load_resolved(launch, mode == StartMode::Background))
+    }
+
+    fn load_resolved(launch: Launch, background: bool) -> Result<(Self, PluginAudio), PluginError> {
         let group = group_for_launch(&launch);
         let instance = next_instance();
         let (generation, latency, edits_clips, link, edits, report) = {
@@ -1853,6 +1884,10 @@ impl Plugin {
     /// already replaced by another's restart is loaded into the new one. An instance with a
     /// process of its own always gets a new process.
     pub fn restart(&mut self) -> Result<PluginAudio, PluginError> {
+        host_retry::run(host_retry::for_launch(&self.launch), || self.restart_inner())
+    }
+
+    fn restart_inner(&mut self) -> Result<PluginAudio, PluginError> {
         self.launch.sample_rate = f64::from_bits(self.sample_rate.load(Ordering::Acquire));
         // The instance being replaced: if its audio thread is stuck in a shared process, that
         // process cannot let it go and is ended. Read before the counter is replaced below.

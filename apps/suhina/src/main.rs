@@ -179,6 +179,18 @@ fn main() -> ExitCode {
     // One app per build: a second start hands its project to the first and exits.
     let repaint = std::sync::Arc::new(std::sync::OnceLock::new());
     let Ok(agents) = endpoints(&args, &repaint) else { return ExitCode::SUCCESS };
+    if cfg!(windows) {
+        suhina_plugins::set_host_retry_prompt(data_dir(), |host| {
+            rfd::MessageDialog::new()
+                .set_title("Suhina")
+                .set_description(format!(
+                    "The last plug-in host start was canceled. Allow Suhina to try starting {host} again?"
+                ))
+                .set_buttons(rfd::MessageButtons::OkCancel)
+                .show()
+                == rfd::MessageDialogResult::Ok
+        });
+    }
     // macOS sends the projects Finder opens as an Apple event, from launch on (ADR 0042 › 4).
     let finder_repaint = std::sync::Arc::clone(&repaint);
     suhina_mac_open::install(Box::new(move || {

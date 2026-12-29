@@ -3691,7 +3691,7 @@ fn spawn_start(sender: Sender<Started>, key: u64, generation: u64, launch: Launc
         launch.ara.as_ref().map_or(0, |a| a.regions.len())
     );
     let spawned = std::thread::Builder::new().name("suhina-plugin-start".into()).spawn(move || {
-        let mut result = start(launch, state, false, false).map_err(|e| e.to_string());
+        let mut result = start(launch, state, false, Plugin::start_live).map_err(|e| e.to_string());
         suhina_plugins::trace!("rack started key {key} generation {generation}: {:?}", result.as_ref().map(|_| ()));
         let first_state = result.as_mut().ok().and_then(|(plugin, _, _)| plugin.save_state().ok());
         let listed = listed_after_start(&mut result);
@@ -3718,9 +3718,9 @@ fn start(
     launch: Launch,
     state: Option<SavedState>,
     render: bool,
-    background: bool,
+    load: fn(Launch) -> Result<(Plugin, PluginAudio), PluginError>,
 ) -> Result<(Plugin, PluginAudio, Option<String>), PluginError> {
-    let (mut plugin, audio) = if background { Plugin::start_background(launch)? } else { Plugin::start(launch)? };
+    let (mut plugin, audio) = load(launch)?;
     let mut refused = None;
     if let Some(state) = state {
         match if render { plugin.load_render_state(state) } else { plugin.load_state(state) } {
@@ -3735,7 +3735,7 @@ fn start(
 /// Starts a plug-in in the background, asks it for its parameter list and stops it again, for
 /// mapping a frozen track's plug-in after a project reopen. Runs on the probe's own worker thread.
 fn probe_listing(launch: Launch, state: Option<SavedState>) -> Result<CachedListing, String> {
-    let (mut plugin, audio, _refused) = start(launch, state, false, true)
+    let (mut plugin, audio, _refused) = start(launch, state, false, Plugin::start_background)
         .map_err(|e| format!("the target plug-in could not start to list its parameters: {e}"))?;
     let list = plugin
         .params_within(LIST_TIMEOUT)

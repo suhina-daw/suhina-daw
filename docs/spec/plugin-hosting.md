@@ -26,6 +26,19 @@ How the decisions of [ADR 0006](../decisions/0006-plug-in-hosting.md) behave. Th
 shared memory and the version history are in [the plug-in protocol](plugin-protocol.md). Own
 design; how other hosts do it is in the ADR's Context.
 
+## Canceled Windows host starts
+
+When Windows cancels the creation of a live VST2 or VST3 host (error 1223), the desktop
+app asks before the next attempt to start that host. **Restart** on the device and adding
+a plug-in again both go through the question. **Cancel** leaves the device stopped and
+keeps the question for next time. **OK** allows Suhina to try the ordinary launch again.
+The question runs on the start worker before it locks the shared process group. Scans,
+offline renders and background probes never ask.
+
+The app remembers a cancellation in its data folder, separately for the regular host and
+the 32-bit bridge. A Windows application control block (4551) is a policy decision. Suhina
+reports the blocked executable and cannot override that policy.
+
 ## Processes and instances
 
 An audio processor with no input buses receives a null `ProcessData.inputs` pointer,
