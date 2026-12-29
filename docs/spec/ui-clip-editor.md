@@ -1616,12 +1616,13 @@ same either way: the two are two ways of working on it.
   as in › Editing points, and a double-click on the band adds a point at the pitch under the
   pointer. A click on the band selects the note and adds nothing.
 - **Its bends:** each segment that rises or falls has a diamond handle in its middle
-  (`Bend curve`). Dragging it up or down curves the bend as a drag on a line does in Lines; Shift
-  and a drag moves the segment; a double-click makes it straight again.
+  (`Bend curve`). Press the diamond and drag up or down to curve the bend. The drag can leave
+  the diamond at once. Shift and a drag moves the segment. A double-click makes it straight again.
 
 ### Editing points
 
-Points are edited on the selected notes' curves; a press on another note selects it as usual.
+Points are edited on the selected notes' curves. A press on another note selects it as usual.
+When the button is released, the curve and its handles stay where the drag left them.
 Points follow the piano roll's grid (when it snaps) and, for pitch, whole semitones; a lane's
 values go in steps of 1 of 127. **Alt** frees both: a point goes exactly where the pointer is. A
 dense curve (an LFO's) shows its handles thinned out, at least 9 points apart, besides the first,
@@ -1643,7 +1644,8 @@ the last, the one under the pointer and the selected ones.
   long, not a slope from the point before; **Alt** (points free of the grid) leaves the hold out. Of
   points close together a press takes the one nearest it, and a point on the grid's left edge
   is the point's, not the keys'.
-- **A drag on a line** curves the segment, as an automation segment's does: up bulges it toward
+- **A drag on a line** starts on the visible line, including an arc already shaped. It curves
+  the segment as an automation segment's does: up bulges it toward
   higher values, down toward lower ones. **Alt and a double-click on a line** makes it straight
   again. A flat segment does not curve.
 - **Shift and a drag on a line** moves the segment up or down: both its points by the same amount.

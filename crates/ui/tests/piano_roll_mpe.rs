@@ -389,3 +389,71 @@ fn the_side_panel_stays_the_settings_a_new_lfo_starts_from() {
     h.run();
     assert_eq!(h.state().piano_roll().tools.lfo_amount, before, "picking an LFO leaves the side panel");
 }
+
+#[test]
+fn the_pitch_point_stays_at_its_dragged_position_on_the_release_frame() {
+    let mut h = bent_app();
+    let from = pos2(beat_x(&h, 1.0), row_b(&h).center().y);
+    let to = from - vec2(0.0, 2.0 * row_b(&h).height());
+    let painted_y = |h: &Harness<'_, App>| {
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Circle(c) if c.radius == 4.5 && (c.center.x - from.x).abs() < 1.0 => Some(c.center.y),
+                _ => None,
+            })
+            .expect("pitch point")
+    };
+    h.hover_at(from);
+    h.step();
+    button(&mut h, from, true);
+    h.hover_at(to);
+    h.step();
+    let dragged = painted_y(&h);
+    assert!(dragged < from.y - 5.0);
+    button(&mut h, to, false);
+    let released = painted_y(&h);
+    h.run();
+    assert_eq!(painted_y(&h), dragged);
+    assert_eq!(released, dragged, "the release must paint the preview until the command runs");
+}
+
+#[test]
+fn a_bend_takes_a_fast_drag_without_a_hover_frame() {
+    let mut h = bent_app();
+    let low = rect(&h, &format!("Note {} at beat 0", key_name(60))).center().y;
+    let middle = pos2(beat_x(&h, 0.5), (low + row_b(&h).center().y) / 2.0);
+    let to = middle - vec2(0.0, 32.0);
+    h.hover_at(middle);
+    button(&mut h, middle, true);
+    h.hover_at(to);
+    h.step();
+    button(&mut h, to, false);
+    h.run();
+    let pitch = curve(&h, ExpressionKind::Pitch);
+    assert_eq!(pitch.len(), 2);
+    assert!(pitch[0].curve > 0.3, "the first movement left the handle: {pitch:?}");
+    assert_eq!(notes(&h)[0].key, 60);
+}
+
+#[test]
+fn a_shaped_pitch_line_can_be_dragged_again_on_its_visible_arc() {
+    let mut a = Note::new(0.0, 2.0, 60, 0.8);
+    a.expression = Some(Shared::new(NoteExpression {
+        pitch: vec![ExpressionPoint::curved(0.0, 0.0, 0.8), ExpressionPoint::new(1.0, 7.0)],
+        ..NoteExpression::default()
+    }));
+    let mut h = mpe_app_with(vec![a, Note::new(0.5, 1.0, 67, 0.8)]);
+    let settings = suhina_ui::settings::Settings { bent_notes: false, ..h.state().settings().clone() };
+    let ctx = h.ctx.clone();
+    h.state_mut().set_settings(&ctx, settings);
+    h.run();
+    let (end, high) = beat_one(&h);
+    let row = rect(&h, &format!("Note {} at beat 0", key_name(60)));
+    let t = suhina_engine::model::expression::shaped(0.5, 0.8, 7.0) as f32;
+    let middle = pos2((row.left() + end) / 2.0, row.center().y + (high - row.center().y) * t);
+    drag(&mut h, middle, middle + vec2(0.0, 30.0));
+    let pitch = curve(&h, ExpressionKind::Pitch);
+    assert!(pitch[0].curve < 0.6, "dragging the arc should reduce curvature: {pitch:?}");
+}

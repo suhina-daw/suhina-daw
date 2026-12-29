@@ -9,8 +9,8 @@
 //!   point selects it with others, and dragging a selected point moves them all;
 //! - a point drags freely (Alt: on the grid and whole semitones), Shift keeps the drag to one
 //!   axis and makes vertical moves fine, and a point dragged past a neighbour removes it;
-//! - Shift and a drag on a line moves the segment; Alt and a drag curves it, Alt and a
-//!   double-click straightens it;
+//! - a vertical drag on a line or a bend's diamond curves the segment, Shift moves it;
+//!   a double-click on a diamond or Alt and a double-click on a line straightens it;
 //! - a double-click on the empty grid or lane in a selected note's time adds a point;
 //! - with the Draw tool, a drag over a selected note's time draws the curve freehand;
 //! - Ctrl and a vertical drag in a lane scales the selected notes' curves there;
@@ -434,12 +434,8 @@ pub(super) fn curve_line(
     line.extend(at(0.0, first.value));
     for (i, p) in curve.iter().enumerate() {
         line.extend(at(p.offset, p.value));
-        if let Some(next) = curve.get(i + 1).filter(|_| p.curve != 0.0 && next_rise(p, curve.get(i + 1)) != 0.0) {
-            let rise = next.value - p.value;
-            for step in 1..16 {
-                let t = f64::from(step) / 16.0;
-                line.extend(at(p.offset + (next.offset - p.offset) * t, p.value + rise * shaped(t, p.curve, rise)));
-            }
+        if let Some(next) = curve.get(i + 1) {
+            line.extend(arc_samples(p, next).filter_map(|(offset, value)| at(offset, value)));
         }
     }
     if let Some(last) = curve.last() {
@@ -562,8 +558,14 @@ pub(super) fn with_lfo_drag(state: &PianoRollState, id: Option<NoteId>, note: No
     note
 }
 
-fn next_rise(p: &ExpressionPoint, next: Option<&ExpressionPoint>) -> f64 {
-    next.map_or(0.0, |n| n.value - p.value)
+/// Interior samples shared by painting and hit testing. Straight segments need only their ends.
+fn arc_samples(a: &ExpressionPoint, b: &ExpressionPoint) -> impl Iterator<Item = (f64, f64)> {
+    let rise = b.value - a.value;
+    let steps = if a.curve == 0.0 || rise == 0.0 { 1 } else { 16 };
+    (1..steps).map(move |step| {
+        let t = f64::from(step) / f64::from(steps);
+        (a.offset + (b.offset - a.offset) * t, a.value + rise * shaped(t, a.curve, rise))
+    })
 }
 
 /// The pitch line of a note's curve, for the tests and the hover.
@@ -1087,11 +1089,6 @@ pub(super) fn handle_points(
             ui.ctx().data_mut(|d| d.remove::<u64>(Id::unique(LFO_DRAG_LET_GO)));
         }
     }
-    // A drag whose widget no frame made (its note left the selection, a lane was hidden) never
-    // hears the button let go: it ends with the button.
-    if state.expression_drag.is_some() && !ui.input(|i| i.pointer.primary_down()) {
-        state.expression_drag = None;
-    }
     busy || state.expression_drag.is_some() || state.mpe.menu.is_some() || state.mpe.lfo_drag.is_some()
 }
 
@@ -1160,7 +1157,7 @@ fn lanes(cx: &Cx<'_>, state: &mut PianoRollState, actions: &mut Vec<Action>) -> 
             *factor = 2f64.powf(f64::from((*start - pos.y) / (rect.height() * 0.5).max(8.0)));
         }
         if response.drag_stopped()
-            && let Some((scaled, _, factor)) = state.mpe.scale.take()
+            && let Some((scaled, _, factor)) = state.mpe.scale
             && scaled == kind
             && (factor - 1.0).abs() > 1e-3
             && let sounding = mpe_selected(cx.clip, state)
@@ -1212,7 +1209,7 @@ fn release_lane(
         *value = ((lane_value(rect, pos.y) * 127.0).round() / 127.0).max(1.0 / 127.0);
     }
     if response.drag_stopped()
-        && let Some((notes, value)) = state.mpe.release.take()
+        && let Some((notes, value)) = state.mpe.release.as_ref()
     {
         let mut params = cx.clip.address.clone();
         if let Some(map) = params.as_object_mut() {
@@ -1277,7 +1274,7 @@ fn draw_strokes(cx: &Cx<'_>, state: &mut PianoRollState, actions: &mut Vec<Actio
                 }
             }
             if response.drag_stopped()
-                && let Some(drag) = state.expression_drag.take_if(|d| d.of(id, kind))
+                && let Some(drag) = state.expression_drag.as_ref().filter(|d| d.of(id, kind))
             {
                 if drag.curve != drag.from {
                     actions.push(set_action(cx.clip, index, kind, &drag.curve));
@@ -1335,37 +1332,49 @@ fn handle_note(
         let active = state.expression_drag.as_ref().is_some_and(|d| {
             d.of(id, kind) && d.index == segment && matches!(d.mode, DragMode::Segment { .. } | DragMode::Curve { .. })
         });
-        if !active && !hover.is_some_and(|p| p.distance(middle) <= HANDLE * 1.5) {
+        // egui picks the widget from the previous pass. Register the diamond before the press
+        // and keep it through the first movement, even if that movement leaves the diamond.
+        let rect = Rect::from_center_size(middle, Vec2::splat(HANDLE * 4.0)).intersect(area);
+        if !active && !rect.is_positive() {
             continue;
         }
-        let rect = Rect::from_center_size(middle, Vec2::splat(HANDLE * 3.0));
         let response = cx.ui.interact(rect, Id::unique(("piano-mpe-bend", id, segment)), Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Bend curve"));
-        cx.ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-        *busy = true;
+        if response.hovered() || response.dragged() || active {
+            cx.ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            *busy = true;
+        }
         if line_gestures(cx, (index, id, note, kind, area), segment, &curve, &response, state, actions) {
             return true;
         }
     }
-    for segment in 0..if bent { 0 } else { curve.len().saturating_sub(1) } {
-        let (Some((_, a)), Some((_, b))) =
-            (at.iter().find(|(i, _)| *i == segment), at.iter().find(|(i, _)| *i == segment + 1))
-        else {
-            continue;
-        };
+    // A quick drag can leave the line before egui reports drag_started.
+    let target = cx.ui.input(|i| i.pointer.press_origin()).or(hover);
+    let lines = if bent { &[][..] } else { at.as_slice() };
+    for &[(segment, a), (next, b)] in lines.array_windows() {
+        let Some([start, end]) = curve.get(segment..=next) else { continue };
         let active = state.expression_drag.as_ref().is_some_and(|d| {
             d.of(id, kind) && d.index == segment && matches!(d.mode, DragMode::Segment { .. } | DragMode::Curve { .. })
         });
-        let near = hover.is_some_and(|p| {
-            area.contains(p)
-                && distance_to_segment(p, *a, *b) <= HANDLE
-                && p.distance(*a) > HANDLE
-                && p.distance(*b) > HANDLE
+        let rect = Rect::from_two_pos(a, b).expand(HANDLE).intersect(area);
+        let near = target.is_some_and(|p| {
+            if !rect.contains(p) || p.distance(a) <= HANDLE || p.distance(b) <= HANDLE {
+                return false;
+            }
+            let samples = arc_samples(start, end).filter_map(|(offset, value)| {
+                let y = y_of(cx.layout, note, kind, area, value)?;
+                Some(Pos2::new(cx.layout.x_of(note.time + offset), y))
+            });
+            let mut last = a;
+            samples.chain([b]).any(|next| {
+                let distance = distance_to_segment(p, last, next);
+                last = next;
+                distance <= HANDLE
+            })
         });
         if !active && !near {
             continue;
         }
-        let rect = Rect::from_two_pos(*a, *b).expand(HANDLE);
         let response =
             cx.ui.interact(rect, Id::unique(("piano-mpe-line", kind.name(), id, segment)), Sense::click_and_drag());
         cx.ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
@@ -1641,7 +1650,7 @@ pub(super) fn settle_kept(clip: &PianoClip, state: &mut PianoRollState) {
     }
 }
 
-/// A line's click (a point on it), Shift drag (the segment moves), Alt drag (it curves) and Alt
+/// A line's click (a point on it), Shift drag (the segment moves), drag (it curves) and Alt
 /// double-click (it straightens). True when an edit was sent.
 fn line_gestures(
     cx: &Cx<'_>,
@@ -1730,7 +1739,7 @@ fn line_gestures(
         }
     }
     if response.drag_stopped()
-        && let Some(drag) = state.expression_drag.take_if(|d| d.of(id, kind) && d.index == segment)
+        && let Some(drag) = state.expression_drag.as_ref().filter(|d| d.of(id, kind) && d.index == segment)
     {
         if drag.curve != drag.from {
             actions.push(set_action(cx.clip, index, kind, &drag.curve));
@@ -1827,7 +1836,7 @@ fn point_gestures(
         drag.mode = DragMode::Points { press, at };
     }
     if response.drag_stopped()
-        && let Some(drag) = state.expression_drag.take_if(|d| d.of(id, kind) && d.index == point)
+        && let Some(drag) = state.expression_drag.as_ref().filter(|d| d.of(id, kind) && d.index == point)
     {
         if drag.curve != drag.from {
             actions.push(set_action(cx.clip, index, kind, &drag.curve));

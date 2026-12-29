@@ -884,6 +884,13 @@ pub fn show(
     if state.expression.is_some() {
         expression::draw(ui, &layout, clip, state, moving.as_ref());
     }
+    // The edit runs after paint. Keep the final preview for both the note band and its handles
+    // on release, then also let go of drags whose lane or selected note disappeared.
+    if !ui.input(|i| i.pointer.primary_down()) {
+        state.expression_drag = None;
+        state.mpe.scale = None;
+        state.mpe.release = None;
+    }
     // A stroke let go this frame is drawn as it ends once more: its command runs after this frame,
     // so the notes it deletes, mutes or adds change from the next one, and no frame between shows
     // them as they were.
