@@ -359,15 +359,25 @@ impl App {
         }
     }
 
-    /// Reads the plug-in library through its commands, for the Settings page and the plug-in
-    /// manager.
-    pub(super) fn read_plugins(&mut self) {
-        self.plugins_read = true;
+    pub(super) fn read_plugin_section(
+        projects: &mut Projects,
+        status: &mut Status,
+        plugins: &mut PluginsView,
+        section: settings_view::PluginSection,
+    ) {
+        match section {
+            settings_view::PluginSection::Summary => {
+                plugins.summary.get_or_insert_with(|| projects.library_mut().scan_summary());
+                return;
+            }
+            settings_view::PluginSection::Folders if plugins.folders_read => return,
+            settings_view::PluginSection::Folders => plugins.folders_read = true,
+        }
         let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
         let empty = Vec::new();
-        match self.projects.execute("plugin.folders", &json!({})) {
+        match projects.execute("plugin.folders", &json!({})) {
             Ok(folders) => {
-                self.plugins.folders = folders["folders"]
+                plugins.folders = folders["folders"]
                     .as_array()
                     .unwrap_or(&empty)
                     .iter()
@@ -379,8 +389,24 @@ impl App {
                     })
                     .collect();
             }
-            Err(e) => self.status = Status::Error(e.message().to_owned()),
+            Err(e) => *status = Status::Error(e.message().to_owned()),
         }
+    }
+
+    /// The manager can open directly, without first drawing the Plug-ins page.
+    pub(super) fn read_plugin_manager(&mut self) {
+        Self::read_plugin_section(
+            &mut self.projects,
+            &mut self.status,
+            &mut self.plugins,
+            settings_view::PluginSection::Folders,
+        );
+        if self.plugins.manager_read {
+            return;
+        }
+        self.plugins.manager_read = true;
+        let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+        let empty = Vec::new();
         match self.projects.execute("plugin.list", &json!({})) {
             Ok(found) => {
                 self.plugins.found = found["plugins"].as_array().unwrap_or(&empty).iter().map(plugin_row).collect();
@@ -446,7 +472,7 @@ impl App {
                     }
                     Err(e) => self.status = Status::Error(e.message().to_owned()),
                 }
-                self.plugins_read = false;
+                self.plugins.folders_read = false;
             }
             PluginRequest::PickFolder => self.ask_pick(PickField::PluginFolder),
             PluginRequest::SetFolderEnabled(folder, enabled) => {
@@ -460,7 +486,7 @@ impl App {
                         if enabled { "looks in it" } else { "drops its plug-ins" }
                     ));
                 }
-                self.plugins_read = false;
+                self.plugins.folders_read = false;
             }
             PluginRequest::SetAraEnabled(spec, enabled) => {
                 match self.projects.execute("plugin.setAraEnabled", &json!({ "plugin": spec, "enabled": enabled })) {
@@ -471,7 +497,7 @@ impl App {
                     }
                     Err(e) => self.status = Status::Error(e.message().to_owned()),
                 }
-                self.plugins_read = false;
+                self.plugins.manager_read = false;
             }
             PluginRequest::SetEnabled(spec, enabled) => {
                 match self.projects.execute("plugin.setEnabled", &json!({ "plugin": spec, "enabled": enabled })) {
@@ -487,7 +513,8 @@ impl App {
                     }
                     Err(e) => self.status = Status::Error(e.message().to_owned()),
                 }
-                self.plugins_read = false;
+                self.plugins.summary = None;
+                self.plugins.manager_read = false;
             }
             PluginRequest::SetEnabledMany(specs, enabled) => {
                 // One command and one save for them all, however many.
@@ -503,7 +530,8 @@ impl App {
                     Err(e) => self.status = Status::Error(e.message().to_owned()),
                 }
                 self.browser.relist();
-                self.plugins_read = false;
+                self.plugins.summary = None;
+                self.plugins.manager_read = false;
             }
             PluginRequest::SetHostingMany(specs, hosting) => {
                 // One command a plug-in; the first that refuses (an ARA plug-in asked for a
@@ -528,7 +556,7 @@ impl App {
                         ))
                     }
                 };
-                self.plugins_read = false;
+                self.plugins.manager_read = false;
             }
             PluginRequest::SetPresetPlugin(kind, spec) => {
                 let params = json!({ "type": kind, "plugin": spec });
@@ -536,7 +564,7 @@ impl App {
                     Ok(_) => Status::Done("Presets dropped on a track open in the plug-in chosen".into()),
                     Err(e) => Status::Error(e.message().to_owned()),
                 };
-                self.plugins_read = false;
+                self.plugins.manager_read = false;
             }
             PluginRequest::SetOwnedMany(specs, owned) => {
                 match self.projects.execute("plugin.setOwned", &json!({ "plugins": specs, "owned": owned })) {
@@ -554,7 +582,7 @@ impl App {
                     }
                     Err(e) => self.status = Status::Error(e.message().to_owned()),
                 }
-                self.plugins_read = false;
+                self.plugins.manager_read = false;
             }
             // The desktop app shows it in the system's file manager, as it does a backup.
             PluginRequest::ShowFile(file) => self.reveal = Some(std::path::PathBuf::from(file)),
@@ -613,7 +641,7 @@ impl App {
                 if let Err(e) = self.projects.execute("plugin.removeFolder", &json!({ "folder": folder })) {
                     self.status = Status::Error(e.message().to_owned());
                 }
-                self.plugins_read = false;
+                self.plugins.folders_read = false;
             }
             PluginRequest::Scan { all } => {
                 let mut library = self.projects.library_mut().clone();
@@ -657,7 +685,10 @@ impl App {
                 };
                 self.scan = None;
                 self.plugins.scanning = false;
-                self.plugins_read = false;
+                // Standard folders may have appeared or disappeared since the last scan.
+                self.plugins.folders_read = false;
+                self.plugins.summary = None;
+                self.plugins.manager_read = false;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100))
