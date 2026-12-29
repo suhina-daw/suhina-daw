@@ -3,7 +3,7 @@ description: Instrument's compact stock panel and expanded editor of two layers 
 read_when: changing the Instrument panel, expanded instrument editor, or local SDK page navigation
 type: spec
 status: current
-last_verified: 2026-12-28
+last_verified: 2026-12-29
 covers:
   - devices/instrument/src/panel.rs
   - devices/instrument/src/editor.rs

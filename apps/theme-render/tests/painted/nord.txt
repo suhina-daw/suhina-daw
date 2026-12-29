@@ -25,9 +25,9 @@ expanded-delay nord ecc360a8bd72d812
 expanded-double-bass nord 90bb071df5fcb514
 expanded-eq nord d5f84b23c8e147e1
 expanded-fm-synth nord 8de4f9de8952ad36
-expanded-instrument nord c592b8b353856af6
-expanded-instrument-keys nord 5feb8a461bf213b1
-expanded-instrument-sample nord 5a38b856041b10ae
+expanded-instrument nord 739164badb65920e
+expanded-instrument-keys nord 98b9d34aee4b5589
+expanded-instrument-sample nord c6701565edff60f6
 expanded-lfo nord 848875c8ed7f0e3f
 expanded-multiband nord fdcb986bfd5e0711
 expanded-reverb nord 10664bf47bd0d46e
@@ -37,7 +37,7 @@ expanded-viola nord f063d312f6f7d004
 expanded-violin nord 465a35f33ac03361
 export-dialog nord 8f1a4a04c5519bce
 grid-menu nord 7d1e2921a571e569
-instrument-instrument nord c112f6a60edad690
+instrument-instrument nord 444dd86927d40e28
 instrument-sampler nord 64a68a05fd36daa1
 launcher nord 4be3e9c3013382e5
 launcher-hover nord 913e7be1ec8649d1

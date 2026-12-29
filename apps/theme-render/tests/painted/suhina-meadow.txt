@@ -25,9 +25,9 @@ expanded-delay suhina-meadow bd7753df50048e78
 expanded-double-bass suhina-meadow e3b0a24b8f7e3302
 expanded-eq suhina-meadow b94e6da99b1fd107
 expanded-fm-synth suhina-meadow 432f0bb2b2cb0de1
-expanded-instrument suhina-meadow 7abb7d5d5627efba
-expanded-instrument-keys suhina-meadow 44cd5df203303b7a
-expanded-instrument-sample suhina-meadow a29449f5209867cb
+expanded-instrument suhina-meadow a2461dc5b8cb77a8
+expanded-instrument-keys suhina-meadow 0d355029c66b0dc4
+expanded-instrument-sample suhina-meadow 8c504772f01b4551
 expanded-lfo suhina-meadow 0902e6954bb0b097
 expanded-multiband suhina-meadow 54b41e36cc883b4e
 expanded-reverb suhina-meadow ab4f941ca1729a11
@@ -37,7 +37,7 @@ expanded-viola suhina-meadow 3408f172dcd078ae
 expanded-violin suhina-meadow 68d2f72694f2c657
 export-dialog suhina-meadow e283a7263cdf8f62
 grid-menu suhina-meadow eb07ecd07adb1eeb
-instrument-instrument suhina-meadow 27bbbb50bb879533
+instrument-instrument suhina-meadow 97c0e5612809601d
 instrument-sampler suhina-meadow d67f5ad635c73e1c
 launcher suhina-meadow 0562df6bd9815611
 launcher-hover suhina-meadow ba8587409cf3f664

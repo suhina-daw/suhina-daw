@@ -1647,3 +1647,6 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   names the vibrato, noise and release it found. It reproduces measured statistics of one
   recording, not a physical bowing or breath model.
 
+- **Instrument** shows every choice in its Body and Modes per voice menus in both dark and
+  light themes, even before you move the pointer over a row.
+

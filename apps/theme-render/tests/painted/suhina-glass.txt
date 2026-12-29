@@ -25,9 +25,9 @@ expanded-delay suhina-glass 189fb6bfc448258e
 expanded-double-bass suhina-glass 4858291e90987605
 expanded-eq suhina-glass 0ce0ff7461701419
 expanded-fm-synth suhina-glass d9b54472b590018c
-expanded-instrument suhina-glass 89289d76db895af8
-expanded-instrument-keys suhina-glass 6bbd8ce5d70bd3c9
-expanded-instrument-sample suhina-glass 6616b4a7245768d6
+expanded-instrument suhina-glass c6e6ce1bbcd8a5e3
+expanded-instrument-keys suhina-glass b07cc8f06532ee82
+expanded-instrument-sample suhina-glass 6488ab2ba3e74faf
 expanded-lfo suhina-glass 7fa49482d5586014
 expanded-multiband suhina-glass 878b576af1967990
 expanded-reverb suhina-glass 4715d8ae51a29f0a
@@ -37,7 +37,7 @@ expanded-viola suhina-glass cdba162e1f396155
 expanded-violin suhina-glass cba86d973e55fdee
 export-dialog suhina-glass cbdc8258d7fba590
 grid-menu suhina-glass 3783eacf9e17a708
-instrument-instrument suhina-glass 4126d1573054b766
+instrument-instrument suhina-glass 8a0b5b99e3e53cbd
 instrument-sampler suhina-glass 6673b440624fe495
 launcher suhina-glass 1cbb82b62460ec0d
 launcher-hover suhina-glass 5e8faa9f25706429

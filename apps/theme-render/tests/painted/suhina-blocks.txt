@@ -25,9 +25,9 @@ expanded-delay suhina-blocks f7fc7520c6cdf7a2
 expanded-double-bass suhina-blocks fa58cb22e995cf6c
 expanded-eq suhina-blocks b758a46ae2d83db6
 expanded-fm-synth suhina-blocks f3e42c34a487211a
-expanded-instrument suhina-blocks 4e4887e4038fd244
-expanded-instrument-keys suhina-blocks f218ed15a236fc54
-expanded-instrument-sample suhina-blocks 702d4b810d79da8d
+expanded-instrument suhina-blocks 66cbf8fa2d77c809
+expanded-instrument-keys suhina-blocks 5b732379970c9421
+expanded-instrument-sample suhina-blocks f8837989acb98fee
 expanded-lfo suhina-blocks d6c8d9800040d6ee
 expanded-multiband suhina-blocks 5c0a2a5da58eb74c
 expanded-reverb suhina-blocks 080b9f735c3c7e28
@@ -37,7 +37,7 @@ expanded-viola suhina-blocks 913607c55108ecb8
 expanded-violin suhina-blocks e45a7d798885d31b
 export-dialog suhina-blocks a53d13547f50e75f
 grid-menu suhina-blocks fd9b566a66464953
-instrument-instrument suhina-blocks 5137d008e515c972
+instrument-instrument suhina-blocks 71349b16f920f727
 instrument-sampler suhina-blocks db0c1988e833c736
 launcher suhina-blocks ee6ada13a4d619be
 launcher-hover suhina-blocks ee6ada13a4d619be

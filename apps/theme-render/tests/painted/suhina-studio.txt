@@ -25,9 +25,9 @@ expanded-delay suhina-studio 315393dcde0efdb2
 expanded-double-bass suhina-studio 15db70113f22c9f6
 expanded-eq suhina-studio 820613f49ad9b1ce
 expanded-fm-synth suhina-studio c34d7e0986f3abd5
-expanded-instrument suhina-studio e33106c4e0fbe73d
-expanded-instrument-keys suhina-studio f29fc020f780161f
-expanded-instrument-sample suhina-studio a18fe859620c3b34
+expanded-instrument suhina-studio d42bad58fdd57d65
+expanded-instrument-keys suhina-studio e87163b2019ed0d7
+expanded-instrument-sample suhina-studio da8668538cbb3f9c
 expanded-lfo suhina-studio e7406be5e41c0a03
 expanded-multiband suhina-studio 93043c619a990de5
 expanded-reverb suhina-studio edc99ce8bf8a71d7
@@ -37,7 +37,7 @@ expanded-viola suhina-studio 9d4607d83432f5f6
 expanded-violin suhina-studio c9a3785152e5245d
 export-dialog suhina-studio ad650ae1cf9ab060
 grid-menu suhina-studio 2507a00a87699805
-instrument-instrument suhina-studio f24ace10a5f45c40
+instrument-instrument suhina-studio c9fa28e5307c99f8
 instrument-sampler suhina-studio e86fed6d68f068d0
 launcher suhina-studio d6a0e087c2004e98
 launcher-hover suhina-studio 3bc35faab40d9f86
