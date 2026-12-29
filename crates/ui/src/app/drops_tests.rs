@@ -162,7 +162,7 @@ fn editor_blocks_returned_system_files_and_partial_browser_selections() {
     let mut app = covered_lane(std::slice::from_ref(&sample));
     let before = app.session().unwrap().project().clone();
     let ctx = egui::Context::default();
-    ctx.run_ui(drag_input(false, None), |ui| app.system_drag(ui, vec![sample.clone()], true, true))
+    ctx.run_ui(drag_input(false, None), |ui| app.system_drag(ui, vec![sample.clone()], true, true, Some(Pos2::ZERO)))
         .textures_delta
         .clear();
     assert!(app.arrangement.drop.is_none() && app.pending_drop.is_none());

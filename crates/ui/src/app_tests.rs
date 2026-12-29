@@ -408,7 +408,6 @@ fn files_from_the_system_outline_the_target_they_hover_and_change_nothing_until_
     let before = harness.state().session().map(|s| s.project().clone());
     let at = harness.get_by_label("Stop Keys (scene 1)").rect().center();
     harness.hover_at(at);
-    harness.run();
     let file = egui::HoveredFile { path: Some(PathBuf::from("/x/Groove.mid")), ..Default::default() };
     harness.input_mut().hovered_files.push(file);
     harness.step();
@@ -486,21 +485,172 @@ fn a_drag_from_the_map_window_lands_where_the_pointer_is_on_the_main_window() {
     assert_eq!(drag_pointer_in(&app, main, None, Some((2020, 400))), Some(Pos2::new(100.0, 300.0)));
 }
 
+#[derive(Debug)]
+struct TestFile(PathBuf);
+impl egui::DroppedFile for TestFile {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        Ok(Vec::new())
+    }
+}
+
+fn drop_window(view: View) -> egui_kittest::Harness<'static, App> {
+    let mut project = suhina_session::blank_project();
+    project.tracks[0].name = "First".into();
+    project.tracks[1].name = "Second".into();
+    let mut app = App::new();
+    app.set_session(Session::new(project), &[]);
+    app.shown = view;
+    app.view.selected = Some(TrackId(2));
+    app.arrangement.selected_tracks = vec![TrackId(2)];
+    let mut h = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    h.run();
+    h
+}
+
+fn drop_sample() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/metronome/tick.wav")
+}
+
+#[test]
+fn a_pointer_from_before_the_system_drag_does_not_target_a_slot() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = drop_window(View::Session);
+    h.hover_at(h.get_by_label("Stop First (scene 1)").rect().center());
+    h.run();
+    let path = drop_sample();
+    h.input_mut().hovered_files.push(egui::HoveredFile { path: Some(path.clone()), ..Default::default() });
+    h.step();
+    assert!(h.state().view.drop.is_none() && h.state().arrangement.drop.is_none());
+    assert_eq!(h.state().system_hint.as_deref(), Some("Drop as with Enter: Second in scene 1"));
+    h.input_mut().hovered_files.clear();
+    h.input_mut().dropped_files.push(std::sync::Arc::new(TestFile(path)));
+    h.step();
+    h.state_mut().finish_drop();
+    assert!(h.state().system_hint.is_none());
+    let columns = &h.state().session().unwrap().project().launcher.columns;
+    assert!(columns[0].slots[0].clip.is_none());
+    assert!(columns[1].slots[0].clip.is_some(), "{:?}", h.state().status());
+}
+
+#[test]
+fn a_sample_on_a_header_uses_that_track_in_either_view() {
+    use egui_kittest::kittest::Queryable;
+    for view in [View::Arrangement, View::Session] {
+        for system in [true, false] {
+            let mut h = drop_window(view);
+            let at = h.get_by_label("Track First").rect().center();
+            let path = drop_sample();
+            let items = vec![drop::system_file(&path).unwrap()];
+            if system {
+                h.input_mut().hovered_files.push(egui::HoveredFile { path: Some(path.clone()), ..Default::default() });
+            } else {
+                h.drag_at(at);
+                h.step();
+                h.state_mut().browser.drag = Some(items.clone());
+            }
+            h.hover_at(at);
+            h.step();
+            let probe = match view {
+                View::Arrangement => h.state().arrangement.drop.as_ref(),
+                View::Session => h.state().view.drop.as_ref(),
+            }
+            .unwrap();
+            assert!(probe.area.is_some_and(|r| r.contains(at)));
+            let device = drop::system_file(Path::new("effect.dsp")).unwrap();
+            assert_eq!(h.state().drop_target(&[device], Some(at)), Some(DropTarget::Track(TrackId(1))));
+            let target = h.state().drop_target(&items, Some(at)).unwrap();
+            let plan = h.state().plan_drop(&items, target, false).unwrap();
+            assert_eq!(plan.commands[0].0, "clip.addFiles");
+            assert!(plan.label.contains("First"), "{}", plan.label);
+            if system {
+                h.input_mut().hovered_files.clear();
+                h.input_mut().dropped_files.push(std::sync::Arc::new(TestFile(path)));
+            } else {
+                h.drop_at(at);
+            }
+            h.step();
+            h.state_mut().finish_drop();
+            let p = h.state().session().unwrap().project();
+            assert!(p.tracks[0].content.audio && !p.tracks[1].content.audio, "{:?}", h.state().status());
+            match view {
+                View::Session => assert!(p.launcher.columns[0].slots[0].clip.is_some()),
+                View::Arrangement => assert_eq!(p.arrangement.lanes[0].clips[0].start, 0.0),
+            }
+            assert_eq!(p.all_clips().count(), 1);
+            h.state_mut().run(&Action::new("edit.undo", json!({})));
+            let p = h.state().session().unwrap().project();
+            assert_eq!(p.all_clips().count(), 0);
+            assert!(!p.tracks[0].content.audio);
+        }
+    }
+}
+
+#[test]
+fn a_drop_uses_the_probed_position_even_if_the_cursor_moves_to_a_sampler() {
+    let mut app = App::new();
+    app.set_session(Session::new(suhina_session::blank_project()), &[]);
+    app.shown = View::Arrangement;
+    let items = vec![drop::system_file(&drop_sample()).unwrap()];
+    let at = Pos2::new(100.0, 100.0);
+    let mut probe = DropProbe::new(at, &items);
+    probe.target = Some(DropTarget::Lane { track: TrackId(3), beat: 8.0 });
+    app.arrangement.drop = Some(probe);
+    let later = Pos2::new(100.0, 400.0);
+    app.sample_drops.push((Rect::from_center_size(later, Vec2::splat(30.0)), TrackId(1), vec![0]));
+    assert!(matches!(app.drop_target(&items, Some(later)), Some(DropTarget::Sampler { .. })));
+    let mut input = egui::RawInput::default();
+    input.events.push(egui::Event::PointerMoved(later));
+    egui::Context::default()
+        .run_ui(input, |ui| app.system_drag(ui, items.clone(), true, false, Some(at)))
+        .textures_delta
+        .clear();
+    app.finish_drop();
+    let p = app.session().unwrap().project();
+    assert_eq!(p.arrangement.lanes[2].clips[0].start, 8.0);
+    assert_eq!(p.all_clips().count(), 1);
+}
+
+#[test]
+fn a_second_decode_cannot_replace_an_uncollected_drop() {
+    for ready in [false, true] {
+        let mut app = App::new();
+        app.set_session(Session::new(suhina_session::blank_project()), &[]);
+        let (send, decoded) = std::sync::mpsc::channel();
+        app.pending_drop = Some(PendingDrop {
+            project: app.projects.active(),
+            commands: vec![("marker.add", json!({"beat": 4.0, "name": "First"}))],
+            guards: vec![],
+            quick_add: None,
+            decoded,
+        });
+        if ready {
+            send.send(Vec::new()).unwrap();
+        }
+        app.decode_then_run(vec![drop_sample()], vec![("marker.add", json!({"beat": 8.0, "name": "Second"}))]);
+        assert!(matches!(app.status(), Status::Hint(s) if s.contains("previous samples")));
+        if !ready {
+            send.send(Vec::new()).unwrap();
+        }
+        app.finish_drop();
+        let markers = &app.session().unwrap().project().arrangement.markers;
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].name, "First");
+        app.run(&Action::new("edit.undo", json!({})));
+        assert!(app.session().unwrap().project().arrangement.markers.is_empty());
+    }
+}
+
 /// A file dragged in from the system is dropped on the frame egui-winit has cleared
 /// `hovered_files` and set `dropped_files` instead; the desktop pointer, which the outline
 /// followed while hovering, still has to place the drop (#1312).
 #[test]
 fn a_system_file_drop_uses_the_desktop_pointer_after_the_hover_files_are_cleared() {
-    #[derive(Debug)]
-    struct File(PathBuf);
-    impl egui::DroppedFile for File {
-        fn path(&self) -> &Path {
-            &self.0
-        }
-        fn bytes(&self) -> Result<Vec<u8>, String> {
-            Ok(Vec::new())
-        }
-    }
     let app = App::new();
     let main = Rect::from_min_size(Pos2::new(1920.0, 100.0), Vec2::new(1280.0, 800.0));
     let screen = Some((2020, 400));
@@ -522,7 +672,7 @@ fn a_system_file_drop_uses_the_desktop_pointer_after_the_hover_files_are_cleared
     if let Some(info) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
         info.inner_rect = Some(main);
     }
-    input.dropped_files.push(std::sync::Arc::new(File(PathBuf::from("/x/loop.wav"))));
+    input.dropped_files.push(std::sync::Arc::new(TestFile(PathBuf::from("/x/loop.wav"))));
     let mut found = None;
     let mut output = ctx.run_ui(input, |ui| found = app.drag_pointer_with(ui.ctx(), screen));
     output.textures_delta.clear();
@@ -782,16 +932,6 @@ fn a_pads_sampler_publishes_its_waveform_source_at_its_nested_path() {
 
 #[test]
 fn sample_drops_into_empty_device_area_load_sampler() {
-    #[derive(Debug)]
-    struct TestFile(PathBuf);
-    impl egui::DroppedFile for TestFile {
-        fn path(&self) -> &Path {
-            &self.0
-        }
-        fn bytes(&self) -> Result<Vec<u8>, String> {
-            Ok(Vec::new())
-        }
-    }
     let path = std::env::temp_dir().join(format!("suhina-device-drop-{}.wav", std::process::id()));
     let mut writer = hound::WavWriter::create(
         &path,
@@ -818,6 +958,7 @@ fn sample_drops_into_empty_device_area_load_sampler() {
         harness.hover_at(target);
         harness.step();
         if system {
+            harness.hover_at(target);
             harness.input_mut().dropped_files.push(std::sync::Arc::new(TestFile(path.clone())));
         } else {
             harness.drag_at(target);
@@ -826,18 +967,7 @@ fn sample_drops_into_empty_device_area_load_sampler() {
             harness.drop_at(target);
         }
         harness.step();
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while std::time::Instant::now() < end {
-            harness.step();
-            if harness.state().session().unwrap().project().channels[0]
-                .devices
-                .first()
-                .is_some_and(|d| d.sample_file().is_some())
-            {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        harness.state_mut().finish_drop();
         let session = harness.state().session().unwrap();
         let devices = &session.project().channels[0].devices;
         assert_eq!(devices.len(), 1, "system={system}: {:?}", harness.state().status);

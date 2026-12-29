@@ -779,7 +779,14 @@ impl App {
     /// Samples and MIDI files from the system over the window: the label beside the pointer while
     /// they hover, and the drop where the views say. Without a pointer position (an OS drag on a
     /// platform that does not report one) they go where Enter puts them.
-    pub(super) fn system_drag(&mut self, ui: &Ui, items: Vec<BrowserItem>, dropped: bool, over_editor: bool) {
+    pub(super) fn system_drag(
+        &mut self,
+        ui: &Ui,
+        items: Vec<BrowserItem>,
+        dropped: bool,
+        over_editor: bool,
+        pointer: Option<Pos2>,
+    ) {
         // A system drag can come back through the main window's drop target. Never
         // dispatch that event to the lane behind a native editor.
         if over_editor {
@@ -788,8 +795,7 @@ impl App {
             self.arrangement.drop = None;
             return;
         }
-        let pointer = self.drag_pointer(ui.ctx());
-        let target = self.drop_target(&items, pointer);
+        let target = pointer.and_then(|at| self.drop_target(&items, Some(at)));
         let separate = ui.input(|i| i.modifiers.command) != self.settings.drop_separate;
         if !dropped {
             self.system_separate = Some(separate);
@@ -854,6 +860,9 @@ impl App {
             View::Arrangement => self.arrangement.drop.as_ref().and_then(|p| p.target.clone()),
         };
         match (target.clone(), pointer, self.detail_drop) {
+            (Some(DropTarget::Track(track)), _, _) if items.iter().any(|item| item.kind.is_file_clip()) => {
+                self.enter_target(items, Some(track))
+            }
             (None, Some(pointer), Some((detail, track)))
                 if detail.contains(pointer)
                     && items.iter().any(|i| i.kind.is_device() || i.kind == drop::ItemKind::Sample) =>
@@ -1405,12 +1414,7 @@ impl App {
                 }
             }
         }
-        let name = |t: TrackId| {
-            if t == TrackId::MAIN {
-                return "Main".to_string();
-            }
-            project.track(t).map_or_else(|| t.0.to_string(), |x| x.name.clone())
-        };
+        let name = |track| self.track_name(track);
         if let [sample] = items
             && sample.kind == drop::ItemKind::Sample
             && sample.path().is_some_and(|path| !suhina_media::stems::is_stems_path(&path))
@@ -1589,6 +1593,12 @@ impl App {
     ) {
         if samples.is_empty() {
             let _ = self.run_drop(commands);
+            return;
+        }
+        // Never replace a receiver: even a result already sent still owns its commands.
+        if self.pending_drop.is_some() {
+            self.status =
+                Status::Hint("Still reading the previous samples. Drop these files again when it finishes.".into());
             return;
         }
         let (send, decoded) = std::sync::mpsc::channel();

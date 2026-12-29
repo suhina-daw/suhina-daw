@@ -871,6 +871,10 @@ pub struct App {
     /// pointer said in the last frame they hovered: the drop does what the label said, though the
     /// window, given the focus by the drop, reads the keys afresh (`App::system_drag`).
     system_separate: Option<bool>,
+    /// Last position reported during this system drag, including stationary hover frames.
+    system_pointer: Option<Pos2>,
+    /// Temporary status bar text while no position is available.
+    system_hint: Option<String>,
     pending_drop: Option<PendingDrop>,
     /// Where the detail area is this frame and the track it shows, for drops on its devices.
     detail_drop: Option<(Rect, TrackId)>,
@@ -1128,6 +1132,8 @@ impl App {
             fit_folder_target: None,
             drag_out: None,
             system_separate: None,
+            system_pointer: None,
+            system_hint: None,
             pending_drop: None,
             detail_drop: None,
             expanded_panel: None,
@@ -4435,6 +4441,21 @@ impl App {
             });
         }
         self.frame_trace.mark("control bar");
+        // Samples and MIDI files from the system: dropped this frame, or still over the window.
+        let system = match (self.browser.drag.is_some(), dropped.is_empty()) {
+            (true, _) => None,
+            (false, false) => Some((dropped, true)),
+            (false, true) => Some((self.hovered_files(ui), false)).filter(|(items, _)| !items.is_empty()),
+        };
+        // A single snapshot for the view probe and the more specific device targets.
+        let system_pointer = system.as_ref().and_then(|_| self.drag_pointer(ui.ctx()));
+        let hovering = matches!(system, Some((_, false)));
+        self.system_pointer = system_pointer.filter(|_| hovering);
+        self.system_hint = if hovering && system_pointer.is_none() {
+            system.as_ref().and_then(|(items, _)| self.fallback_hint(items))
+        } else {
+            None
+        };
         self.status_bar_rect = region(Region::StatusBar);
         if let Some(rect) = region(Region::StatusBar) {
             let bar = crate::kit::element::STATUS_BAR.enter();
@@ -4451,12 +4472,6 @@ impl App {
             });
         }
         self.frame_trace.mark("bars");
-        // Samples and MIDI files from the system: dropped this frame, or still over the window.
-        let system = match (self.browser.drag.is_some(), dropped.is_empty()) {
-            (true, _) => None,
-            (false, false) => Some((dropped, true)),
-            (false, true) => Some((self.hovered_files(ui), false)).filter(|(items, _)| !items.is_empty()),
-        };
         let over_editor;
         // No files from the system over the window: the next drag starts with the keys as they are.
         if system.is_none() {
@@ -4650,7 +4665,8 @@ impl App {
                 })
             };
             let probe = dragged.as_ref().and_then(|items| {
-                self.drag_pointer(ui.ctx()).map(|pointer| DropProbe {
+                let pointer = if system.is_some() { system_pointer } else { self.drag_pointer(ui.ctx()) };
+                pointer.map(|pointer| DropProbe {
                     separate: items.iter().filter(|i| i.kind.is_file_clip()).count() > 1
                         && ui.input(|i| i.modifiers.command) != self.settings.drop_separate,
                     dropped,
@@ -5059,16 +5075,20 @@ impl App {
                 .unwrap_or_default();
             drop_overlay(ui, view_area);
         }
+        // Collect a completed decode before a new drop can claim its place.
+        suhina_plugins::trace::timed("drop poll", || self.poll_drop(ui.ctx()));
         self.browser_drag(ui, over_editor, manual);
         self.tag_drag(ui);
         self.device_drag(ui);
         if let Some((items, dropped)) = system {
-            self.system_drag(ui, items, dropped, over_editor);
+            self.system_drag(ui, items, dropped, over_editor, system_pointer);
         }
         self.frame_trace.mark("views");
         self.sync_pad_controller(ui.ctx(), true);
         self.carry_clip(ui);
-        suhina_plugins::trace::timed("drop poll", || self.poll_drop(ui.ctx()));
+        if self.pending_drop.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+        }
         self.frame_trace.mark("drags");
 
         crate::kit::liquid::finish_surfaces(ui.ctx());

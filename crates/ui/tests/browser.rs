@@ -240,7 +240,6 @@ fn title_of(harness: &Harness<'static, App>, label: &str) -> Pos2 {
 /// layer reports it: hovered files for a frame, then the dropped file.
 fn system_drop(harness: &mut Harness<'static, App>, path: &Path, at: Pos2) {
     harness.hover_at(at);
-    harness.run();
     harness.input_mut().hovered_files.push(egui::HoveredFile { path: Some(path.into()), ..Default::default() });
     harness.step();
     // The windowing layer stops reporting them as hovered when they are dropped.
@@ -725,7 +724,6 @@ fn files_dropped_from_the_system_go_on_a_track_each_as_the_label_said() {
     let to = harness.get_by_label("+ Audio track").rect().center() + egui::vec2(0.0, 40.0);
     let files = [folder.join("Loop 120bpm.wav"), folder.join("Drums").join("Snare.wav")];
     harness.hover_at(to);
-    harness.run();
     harness.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
     for file in &files {
         harness.input_mut().hovered_files.push(egui::HoveredFile { path: Some(file.clone()), ..Default::default() });
