@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <string>
 #include <utility>
 #include <vector>
@@ -192,56 +193,79 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    std::vector<std::vector<FAUSTFLOAT>> input(static_cast<std::size_t>(inputs),
-                                               std::vector<FAUSTFLOAT>(static_cast<std::size_t>(options.frames), 0.0));
-    std::vector<std::vector<FAUSTFLOAT>> output(static_cast<std::size_t>(outputs),
-                                                std::vector<FAUSTFLOAT>(static_cast<std::size_t>(options.frames), 0.0));
-    std::vector<FAUSTFLOAT*> input_pointers(static_cast<std::size_t>(inputs));
-    std::vector<FAUSTFLOAT*> output_pointers(static_cast<std::size_t>(outputs));
-    for (int channel = 0; channel < inputs; ++channel) {
-        input_pointers[static_cast<std::size_t>(channel)] = input[static_cast<std::size_t>(channel)].data();
-    }
-    for (int channel = 0; channel < outputs; ++channel) {
-        output_pointers[static_cast<std::size_t>(channel)] = output[static_cast<std::size_t>(channel)].data();
-    }
-
-    if (inputs > 0) {
-        std::vector<FAUSTFLOAT>& source = input[0];
-        std::uint32_t state = 0x2545F491u;
-        for (int frame = 0; frame < options.frames; ++frame) {
-            const double phase = 2.0 * kPi * options.frequency * static_cast<double>(frame)
-                                 / static_cast<double>(options.sample_rate);
-            const double value = [&]() -> double {
-                switch (options.source) {
-                    case Source::Impulse:
-                        return frame == 0 ? options.amplitude : 0.0;
-                    case Source::Sine:
-                        return options.amplitude * std::sin(phase);
-                    case Source::Dc:
-                        return options.amplitude;
-                    case Source::Noise:
-                        return options.amplitude * noise(state);
-                    case Source::Silence:
-                        return 0.0;
-                }
-                return 0.0;
-            }();
-            source[static_cast<std::size_t>(frame)] = static_cast<FAUSTFLOAT>(value);
+    // Render in fixed-size blocks so a large --frames does not allocate memory proportional to
+    // the whole render, and report an allocation failure rather than aborting.
+    constexpr int kBlockFrames = 4'096;
+    std::vector<std::vector<FAUSTFLOAT>> input;
+    std::vector<std::vector<FAUSTFLOAT>> output;
+    std::vector<FAUSTFLOAT*> input_pointers;
+    std::vector<FAUSTFLOAT*> output_pointers;
+    std::vector<float> interleaved;
+    try {
+        input.assign(static_cast<std::size_t>(inputs),
+                     std::vector<FAUSTFLOAT>(static_cast<std::size_t>(kBlockFrames), 0.0));
+        output.assign(static_cast<std::size_t>(outputs),
+                      std::vector<FAUSTFLOAT>(static_cast<std::size_t>(kBlockFrames), 0.0));
+        input_pointers.resize(static_cast<std::size_t>(inputs));
+        output_pointers.resize(static_cast<std::size_t>(outputs));
+        for (int channel = 0; channel < inputs; ++channel) {
+            input_pointers[static_cast<std::size_t>(channel)] = input[static_cast<std::size_t>(channel)].data();
         }
-    }
-
-    processor.compute(options.frames, input_pointers.data(), output_pointers.data());
-
-    std::vector<float> interleaved(static_cast<std::size_t>(options.frames) * static_cast<std::size_t>(outputs));
-    for (int frame = 0; frame < options.frames; ++frame) {
         for (int channel = 0; channel < outputs; ++channel) {
-            interleaved[static_cast<std::size_t>(frame) * static_cast<std::size_t>(outputs)
-                        + static_cast<std::size_t>(channel)] =
-                static_cast<float>(output[static_cast<std::size_t>(channel)][static_cast<std::size_t>(frame)]);
+            output_pointers[static_cast<std::size_t>(channel)] = output[static_cast<std::size_t>(channel)].data();
+        }
+        interleaved.resize(static_cast<std::size_t>(kBlockFrames) * static_cast<std::size_t>(outputs));
+    } catch (const std::bad_alloc&) {
+        std::fprintf(stderr, "render: out of memory for %d input and %d output channels\n", inputs, outputs);
+        return 2;
+    }
+
+    std::uint32_t state = 0x2545F491u;
+    for (int start = 0; start < options.frames; start += kBlockFrames) {
+        const int remaining = options.frames - start;
+        const int block_frames = remaining < kBlockFrames ? remaining : kBlockFrames;
+        if (inputs > 0) {
+            std::vector<FAUSTFLOAT>& source = input[0];
+            for (int offset = 0; offset < block_frames; ++offset) {
+                const int frame = start + offset;
+                const double phase = 2.0 * kPi * options.frequency * static_cast<double>(frame)
+                                     / static_cast<double>(options.sample_rate);
+                const double value = [&]() -> double {
+                    switch (options.source) {
+                        case Source::Impulse:
+                            return frame == 0 ? options.amplitude : 0.0;
+                        case Source::Sine:
+                            return options.amplitude * std::sin(phase);
+                        case Source::Dc:
+                            return options.amplitude;
+                        case Source::Noise:
+                            return options.amplitude * noise(state);
+                        case Source::Silence:
+                            return 0.0;
+                    }
+                    return 0.0;
+                }();
+                source[static_cast<std::size_t>(offset)] = static_cast<FAUSTFLOAT>(value);
+            }
+        }
+
+        processor.compute(block_frames, input_pointers.data(), output_pointers.data());
+
+        for (int frame = 0; frame < block_frames; ++frame) {
+            for (int channel = 0; channel < outputs; ++channel) {
+                interleaved[static_cast<std::size_t>(frame) * static_cast<std::size_t>(outputs)
+                            + static_cast<std::size_t>(channel)] =
+                    static_cast<float>(output[static_cast<std::size_t>(channel)][static_cast<std::size_t>(frame)]);
+            }
+        }
+        const std::size_t samples =
+            static_cast<std::size_t>(block_frames) * static_cast<std::size_t>(outputs);
+        if (std::fwrite(interleaved.data(), sizeof(float), samples, stdout) != samples) {
+            std::fprintf(stderr, "render: writing the samples failed\n");
+            return 2;
         }
     }
-    if (std::fwrite(interleaved.data(), sizeof(float), interleaved.size(), stdout) != interleaved.size()
-        || std::fflush(stdout) != 0) {
+    if (std::fflush(stdout) != 0) {
         std::fprintf(stderr, "render: writing the samples failed\n");
         return 2;
     }

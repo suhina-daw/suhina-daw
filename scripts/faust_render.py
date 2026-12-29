@@ -43,6 +43,36 @@ SCENARIOS = {
         "sample_rate": 48_000,
         "params": {"cutoff": 1_000.0, "q": math.sqrt(0.5)},
     },
+    "svf-lowpass-impulse-192k": {
+        "dsp": "svf.dsp",
+        "input": "impulse",
+        "amplitude": 1.0,
+        "frequency": 1_000.0,
+        "frames": 4_096,
+        "outputs": 1,
+        "sample_rate": 192_000,
+        "params": {"cutoff": 1_000.0, "q": math.sqrt(0.5)},
+    },
+    "svf-lowpass-impulse-352k8": {
+        "dsp": "svf.dsp",
+        "input": "impulse",
+        "amplitude": 1.0,
+        "frequency": 1_000.0,
+        "frames": 4_096,
+        "outputs": 1,
+        "sample_rate": 352_800,
+        "params": {"cutoff": 1_000.0, "q": math.sqrt(0.5)},
+    },
+    "svf-lowpass-impulse-384k": {
+        "dsp": "svf.dsp",
+        "input": "impulse",
+        "amplitude": 1.0,
+        "frequency": 1_000.0,
+        "frames": 4_096,
+        "outputs": 1,
+        "sample_rate": 384_000,
+        "params": {"cutoff": 1_000.0, "q": math.sqrt(0.5)},
+    },
 }
 
 

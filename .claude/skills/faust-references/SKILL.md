@@ -22,9 +22,10 @@ development tool.
 ## The boundary
 
 These reference renders use an installed C++ Faust compiler that no Cargo build, test or CI job
-runs. They add nothing to `Cargo.toml`, `build.rs`, `deny.toml`, CI or the app. The only committed
-artefacts are the `.dsp`, the scenario in the render script, the `.f32` fixture and the test that
-reads it. Generated C++ and binaries go to `target/faust/`, which is ignored.
+runs. They add no Faust dependency to `Cargo.toml`, `build.rs`, `deny.toml`, CI or the app; the
+test that reads a fixture may use an existing internal test-support dev-dependency. The committed
+artefacts are the `.dsp`, the scenario in the render script, the `.f32` fixtures and the test that
+reads them. Generated C++ and binaries go to `target/faust/`, which is ignored.
 
 The C++ Faust compiler is the oracle for these renders. The faust-rs pinned in
 `crates/plugin-host` for Faust devices is a separate use with its own decision,

@@ -35,6 +35,9 @@ The scenarios live in `scripts/faust_render.py`; this table is their description
 | Fixture | DSP | Input | Outputs | Sample rate | Frames | Parameters |
 |---|---|---|---|---|---|---|
 | `svf-lowpass-impulse.f32` | `svf.dsp` | impulse | 1 | 48000 | 4096 | `cutoff=1000`, `q=√0.5` |
+| `svf-lowpass-impulse-192k.f32` | `svf.dsp` | impulse | 1 | 192000 | 4096 | `cutoff=1000`, `q=√0.5` |
+| `svf-lowpass-impulse-352k8.f32` | `svf.dsp` | impulse | 1 | 352800 | 4096 | `cutoff=1000`, `q=√0.5` |
+| `svf-lowpass-impulse-384k.f32` | `svf.dsp` | impulse | 1 | 384000 | 4096 | `cutoff=1000`, `q=√0.5` |
 
 A scenario change is a new fixture, not a blessing: render from Faust, then let the test show
 what moved.
@@ -44,11 +47,13 @@ what moved.
 - **Never bless these fixtures.** `SUHINA_BLESS` would write the Rust render over the Faust
   reference, and the test would then compare the implementation with itself. The tests read the
   files directly, without `golden_f32`, `assert_golden_f32` or `SUHINA_BLESS`.
-- **Keep these reference renders out of Cargo, `build.rs`, `deny.toml` and required CI.** No
-  build, test or CI job runs the installed C++ Faust compiler. If a CI check is ever wanted, it
-  belongs in a separate optional workflow that installs Faust, and the main build must still pass
-  without it. The faust-rs pinned in `crates/plugin-host` for Faust devices is a separate
-  decision: [ADR 0043](../../../docs/decisions/0043-faust-devices.md).
+- **Keep the C++ Faust compiler out of Cargo, `build.rs`, `deny.toml` and required CI.** The
+  test that reads a fixture is ordinary Rust and may use the existing internal
+  `suhina-test-support` dev-dependency, but no build, test or CI job runs the installed C++ Faust
+  compiler. If a CI check is ever wanted, it belongs in a separate optional workflow that installs
+  Faust, and the main build must still pass without it. The faust-rs pinned in
+  `crates/plugin-host` for Faust devices is a separate decision:
+  [ADR 0043](../../../docs/decisions/0043-faust-devices.md).
 - **Pin the compiler when a fixture changes.** Record the version in the commit or pull request
   that regenerates it; a different Faust may change the last bits.
 - **Keep the `.dsp` independent.** Write the algorithm from the same design, not by pasting the
@@ -58,8 +63,9 @@ what moved.
 ## Licence
 
 The `.dsp` and `render.cpp` are Suhina's own, GPL-3.0-or-later. `svf.dsp` imports
-`stdfaust.lib` for `ma.SR` and `ma.PI`; the Faust libraries are LGPL-2.1-or-later with the output
-exception, and nothing generated is committed or distributed.
+`stdfaust.lib` for `ma.PI` and reads its sampling rate through `fconstant`; the Faust libraries
+are LGPL-2.1-or-later with the output exception, and nothing generated is committed or
+distributed.
 
 ## Agents
 

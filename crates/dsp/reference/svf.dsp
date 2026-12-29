@@ -16,8 +16,10 @@ with {
     q = hslider("q", 0.7071067811865476, 0.01, 1000.0, 0.01);
 
     // The analog prototype 1 / (p^2 + p / Q + 1), prewarped at the corner and bilinearly
-    // transformed: the coefficients of the cookbook low-pass.
-    g = tan(ma.PI * cutoff / ma.SR);
+    // transformed: the coefficients of the cookbook low-pass. Read the actual sampling frequency
+    // passed to init; `ma.SR` is capped at 192 kHz in Faust 2.95.5 while the Rust filter accepts
+    // rates up to 384 kHz.
+    g = tan(ma.PI * cutoff / fconstant(int fSamplingFreq, <math.h>));
     k = 1.0 / q;
     d = 1.0 + g * (g + k);
     b0 = g * g / d;
