@@ -79,6 +79,7 @@ mod overlap;
 mod roll;
 mod scale;
 mod shared;
+mod strings_controls;
 mod swing;
 pub use launch::{LaunchMode, LaunchQuantization, LaunchSettings};
 pub use mapping::{ControllerMapping, KEY_NAME_MAX, MAX_MAPPINGS, MappingSource, MappingTarget};
@@ -87,6 +88,11 @@ pub use overlap::{AudioOverlap, AudioOverlaps, MAX_AUDIO_OVERLAPS, OverlapClip, 
 pub use roll::{RollFor, RollPlace, note_roll, played_velocity};
 pub use scale::{ROOT_NAMES, Scale, ScaleMode};
 pub use shared::{Bytes, Shared};
+pub use strings_controls::{
+    STRING_DEVICES, is_string_device, string_device_legacy_controls, string_devices_legacy_controls,
+    string_host_legacy_value, string_legacy_label, string_legacy_normalized_value, string_legacy_range,
+    string_legacy_value,
+};
 pub use swing::{ClipSwing, SWING_RANGE, on_eighth, swung};
 
 /// Identifies a [`Track`] within a project.
@@ -476,6 +482,13 @@ pub struct Send {
     pub pre_fader: bool,
 }
 
+/// The input count distinguishing two builds of a VST2 effect with the same id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vst2Inputs {
+    Mono = 1,
+    Stereo = 2,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeviceKind {
     /// A Suhina device, by its stable id.
@@ -497,6 +510,8 @@ pub enum DeviceKind {
     /// `id` is the plug-in's 32-bit unique id.
     Vst2 {
         id: u32,
+        /// Absent on imports, older projects and plug-ins without a known mono or stereo build.
+        inputs: Option<Vst2Inputs>,
     },
     /// An Audio Unit (AUv2), by its component triple (`aufx/lpas/appl`): the type, subtype and
     /// manufacturer codes.

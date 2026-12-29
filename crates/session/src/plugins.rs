@@ -190,14 +190,15 @@ fn list(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> 
     let presets = preset_choices(projects);
     let catalog = projects.library_mut().catalog();
     let plugins: Vec<Value> = catalog
-        .plugins()
-        .map(|p| {
+        .listed_plugins()
+        .map(|(p, shown_name)| {
             json!({
                 "presets": presets.get(&p.spec()).cloned().unwrap_or_default(),
                 "format": p.format(),
                 "id": p.id,
                 "spec": p.spec(),
                 "name": p.name,
+                "shown_name": shown_name,
                 "vendor": p.vendor,
                 "type": if crate::is_instrument(p) { "instrument" } else { "effect" },
                 "version": p.version,
@@ -496,7 +497,8 @@ fn remove_folder(projects: &mut Projects, params: &Value) -> Result<Value, Comma
 fn found<'a>(catalog: &'a Catalog, kind: &DeviceKind, name: &str) -> Option<Option<Match<'a>>> {
     match kind {
         DeviceKind::Vst3 { id } => Some(catalog.match_vst3(id, name)),
-        DeviceKind::Vst2 { id } => Some(catalog.match_vst2(*id, name)),
+        DeviceKind::Vst2 { id, inputs: Some(inputs) } => Some(catalog.match_vst2_build(*id, *inputs as u8)),
+        DeviceKind::Vst2 { id, inputs: None } => Some(catalog.match_vst2(*id, name)),
         DeviceKind::Clap { id } => Some(catalog.match_clap(id, name)),
         DeviceKind::Au { id } => Some(catalog.match_au(id, name)),
         DeviceKind::Au3 { id } => Some(catalog.match_au3(id, name)),
@@ -521,7 +523,7 @@ pub fn device_plugin<'a>(catalog: &'a Catalog, device: &Device) -> Option<(Match
 fn device_format(kind: &DeviceKind) -> (&'static str, String) {
     match kind {
         DeviceKind::Vst3 { id } => ("vst3", id.clone()),
-        DeviceKind::Vst2 { id } => ("vst2", format!("{id:08X}")),
+        DeviceKind::Vst2 { id, .. } => ("vst2", format!("{id:08X}")),
         DeviceKind::Clap { id } => ("clap", id.clone()),
         DeviceKind::Au { id } => ("au", id.clone()),
         DeviceKind::Au3 { id } => ("au3", id.clone()),
@@ -556,6 +558,9 @@ fn check(projects: &mut Projects, params: &Value) -> Result<Value, CommandError>
                 "channel": channel, "device": device.name, "format": format, "id": id,
                 "has_state": device.state.is_some(),
             });
+            if let DeviceKind::Vst2 { inputs: Some(inputs), .. } = device.kind {
+                entry["inputs"] = json!(inputs as u8);
+            }
             match result {
                 Some(m) => {
                     entry["found"] = json!({

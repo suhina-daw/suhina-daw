@@ -3,7 +3,7 @@ description: Native-device CLAP and VST3 export identities, host conversion, sta
 read_when: native device export, stock CLAP, stock VST3, plugin factory, export state
 type: spec
 status: draft
-last_verified: 2026-11-20
+last_verified: 2026-12-28
 covers:
   - crates/plugin-host/src/exports/
   - crates/plugin-host/tests/device_exports.rs
@@ -39,6 +39,12 @@ A CLAP id is `org.suhina.device.<native-id>`. A numeric parameter id is the
 validation rejects collisions within a device. Display names and ordering may
 change without changing automation identity. CLAP values are plain values;
 VST3 normalized values use `ParamInfo::to_normalized` and `from_normalized`.
+The bowed-string devices' articulation and harmonic parameters keep their old
+host-facing range (0..5 and 0..6) and their old choice labels. The adapter keeps
+each parameter's host-facing plain value separately from its compact device
+choice: every old step, including collapsed aliases such as Detache or Retake,
+reads back as the plain or normalized value the host set, and host automation
+and normalized conversions stay in the old domain.
 VST3 class ids use the words `0x53554849`, `0x44535021` (processor) or
 `0x4354524c` (controller), followed by two 32-bit FNV-1a hashes of the native
 id with seeds `2166136261` and `0x9e3779b9`. The VST3 binding's `uid` function
@@ -97,21 +103,26 @@ from a plug-in validation failure.
 ## State
 
 State uses a bounded binary envelope with magic `SHDV`, version 1, UTF-8 device
-id and a count of stable UTF-8 parameter ids with little-endian f64 plain values.
-The whole envelope is limited to 1 MiB, parameter count to 4,096 and each id to
-256 bytes. Invalid lengths, duplicate ids, mismatched devices, non-finite
-values, unknown versions and trailing bytes are rejected before any live value
-changes. Unknown parameter ids are ignored for forward compatibility; absent
-parameters retain their current values. DSP delay lines and sounding voices
-are transient and are reset when the audio processor accepts a state at a block
-boundary. The control thread publishes a validated transaction to its own fixed
-atomic bank. The audio thread reads one bounded snapshot, checks its generation
-once and defers if publication intervenes. It never waits or allocates. The pending
-bank has one writer; audio-thread automation writes a separate current-value bank.
-Accepted state is immediately visible to host value/save queries, including while
-stopped. State is applied before the next block's ordered automation events.
-After a successful CLAP state load, the main thread requests a host parameter
-rescan with `CLAP_PARAM_RESCAN_VALUES`; a rejected load sends no notification.
+id and a count of stable UTF-8 parameter ids with little-endian f64 host-facing
+plain values. The bowed-string articulation and harmonic values are stored as
+their old host choices, which this build reads back through its host-facing
+value table and maps onto the compact controls; a state written here is
+therefore still read correctly by an older binary, and an older state is read
+correctly here. The whole envelope is limited to 1 MiB, parameter count to
+4,096 and each id to 256 bytes. Invalid lengths, duplicate ids, mismatched
+devices, non-finite values, unknown versions and trailing bytes are rejected
+before any live value changes. Unknown parameter ids are ignored for forward
+compatibility; absent parameters retain their current values. DSP delay lines
+and sounding voices are transient and are reset when the audio processor
+accepts a state at a block boundary. The control thread publishes a validated
+transaction to its own fixed atomic bank. The audio thread reads one bounded
+snapshot, checks its generation once and defers if publication intervenes. It
+never waits or allocates. The pending bank has one writer; audio-thread
+automation writes a separate current-value bank. Accepted state is immediately
+visible to host value/save queries, including while stopped. State is applied
+before the next block's ordered automation events. After a successful CLAP
+state load, the main thread requests a host parameter rescan with
+`CLAP_PARAM_RESCAN_VALUES`; a rejected load sends no notification.
 
 ## Not yet
 

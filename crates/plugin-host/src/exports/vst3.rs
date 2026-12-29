@@ -4,7 +4,10 @@
 //! VST3 ABI for the shared native adapter. Raw host pointers are confined to this module.
 
 use super::automation::Automation;
-use super::{Event as NativeEvent, EventKind, MAX_FRAMES, Parameters, Processor, state};
+use super::{
+    Event as NativeEvent, EventKind, MAX_FRAMES, Parameters, Processor, device_from_host_normalized, host_default,
+    host_normalized_from_plain, host_plain_from_normalized, host_steps, state,
+};
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -304,7 +307,10 @@ impl Runtime {
                     } else if let Some(parameter) = parameter {
                         let event = NativeEvent {
                             frame: offset as usize,
-                            kind: EventKind::Parameter { id, value: parameter.from_normalized(value) },
+                            kind: EventKind::Parameter {
+                                id,
+                                value: host_plain_from_normalized(&parameters.info.id, parameter, value),
+                            },
                         };
                         self.ordered.push((self.ordered.len(), event));
                     }

@@ -728,7 +728,7 @@ impl Reader {
                         data: plugin_path.as_bytes().to_vec(),
                     });
                 }
-                (DeviceKind::Vst2 { id }, value(info, &["PlugName"]), state)
+                (DeviceKind::Vst2 { id, inputs: None }, value(info, &["PlugName"]), state)
             }
             other => {
                 self.warn(format!("track {track_name}: plug-in type {other} is not imported yet"));

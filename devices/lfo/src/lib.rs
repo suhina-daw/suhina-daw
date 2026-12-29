@@ -259,9 +259,9 @@ impl Device for LfoDevice {
             }
             self.scope_clock = if frames == 0 { at } else { at - limit };
         } else {
-            // Stopped, the scope still runs a display-only live waveform from the same settings
-            // (rate in Hz or tempo-synced cycle length) so it scrolls in real time; modulation
-            // output remains held by the DSP LFO below.
+            // Stopped, the scope runs a live display waveform from the same settings (rate in
+            // Hz or tempo-synced cycle length) so it scrolls in real time; the engine's mapping
+            // plan follows the same phase to modulate live notes while the DSP LFO readouts hold.
             self.scope_held = None;
             let rate = if settings.synced { self.tempo / 60.0 / settings.cycle_beats } else { settings.rate_hz };
             let rate = if rate.is_finite() && rate > 0.0 { rate } else { 1.0 };

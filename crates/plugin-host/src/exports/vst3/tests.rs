@@ -1,6 +1,7 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::controller::Controller;
 use super::*;
 use vst3::ComPtr;
 
@@ -186,4 +187,81 @@ fn malformed_queues_do_not_partially_apply_state_or_parameters() {
     let before = state::save(&component.parameters);
     assert_eq!(block(&component, vec![(0, vec![(0, 0.5)]), (1, vec![(1, 0.6)])], 0).0, kInvalidArgument);
     assert_eq!(state::save(&component.parameters), before);
+}
+
+fn controller_for(info: &'static DeviceInfo) -> ComPtr<IEditController> {
+    ComWrapper::new(Controller { parameters: Parameters::new(info).unwrap() }).to_com_ptr::<IEditController>().unwrap()
+}
+
+fn wide_text(text: &str) -> [TChar; 128] {
+    let mut out = [0; 128];
+    for (slot, unit) in out.iter_mut().zip(text.encode_utf16()) {
+        *slot = unit;
+    }
+    out
+}
+
+/// The actual VST3 controller keeps bowed-string plain values and normalized conversions in the
+/// old host domain at every legacy step, including the collapsed alias positions.
+#[test]
+fn bowed_string_controller_keeps_legacy_plain_and_normalized_values() {
+    let info = suhina_device_registry::DEVICES.iter().find(|info| info.id == "violin").unwrap();
+    let controller = controller_for(info);
+    for (name, max, steps) in [("articulation", 5.0, 5), ("harmonic", 6.0, 6)] {
+        let index = info.param_index(name).unwrap();
+        let id = super::super::parameter_id(&info.params[index].id);
+        // SAFETY: ParameterInfo is plain C data whose zero value is valid storage for this call.
+        let mut parameter_info: ParameterInfo = unsafe { std::mem::zeroed() };
+        // SAFETY: controller is a live COM object and parameter_info is a writable local output.
+        assert_eq!(unsafe { controller.getParameterInfo(index as i32, &mut parameter_info) }, kResultOk);
+        assert_eq!(parameter_info.stepCount, steps);
+        assert_eq!(parameter_info.defaultNormalizedValue, 0.0);
+        for old in 0..=steps {
+            let plain = f64::from(old);
+            let normalized = plain / max;
+            // SAFETY: controller is a live COM object and these calls only pass numbers.
+            assert_eq!(unsafe { controller.normalizedParamToPlain(id, normalized) }, plain, "{name} plain {old}");
+            // SAFETY: controller is a live COM object and these calls only pass numbers.
+            assert_eq!(unsafe { controller.plainParamToNormalized(id, plain) }, normalized, "{name} norm {old}");
+            // SAFETY: controller is a live COM object and these calls only pass numbers.
+            assert_eq!(unsafe { controller.setParamNormalized(id, normalized) }, kResultOk);
+            // SAFETY: controller is a live COM object and these calls only pass numbers.
+            assert_eq!(unsafe { controller.getParamNormalized(id) }, normalized, "{name} readback {old}");
+            let mut output = [0 as TChar; 128];
+            // SAFETY: controller is live and output is a writable 128-unit local buffer.
+            assert_eq!(unsafe { controller.getParamStringByValue(id, normalized, &mut output) }, kResultOk);
+            let end = output.iter().position(|unit| *unit == 0).unwrap_or(output.len());
+            let label = String::from_utf16(&output[..end]).unwrap();
+            assert_eq!(label, suhina_model::string_legacy_label(&info.id, name, plain).unwrap());
+            let mut input = wide_text(&old.to_string());
+            let mut value = 0.0;
+            // SAFETY: controller is live; input is NUL-terminated and value is writable.
+            assert_eq!(unsafe { controller.getParamValueByString(id, input.as_mut_ptr(), &mut value) }, kResultOk);
+            assert_eq!(value, normalized, "{name} text {old}");
+        }
+    }
+    // The collapsed aliases keep their exact host position: old Detache is plain 1 of 5, and an
+    // old harmonic interval such as Artificial 15th is plain 6 of 6, not the canonical choice.
+    let articulation = super::super::parameter_id("articulation");
+    // SAFETY: controller is a live COM object and these calls only pass numbers.
+    assert_eq!(unsafe { controller.normalizedParamToPlain(articulation, 1.0) }, 5.0);
+    // SAFETY: controller is a live COM object and these calls only pass numbers.
+    assert_eq!(unsafe { controller.setParamNormalized(articulation, 1.0) }, kResultOk);
+    // SAFETY: controller is a live COM object and these calls only pass numbers.
+    assert_eq!(unsafe { controller.getParamNormalized(articulation) }, 1.0);
+    let mut output = [0 as TChar; 128];
+    // SAFETY: controller is live and output is a writable 128-unit local buffer.
+    assert_eq!(unsafe { controller.getParamStringByValue(articulation, 1.0, &mut output) }, kResultOk);
+    let end = output.iter().position(|unit| *unit == 0).unwrap_or(output.len());
+    assert_eq!(String::from_utf16(&output[..end]).unwrap(), "Retake");
+    let harmonic = super::super::parameter_id("harmonic");
+    // SAFETY: controller is a live COM object and this call only passes a number.
+    assert_eq!(unsafe { controller.setParamNormalized(harmonic, 1.0) }, kResultOk);
+    // SAFETY: controller is a live COM object and this call only asks for a number.
+    assert_eq!(unsafe { controller.getParamNormalized(harmonic) }, 1.0);
+    let mut input = wide_text("6");
+    let mut value = 0.0;
+    // SAFETY: controller is live; input is NUL-terminated and value is writable.
+    assert_eq!(unsafe { controller.getParamValueByString(harmonic, input.as_mut_ptr(), &mut value) }, kResultOk);
+    assert_eq!(value, 1.0);
 }

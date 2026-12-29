@@ -773,7 +773,7 @@ fn imported_lanes_wait_until_a_listing_has_their_parameters() {
 fn a_new_player_is_told_what_the_one_before_it_knew() {
     let mut project = Project::default();
     let mut channel = suhina_model::Channel::new(suhina_model::ChannelId(1), "C");
-    channel.devices.push(Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1 }));
+    channel.devices.push(Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1, inputs: None }));
     project.channels.push(channel);
     let key = plugin_devices(&project)[0].key;
     let mut rack = Rack::default();
@@ -809,7 +809,7 @@ fn a_new_player_is_told_what_the_one_before_it_knew() {
 fn a_failed_graph_update_keeps_a_waiting_audio_half_until_a_graph_is_built() {
     let mut project = Project::default();
     let mut channel = suhina_model::Channel::new(suhina_model::ChannelId(1), "C");
-    channel.devices.push(Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1 }));
+    channel.devices.push(Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1, inputs: None }));
     project.channels.push(channel);
     let key = plugin_devices(&project)[0].key;
     let mut rack = Rack::default();
@@ -852,7 +852,7 @@ fn a_suspended_edit_resumed_at_another_rate_carries_its_renewed_held_mark() {
     let mut new_lane = old_lane.clone();
     new_lane.points[1].beat = 8.0;
     let new_mark = new_lane.fingerprint();
-    let mut device = Device::new("Gain", DeviceKind::Vst2 { id: 1 });
+    let mut device = Device::new("Gain", DeviceKind::Vst2 { id: 1, inputs: None });
     device.automation = vec![new_lane];
     device.extensions.0.push(Extension {
         format: "als".into(),
@@ -905,7 +905,7 @@ fn a_suspended_edit_resumed_at_another_rate_carries_its_renewed_held_mark() {
 fn more_imported_lanes_than_are_checked_all_wait() {
     let most = suhina_plugins::protocol::MAX_PARAMS as u32;
     let reopened = |count: u32| {
-        let mut device = Device::new("Effect", suhina_model::DeviceKind::Vst2 { id: 1 });
+        let mut device = Device::new("Effect", suhina_model::DeviceKind::Vst2 { id: 1, inputs: None });
         let lane = |id: u32| {
             let mut lane = suhina_model::AutomationLane::new(id.to_string());
             lane.points = vec![suhina_model::AutomationPoint::new(0.0, 0.25)].into();
@@ -2006,7 +2006,7 @@ fn lfo_list_surfaces_a_frozen_listing_retry_and_failure() {
 fn plugin_parameter_maps_stay_pending_until_the_graph_update_succeeds() {
     let mut project = Project::default();
     let mut channel = suhina_model::Channel::new(suhina_model::ChannelId(1), "C");
-    channel.devices.push(Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1 }));
+    channel.devices.push(Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1, inputs: None }));
     project.channels.push(channel);
     let key = plugin_devices(&project)[0].key;
     let mut rack = Rack::default();
@@ -2114,7 +2114,7 @@ fn an_unmapped_plug_in_parameter_value_change_does_not_rebuild_the_graph() {
 
     let mut project = Project::default();
     let mut channel = Channel::new(ChannelId(1), "C");
-    let mut device = Device::new("Gain", DeviceKind::Vst2 { id: 1 });
+    let mut device = Device::new("Gain", DeviceKind::Vst2 { id: 1, inputs: None });
     device.id = DeviceId(5);
     channel.devices.push(device);
     project.channels.push(channel);

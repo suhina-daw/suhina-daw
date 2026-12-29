@@ -181,6 +181,60 @@ fn the_exact_vst2_plug_in_comes_before_a_vst3_found_by_name() {
     assert_eq!(found(catalog.match_vst2(id, name)).map(|(_, how)| how), Some(How::SameName));
 }
 
+/// Older projects use file order, while a saved build requires the same width.
+#[test]
+fn a_mono_and_a_stereo_build_sharing_an_id_are_one_product() {
+    let (id, name) = (0x5368_544D, "Suhina Squeeze");
+    let shape = if cfg!(target_os = "macos") {
+        "Squeeze.vst"
+    } else if cfg!(windows) {
+        "Squeeze.dll"
+    } else {
+        "Squeeze.so"
+    };
+    let entry = |folder: &str, features: &[&str]| {
+        json!({
+            "path": PathBuf::from(format!("/{folder}/{shape}")).display().to_string(), "modified": 1, "size": 1,
+            "plugins": [{ "id": format!("{id:08X}"), "name": name, "vendor": "Suhina", "version": "1", "features": features, "replaces": [] }],
+        })
+    };
+    let stand_in = json!({
+        "path": PathBuf::from("/vst3/Squeeze.vst3").display().to_string(), "modified": 1, "size": 1,
+        "plugins": [vst3("FEDCBA9876543210FEDCBA9876543210", name, "Suhina", &[])],
+    });
+    let build =
+        |entries: Vec<serde_json::Value>| Catalog::from_json(&json!({ "version": 2, "entries": entries }).to_string());
+    let (mono, stereo) = (["audio-effect", "mono"], ["audio-effect", "stereo"]);
+    for (first, second) in [(mono, stereo), (stereo, mono)] {
+        let catalog = build(vec![entry("a", &first), entry("b", &second), stand_in.clone()]);
+        let matched = catalog.match_vst2(id, name);
+        assert_eq!(found(matched).map(|(_, how)| how), Some(How::Itself));
+        assert_eq!(matched.map(|m| m.plugin.features.clone()), Some(first.map(String::from).to_vec()));
+        let openers = catalog.preset_openers(PresetType::Vst2(id));
+        assert_eq!(openers.iter().map(|p| p.build_inputs()).collect::<Vec<_>>(), [Some(2), Some(1)]);
+        for (inputs, features) in [(1, mono), (2, stereo)] {
+            let matched = catalog.match_vst2_build(id, inputs).unwrap();
+            assert_eq!(matched.how, How::Itself);
+            assert_eq!(matched.plugin.features, features);
+        }
+    }
+    let only_mono = build(vec![entry("a", &mono), entry("b", &mono), stand_in.clone()]);
+    assert_eq!(found(only_mono.match_vst2(id, name)).map(|(_, how)| how), Some(How::Itself));
+    assert!(only_mono.match_vst2_build(id, 2).is_none());
+    let mut unrelated = entry("b", &stereo);
+    unrelated["plugins"][0]["vendor"] = json!("Another maker");
+    let collision = build(vec![entry("a", &mono), unrelated]);
+    assert_eq!(collision.preset_openers(PresetType::Vst2(id))[0].features, mono);
+    let mut declared = stand_in.clone();
+    declared["plugins"][0]["replaces"] = json!([vst2_class_id(id, name)]);
+    let replacement = build(vec![entry("a", &stereo), declared]);
+    assert_eq!(replacement.match_vst2(id, name).unwrap().how, How::Declared);
+    assert_eq!(replacement.match_vst2_build(id, 2).unwrap().how, How::Itself);
+    assert!(replacement.match_vst2_build(id, 1).is_none());
+    let other_kind = build(vec![entry("a", &mono), entry("b", &["instrument"]), stand_in]);
+    assert_eq!(found(other_kind.match_vst2(id, name)).map(|(_, how)| how), Some(How::SameName));
+}
+
 #[test]
 fn a_version_inside_the_name_finds_the_newer_module() {
     // A suite's modules put the version between the brand and the module's name.

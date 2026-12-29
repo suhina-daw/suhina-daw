@@ -187,10 +187,10 @@ fn spectral_controls_do_not_break_audio() {
     set(&mut device, "mic_blend", 0.7);
     set(&mut device, "room", 0.6);
     set(&mut device, "finish", 0.8);
-    for articulation in 0..=5u8 {
+    for articulation in 0..=3u8 {
         set(&mut device, "articulation", f64::from(articulation));
         set(&mut device, "pizzicato", if articulation == 2 { 1.0 } else { 0.0 });
-        set(&mut device, "harmonic", f64::from(articulation));
+        set(&mut device, "harmonic", if articulation % 2 == 0 { 1.0 } else { 0.0 });
         Device::event(&mut device, NoteEvent::On { key: 50, velocity: 0.7 });
         let out = render(&mut device, 1_024);
         assert!(out.iter().all(|sample| sample.is_finite()), "articulation {articulation}");

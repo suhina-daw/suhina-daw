@@ -3582,6 +3582,7 @@ fn a_group_shows_its_macros_once_one_maps_a_parameter() {
                 param: "drive".into(),
                 min: 0.0,
                 max: 1.0,
+                legacy_controls: false,
             });
         }
         channel.devices = vec![Device::group("G", group)];
@@ -3659,6 +3660,7 @@ fn macro_project(drive: bool, nested: bool) -> Project {
             param: "drive".into(),
             min: 0.0,
             max: 1.0,
+            legacy_controls: false,
         });
     }
     let mut device = Device::group("G", group);
@@ -3670,6 +3672,7 @@ fn macro_project(drive: bool, nested: bool) -> Project {
             param: "mix".into(),
             min: 0.0,
             max: 1.0,
+            legacy_controls: false,
         });
         device = Device::group("Outer", outer);
     }
@@ -3762,6 +3765,7 @@ fn a_plugin_mapping_with_a_noncanonical_id_matches_its_parameter() {
         param: "07".into(),
         min: 0.0,
         max: 1.0,
+        legacy_controls: false,
     });
     let mut channel = Channel::new(ChannelId(1), "T");
     channel.devices = vec![Device::group("G", group)];

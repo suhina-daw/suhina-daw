@@ -270,7 +270,8 @@ impl BlockEvents {
         Self { list, pointer }
     }
 
-    /// The block's notes as VST3 events; null when there are none. Real-time safe.
+    /// The block's notes as VST3 events, an empty list when there are none: the list may be left out,
+    /// but some plug-ins read it without asking whether there is one, and crash (#1916). Real-time safe.
     pub(crate) fn fill(&self, events: &[LinkEvent]) -> *mut IEventList {
         let Ok(mut list) = self.list.events.try_borrow_mut() else { return std::ptr::null_mut() };
         list.clear();
@@ -279,11 +280,7 @@ impl BlockEvents {
                 list.push(converted);
             }
         }
-        if list.is_empty() {
-            std::ptr::null_mut()
-        } else {
-            self.pointer.as_ref().map_or(std::ptr::null_mut(), ComPtr::as_ptr)
-        }
+        self.pointer.as_ref().map_or(std::ptr::null_mut(), ComPtr::as_ptr)
     }
 }
 
@@ -346,6 +343,20 @@ mod tests {
 
     fn event(kind: EventKind) -> LinkEvent {
         LinkEvent { frame: 0, note: -1, kind }
+    }
+
+    /// Some plug-ins read the list without asking whether there is one (#1916), so a block with
+    /// no notes has an empty one.
+    #[test]
+    fn a_block_without_notes_has_an_empty_event_list() {
+        let block = BlockEvents::new();
+        let note_on = event(EventKind::NoteOn { channel: 0, key: 60, velocity: 1.0 });
+        for (events, count) in [(vec![], 0), (vec![note_on], 1), (vec![], 0)] {
+            // SAFETY: the list lives as long as `block`, or the pointer is null.
+            let list = unsafe { vst3::ComRef::from_raw(block.fill(&events)) };
+            // SAFETY: a live list.
+            assert_eq!(list.map(|l| unsafe { l.getEventCount() }), Some(count));
+        }
     }
 
     #[test]

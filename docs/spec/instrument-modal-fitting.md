@@ -3,7 +3,7 @@ description: Bounded single-recording modal fitting, measured limits, temporal v
 read_when: fitting a sample, modal fitting, resonance estimation, decay estimation, instrument.fitSample, instrument.acceptFit
 type: spec
 status: planned
-last_verified: 2026-11-20
+last_verified: 2026-12-28
 covers:
   - crates/instrument-analysis/src/modal.rs
   - crates/instrument-analysis/src/modal_tests.rs

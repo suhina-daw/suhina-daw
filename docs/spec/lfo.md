@@ -3,7 +3,7 @@ description: The built-in LFO effect - its controls, waveforms, transport behavi
 read_when: LFO, LFO device, modulation, modulation mapping, map parameter, lfo.map, lfo.unmap, lfo.setRange, mapped parameter, accent dot, modulation indicator, live parameter value, LFO scope
 type: spec
 status: current
-last_verified: 2026-12-27
+last_verified: 2026-12-28
 covers:
   - devices/lfo/**
   - crates/dsp/src/lfo.rs
@@ -58,15 +58,21 @@ the same sound. The output is `clamp(0.5 + 0.5 * (offset + wave * depth * gate),
 
 ### Transport, hold and retrigger
 
-The LFO runs only while the transport is rolling; releasing play leaves its last output.
-Tempo-synced cycles derive their phase from the song beat, so they follow seeks, loops and tempo
-changes. Free cycles advance at the chosen hertz rate while playing and keep their phase across
-stops. The delay and attack clock counts seconds since playback last started, and starts again when
-playback starts from a stop.
+While the transport is rolling, tempo-synced cycles derive their phase from the song beat, so they
+follow seeks, loops and tempo changes, and free cycles advance at the chosen hertz rate and keep
+their phase across stops. The delay and attack clock counts seconds since playback last started,
+and starts again when playback starts from a stop.
 
-`hold` freezes the output, phase and delay/attack clock at their current values while playing.
-New scope samples stay at the held level (a flat line). Leaving hold resumes from that frozen
-position: in synced mode an offset makes the beat continue where it stopped.
+While the transport is stopped, the LFO runs a live display waveform from the same settings at the
+current tempo and cycle length (or rate), so playing notes live from a MIDI controller hears the
+same modulation its live feedback shows. The stopped waveform applies no delay or attack gate;
+those shape transport playback. Starting playback aligns a synced LFO to the song's beat and resumes
+a free LFO from its playing phase.
+
+`hold` freezes the output, phase and delay/attack clock at their current values while playing, and
+holds the stopped live level while stopped. New scope samples stay at the held level (a flat
+line). Leaving hold resumes from that frozen position: in synced mode an offset makes the beat
+continue where it stopped.
 
 A rising edge of `retrigger` jumps the current cycle to the `phase` setting (free cycles restart at
 zero; synced cycles get an offset so the current beat is at `phase`), keeping delay/attack time; the
@@ -215,15 +221,17 @@ audio callback does no allocation, blocking locks or logging. During a latency-s
 transition, a stopped source span whose target still plays its input-time tail keeps the LFO's
 delay/attack clock and free-running phase continuous across pieces and blocks instead of
 restarting them per block. Stopped Hold caches the held display value with the scope so phase and
-retrigger edits do not move live feedback off the held level. While a target's transport is stopped,
-the plan sends it no per-block modulation: devices and plug-ins keep the LFO's last playing output
-(or a newly built graph's first gated sample), so stopped blocks do not step actual parameters and
-delay/attack shape that held output rather than the display-only feedback; the free-running display
-phase carries only the scope and feedback preview. Adopting a running chain after an edit
+retrigger edits do not move live feedback off the held level. While a source and its target are
+both stopped, the plan drives the target with the same live display waveform the scope and feedback
+show, emitting changes on a fixed grid counted from stopped frames so block size does not change the
+sound. Through a stopped source's latency tail while the target still plays, the target follows the
+LFO at its own beat on the fixed grid, and the delay/attack clock keeps running from the playing
+clock. While the target is stopped and the source still plays, the target keeps the delta it last
+sent while playing. Adopting a running chain after an edit
 keeps each surviving modulation source's LFO phase, free-running cycle count, delay/attack clock, hold
 state and retrigger edge, so free LFOs and fade-ins continue across graph swaps. An unchanged
 mapping keeps its last applied delta for both native and hosted targets, so adding an unrelated
-device while stopped does not step a mapped parameter. Adopting a running
+device while the source is held does not step a mapped parameter. Adopting a running
 plug-in slot swaps its modulation target list, queues the stored base value for a parameter that is
 no longer modulated, and sends the effective value of a newly modulated or range-changed target
 while stopped, so removing a mapping restores the base. Any output reopen or sample-rate
@@ -243,10 +251,10 @@ The renderer publishes each mapped target's live effective value in its own unit
 modulation delta and its clamp state (in bounds, at minimum, at maximum) through
 `MeterMonitor::modulation_value`, `MeterMonitor::modulation_state` and
 `MeterMonitor::modulation_feedback`, updated each block, including while stopped: the stopped
-modulation plan evaluates the same live display waveform the scope shows so mapped knob indicators
-sweep in real time without touching the stored base or automation, while real target parameters keep
-the LFO's last output and receive no display sweep. Editing Phase or Retrigger while stopped moves
-both the stopped scope and modulation feedback at once, and a held gated output stays held in both. The monitor key packs the device id and parameter key into one nonzero `u64`: a
+modulation plan evaluates the same live display waveform the scope shows and applies it to the
+target, so mapped knob indicators and audible parameters sweep together without touching the stored
+base or automation. Editing Phase or Retrigger while stopped moves the stopped scope, modulation
+feedback and target at once, and a held level stays held in all three. The monitor key packs the device id and parameter key into one nonzero `u64`: a
 built-in/`.sd` parameter index or the full decimal parameter id for a plug-in. The same
 `GraphParameter` feedback fields (`ParamModulation { effective, delta, normalized_delta, clamped }`)
 drive native built-in, `.sd` and hosted plug-in panels, so a modulated parameter shows live
@@ -257,10 +265,9 @@ feedback read that races a publish returns `ModulationFeedback::Busy` instead of
 the session defers classifying a plug-in editor report in that case rather than treating it as a
 manual edit, and a deferred report is matched against the current effective value and the recent
 values published before it so a moving LFO does not turn its echo into a manual edit. That
-echo history keeps only values actually sent to the target, in double precision, excludes
-the display-only stopped feedback sweep, and expires its historical values after 250 ms of
-rendered audio even while the LFO is stopped or held, so an idle mapping cannot suppress a
-matching manual edit indefinitely. The session's remembered fallback also expires once the
+echo history keeps only values actually sent to the target, in double precision, and expires its
+historical values after 250 ms of rendered audio without new sends even while the LFO is held or
+its depth is zero, so an idle mapping cannot suppress a matching manual edit indefinitely. The session's remembered fallback also expires once the
 engine stops publishing a target, such as when its source is disabled while the mapping remains.
 M4L import
 placeholders carry no runnable parameters yet (see Mappings).
@@ -301,9 +308,9 @@ placeholders carry no runnable parameters yet (see Mappings).
 
 The audio thread samples the scope at 300 Hz (`scope::SAMPLE_HZ`), above the Nyquist frequency of
 the 20 Hz free-rate maximum and the fastest synced rate (1/32 at 999 BPM, about 133 Hz). While the transport plays it records the actual LFO output; while
-stopped it runs a live display waveform from the same settings and rate/cycle length so the sine
-keeps scrolling leftward in real time, and the mapping plan uses that same phase for its display-only
-knob feedback while real targets hold the LFO's last output. Hold freezes the scope at its held level and flatlines new samples only while active;
+stopped it runs the live display waveform from the same settings and rate/cycle length, and the
+mapping plan uses that same phase for both knob feedback and the target's modulation so the sine
+keeps scrolling leftward and notes played live hear it. Hold freezes the scope at its held level and flatlines new samples only while active;
 releasing Hold resumes the live display from the frozen phase. Fast-rate drawing averages the ring samples in each
 graph column; if the graph is narrower than the ring the trace is decimated for display only and
 never feeds back into DSP modulation math. A retrigger step is shown as a discontinuity because each
@@ -380,9 +387,10 @@ validation checks slots, ranges, device pairs and duplicates.
   plug-in modulation adding to an automated base without mutating the stored base or lane, target
   input-time span alignment across a delayed loop boundary for native and hosted targets, stopped
   hosted plug-in frame-0 modulation changes, latency-split stop tails keeping continuous
-  modulation across block sizes and block-size-independent after the stop, stopped targets holding
-  the LFO's last gated output while display-only feedback sweeps, stopped Hold retaining its cached
-  display value, modulated VST3
+  modulation across block sizes and block-size-independent after the stop, stopped targets following
+  the live display waveform and feedback (including live MIDI notes through a mapped device pan),
+  stopped Hold retaining its held value, a stopped mapping's echo history expiring when held,
+  modulated VST3
   span closing and full change-list retry, and live base drags shifting the effective window with
   clamps for native and hosted targets while mapped range edits stay in step.
 - `crates/session/tests/modulation.rs` and session unit tests: mapping, slots, ranges and polarity,

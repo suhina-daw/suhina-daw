@@ -3,7 +3,7 @@ description: Held (bowed, blown, sung) recordings fitted with vibrato, per-parti
 read_when: fitting a cello, violin, voice, flute, clarinet or organ sample; vibrato, tremolo, bow noise, breath noise, onset, release, formants, chipmunk transposition, sustained partials, ModelSet schema 3
 type: spec
 status: planned
-last_verified: 2026-11-20
+last_verified: 2026-12-28
 covers:
   - crates/instrument-analysis/src/sustain.rs
   - crates/instrument-analysis/src/sustain_tests.rs

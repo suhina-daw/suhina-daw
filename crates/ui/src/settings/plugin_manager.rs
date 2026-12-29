@@ -506,9 +506,8 @@ fn lines_of(mut lines: Vec<Line>, plugins: &PluginsView, state: &ManagerState) -
     let (column, descending) = state.sort;
     lines.sort_by(|a, b| {
         let key = |line: &Line| line.cells.get(column).cloned().unwrap_or_default().to_lowercase();
-        let order =
-            if column == 1 { suhina_library::natural_cmp(&a.cells[1], &b.cells[1]) } else { key(a).cmp(&key(b)) };
-        order.then_with(|| suhina_library::natural_cmp(&a.cells[1], &b.cells[1]))
+        let order = if column == 1 { std::cmp::Ordering::Equal } else { key(a).cmp(&key(b)) };
+        order.then_with(|| suhina_library::plugin_name_cmp(&a.cells[1], &b.cells[1]))
     });
     if descending {
         lines.reverse();

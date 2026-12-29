@@ -3,7 +3,7 @@ description: Research gate for Instrument family F11 (mallets, bells and bowls) 
 read_when: F11, mallet percussion, marimba, vibraphone, xylophone, glockenspiel, tubular bells, bells, singing bowls, modal synthesis, mallet contact, Instrument family research
 type: plan
 status: draft
-last_verified: 2026-11-20
+last_verified: 2026-12-28
 covers: []
 ---
 

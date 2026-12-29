@@ -34,8 +34,7 @@ pub enum How {
     SameName,
     NewerVersion,
     /// The scanned VST2 plug-in itself, loaded by the VST2 host (ADR 0022): the state is
-    /// the plug-in's own form. A project's VST2 plug-in still prefers a VST3 or CLAP copy
-    /// when one is installed (ADR 0006 decision 8), so this is the last resort.
+    /// the plug-in's own form. A saved input count identifies the requested build.
     Itself,
 }
 
@@ -183,6 +182,16 @@ fn natives<'a>(candidates: impl Iterator<Item = &'a PluginInfo>) -> Vec<&'a Plug
     if native.is_empty() { all } else { native }
 }
 
+/// Whether `feature` is one of the channel words a scan records (`mono`, `stereo`).
+fn channel_word(feature: &str) -> bool {
+    feature.eq_ignore_ascii_case("mono") || feature.eq_ignore_ascii_case("stereo")
+}
+
+/// A plug-in's features without the channel words: what kind of product it is.
+fn kind_features(plugin: &PluginInfo) -> impl Iterator<Item = &String> {
+    plugin.features.iter().filter(|f| !channel_word(f))
+}
+
 /// The VST2 id a VST3 class id is derived from ([`derived_from`]).
 fn vst2_id_in(class_id: &str) -> Option<u32> {
     let id = class_id.get(6..14).filter(|id| id.bytes().all(|b| b.is_ascii_hexdigit()))?;
@@ -229,7 +238,17 @@ impl Catalog {
         if let PresetType::Own(own) = kind {
             list.sort_by_key(|p| !p.id.eq_ignore_ascii_case(own.vst3));
         }
-        list.extend(natives(self.plugins().filter(|p| p.format() != "vst3").filter(opens)));
+        let mut others = natives(self.plugins().filter(|p| p.format() != "vst3").filter(opens));
+        // A VST2 id can belong to unrelated products. Only prefer the stereo
+        // build of the product that would otherwise open this preset.
+        if matches!(kind, PresetType::Vst2(_))
+            && let Some(first) = others.first()
+            && first.build_inputs() == Some(1)
+            && let Some(index) = others.iter().position(|p| p.is_stereo_build_of(first))
+        {
+            others.swap(0, index);
+        }
+        list.extend(others);
         list
     }
 
@@ -251,6 +270,30 @@ impl Catalog {
         self.match_name(name)
     }
 
+    /// A chosen build must still be present. A replacement that can read the state
+    /// does not guarantee the same channel layout.
+    pub fn match_vst2_build(&self, id: u32, inputs: u8) -> Option<Match<'_>> {
+        self.vst2_build(id, Some(inputs))
+    }
+
+    fn vst2_build(&self, id: u32, inputs: Option<u8>) -> Option<Match<'_>> {
+        let wanted = format!("{id:08X}");
+        // Prefer a native copy over a bridged one within the requested width.
+        let candidates =
+            natives(self.plugins().filter(|p| {
+                p.id == wanted && p.format() == "vst2" && inputs.is_none_or(|n| p.build_inputs() == Some(n))
+            }));
+        let first = *candidates.first()?;
+        // Width was absent from older scans. Keep the original file order for older projects.
+        let same_product = candidates.iter().all(|other| {
+            other.name == first.name
+                && other.vendor == first.vendor
+                && other.version == first.version
+                && kind_features(other).eq(kind_features(first))
+        });
+        same_product.then_some(Match { plugin: first, how: How::Itself })
+    }
+
     /// The installed plug-in for a VST2 device with id `id`, saved under `name`.
     pub fn match_vst2(&self, id: u32, name: &str) -> Option<Match<'_>> {
         let found = |how, plugin| Some(Match { plugin, how });
@@ -264,21 +307,8 @@ impl Catalog {
         // saved VST2 state with yes and read none of it (ADR 0006 decision 8, Amendment: the
         // VST2 itself first). Identical product metadata at multiple paths is one installed
         // product; distinct products sharing an id remain ambiguous.
-        let wanted = format!("{id:08X}");
-        // Of a 64-bit and a 32-bit copy (the bridge loads the second) only the ones that run
-        // natively are compared, so installing the bridge never moves a project to the 32-bit
-        // copy, nor makes a native copy ambiguous because a 32-bit one has another version.
-        let itself = natives(self.plugins().filter(|p| p.format() == "vst2" && p.id == wanted));
-        if let Some(first) = itself.first() {
-            let same_product = itself.iter().all(|other| {
-                other.name == first.name
-                    && other.vendor == first.vendor
-                    && other.version == first.version
-                    && other.features == first.features
-            });
-            if same_product {
-                return found(How::Itself, first);
-            }
+        if let Some(matched) = self.vst2_build(id, None) {
+            return Some(matched);
         }
         let exact = vst2_class_id(id, name);
         let derived = || self.vst3_plugins().filter(|p| derived_from(&p.id, id));

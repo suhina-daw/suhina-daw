@@ -3,7 +3,7 @@ description: Bounded local analysis of an imported instrument sample, explicit r
 read_when: instrument sample analysis, detecting a root note, analysis jobs, sample proposals, cancelling analysis, adopting a proposal
 type: spec
 status: planned
-last_verified: 2026-11-20
+last_verified: 2026-12-28
 covers:
   - crates/dsp/src/pitch.rs
   - crates/instrument-analysis/

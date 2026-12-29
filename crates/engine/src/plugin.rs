@@ -587,7 +587,8 @@ pub fn plugin_key(channel: ChannelId, kind: &DeviceKind, device: DeviceId, nth: 
     let (format, id): (u8, String) = match kind {
         DeviceKind::Clap { id } => (1, id.clone()),
         DeviceKind::Vst3 { id } => (2, id.clone()),
-        DeviceKind::Vst2 { id } => (3, id.to_string()),
+        DeviceKind::Vst2 { id, inputs: None } => (3, id.to_string()),
+        DeviceKind::Vst2 { id, inputs: Some(inputs) } => (3, format!("{id}/{}", *inputs as u8)),
         DeviceKind::Au { id } => (4, id.clone()),
         DeviceKind::Au3 { id } => (5, id.clone()),
         DeviceKind::Faust { path } => (6, path.clone()),
@@ -1402,6 +1403,8 @@ mod tests {
         assert_ne!(key(1, &vst3, 0, 0), key(1, &vst3, 0, 1), "without an id, by place");
         assert_ne!(key(1, &vst3, 0, 1), key(1, &vst3, 1, 0), "an id is never taken for a place");
         assert_eq!(key(1, &DeviceKind::Builtin("utility".into()), 5, 0), None);
+        let vst2 = |inputs| key(1, &DeviceKind::Vst2 { id: 7, inputs }, 5, 0);
+        assert_ne!(vst2(Some(suhina_model::Vst2Inputs::Mono)), vst2(Some(suhina_model::Vst2Inputs::Stereo)));
 
         let mut project = crate::chain_tests::empty_project();
         let with_id = |kind: DeviceKind, id: u32| Device { id: suhina_model::DeviceId(id), ..plug(kind) };
@@ -1409,7 +1412,7 @@ mod tests {
             with_id(vst3.clone(), 1),
             with_id(DeviceKind::Builtin("utility".into()), 2),
             with_id(vst3.clone(), 3),
-            with_id(DeviceKind::Vst2 { id: 7 }, 4),
+            with_id(DeviceKind::Vst2 { id: 7, inputs: None }, 4),
         ];
         let found = plugin_devices(&project);
         assert_eq!(found.iter().map(|d| d.position).collect::<Vec<_>>(), [0, 2, 3]);
