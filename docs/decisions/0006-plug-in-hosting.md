@@ -4,7 +4,7 @@ read_when: plug-in, plugin host, CLAP, VST3, VST2, sandbox, out of process, IPC,
 type: decision
 status: accepted
 built: yes
-last_verified: 2026-12-09
+last_verified: 2026-12-29
 covers:
   - crates/ipc/**
   - crates/plugins/**
