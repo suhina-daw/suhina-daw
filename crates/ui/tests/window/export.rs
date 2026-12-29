@@ -353,14 +353,11 @@ fn switching_projects_while_the_export_renders_keeps_the_export_and_names_it() {
         "the finished export names the project it belongs to: {:?}",
         harness.state().status()
     );
-    // And the file is the second project's render, not the tab now showing: its frames are
-    // what the engine renders of the same project (the same length the whole-mix export
-    // writes, the demo project's own render being far shorter).
+    // Whole with Hard cut retains the silence in the long clip. Its right
+    // edge is beat 512 even though the engine's last note ends much sooner.
     let project = long_demo_project();
-    let expected =
-        suhina_engine::Renderer::stopped(&project, &suhina_engine::AudioPool::new(), 48_000, suhina_session::devices())
-            .expect("the long project renders")
-            .length();
+    let expected = suhina_engine::frame_of_beat(&project, 512.0, 48_000);
+    assert_ne!(expected, suhina_engine::frame_of_beat(&demo_project(), 192.0, 48_000));
     let frames = wav_frames(&path);
     assert_eq!(frames, expected, "the exported file is the second project's render");
 }
