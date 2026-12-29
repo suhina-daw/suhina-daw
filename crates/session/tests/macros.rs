@@ -666,3 +666,61 @@ fn an_sd_update_refuses_to_rename_a_mapped_parameter() {
         .unwrap();
     assert!(value(&s, &[0, 0, 0], "level").is_some());
 }
+
+/// A macro mapping saved before the compact bowed-string controls keeps travelling the old
+/// choice scale: its saved min and max stay meaningful, including the old harmonic threshold
+/// where a fifth of the travel still selected a harmonic interval, and reloading the project
+/// keeps that behavior.
+#[test]
+fn a_saved_bowed_string_macro_mapping_keeps_its_old_scale() {
+    let violin = Device::new("Violin", DeviceKind::Builtin("violin".into()));
+    let mut group = DeviceGroup::with_branches(vec![Branch { devices: vec![violin], ..Branch::new("A") }]);
+    group.macros[0].mappings.push(MacroMapping {
+        device: MappedDevice::Nth(0),
+        param: "articulation".into(),
+        min: 0.0,
+        max: 1.0,
+        legacy_controls: true,
+    });
+    group.macros[0].mappings.push(MacroMapping {
+        device: MappedDevice::Nth(0),
+        param: "harmonic".into(),
+        min: 0.0,
+        max: 1.0,
+        legacy_controls: true,
+    });
+    let project = Project {
+        tracks: vec![Track {
+            content: ContentKinds { notes: false, audio: true },
+            channel: Some(ChannelId(1)),
+            ..Track::new(TrackId(1), "Strings")
+        }],
+        channels: vec![Channel {
+            devices: vec![Device::group("Strings", group)],
+            ..Channel::new(ChannelId(1), "Strings")
+        }],
+        ..Project::default()
+    };
+    let saved = suhina_project_file::to_json(&project);
+    assert!(saved.contains("\"legacy_controls\": true"), "{saved}");
+    let reloaded = suhina_project_file::from_json(&saved).expect("the saved project reads");
+    let mut s = Session::new(reloaded);
+    // Full-range articulation: old 6 choices go through old round(5 * travel):
+    // 0.8 -> 4 Tremolo, 0.5 -> 3 Spiccato, 1.0 -> 5 Retake (Arco), 0.2 -> 1 Detache (Arco).
+    for (macro_, articulation, harmonic) in
+        [(0.8, 3.0, 1.0), (0.5, 2.0, 1.0), (1.0, 0.0, 1.0), (0.2, 0.0, 1.0), (0.0, 0.0, 0.0)]
+    {
+        set_macro(&mut s, json!(0), 1, macro_);
+        assert_eq!(value(&s, &[0, 0, 0], "articulation"), Some(articulation), "articulation at {macro_}");
+        assert_eq!(value(&s, &[0, 0, 0], "harmonic"), Some(harmonic), "harmonic at {macro_}");
+    }
+    // Harmonic at 20% was a harmonic interval on the old 0..6 choice scale; unchanged at head it
+    // would round 0.2 on the 0..1 toggle scale to Off.
+    set_macro(&mut s, json!(0), 1, 0.2);
+    assert_eq!(value(&s, &[0, 0, 0], "harmonic"), Some(1.0), "old harmonic threshold kept");
+    // Saving the migrated project and reopening it preserves the legacy mapping.
+    let again = suhina_project_file::from_json(&suhina_project_file::to_json(s.project())).unwrap();
+    let mut s = Session::new(again);
+    set_macro(&mut s, json!(0), 1, 0.8);
+    assert_eq!(value(&s, &[0, 0, 0], "articulation"), Some(3.0), "Tremolo after save and reload");
+}

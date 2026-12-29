@@ -176,12 +176,14 @@ fn a_mapping_follows_its_device_and_goes_when_it_leaves_the_group() {
         param: "ceiling".into(),
         min: 0.0,
         max: 1.0,
+        legacy_controls: false,
     });
     group.macros[1].mappings.push(MacroMapping {
         device: MappedDevice::Nth(0),
         param: "drive".into(),
         min: 0.0,
         max: 1.0,
+        legacy_controls: false,
     });
     p.channels[0].devices = vec![Device::group("G", group)];
     let mut session = Session::new(p);
@@ -230,6 +232,7 @@ fn a_copied_groups_mappings_name_the_copys_devices() {
         param: "ceiling".into(),
         min: 0.0,
         max: 1.0,
+        legacy_controls: false,
     });
     p.channels[0].devices = vec![Device::group("G", group)];
     let mut session = Session::new(p);
@@ -698,6 +701,7 @@ fn a_pad_move_or_copy_onto_an_unused_pad_retunes_the_chain_and_keeps_its_id() {
         param: "gain".into(),
         min: 0.0,
         max: 1.0,
+        legacy_controls: false,
     });
     let mut session = Session::new(mapped.clone());
     // Moving across banks onto an untouched pad (pad 75, key 75): the chain plays the
@@ -759,6 +763,7 @@ fn a_pad_swap_is_lossless_across_banks_and_keeps_identity_effects_and_mappings()
         param: "gain".into(),
         min: 0.0,
         max: 1.0,
+        legacy_controls: false,
     });
     let mut session = Session::new(project);
     let before_project = session.project().clone();

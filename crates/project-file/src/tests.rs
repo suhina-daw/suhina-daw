@@ -86,7 +86,10 @@ fn everything() -> Project {
             ..Device::new("Community Gain", DeviceKind::Sd)
         },
         Device { ..Device::new("Faust Gain", DeviceKind::Faust { path: "/home/me/faust/gain.dsp".into() }) },
-        Device { state: Some(Vec::new().into()), ..Device::new("Old", DeviceKind::Vst2 { id: 1_234_567 }) },
+        Device {
+            state: Some(Vec::new().into()),
+            ..Device::new("Old", DeviceKind::Vst2 { id: 1_234_567, inputs: None })
+        },
         Device {
             state: Some(vec![1, 2, 3].into()),
             ..Device::new("Lower", DeviceKind::Au { id: "aufx/lpas/appl".into() })
@@ -1599,12 +1602,14 @@ fn with_a_group() -> Project {
         param: "threshold".into(),
         min: 0.8,
         max: 0.2,
+        legacy_controls: false,
     });
     group.macros[1].mappings.push(MacroMapping {
         device: MappedDevice::Nth(1),
         param: "macro.1".into(),
         min: 0.0,
         max: 1.0,
+        legacy_controls: false,
     });
     let mut device = Device::group("Parallel crush", group);
     device.params = vec![DeviceParam::new("mix", 0.75), DeviceParam::new("macro.1", 0.4)];
@@ -1696,7 +1701,7 @@ fn a_drum_kit_preset_round_trips_and_refuses_a_bad_device() {
     let bytes = group_preset_json(&kit, "My Kit").unwrap();
     let root: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(root["format"], GROUP_PRESET_FORMAT);
-    assert_eq!(root["version"], 1);
+    assert_eq!(root["version"], GROUP_PRESET_VERSION);
     assert_eq!(root["name"], "My Kit");
     assert_eq!(read_group_preset(&bytes), Ok(Some(GroupPreset { name: "My Kit".into(), device: kit.copied() })));
     // Another preset format, and a voice bank that is not JSON, are left to their readers.
@@ -1718,6 +1723,65 @@ fn a_drum_kit_preset_round_trips_and_refuses_a_bad_device() {
         .map(|_| serde_json::json!({ "device": [0, 0], "param": "gain" }))
         .collect();
     assert!(read_group_preset(&serde_json::to_vec(&over).unwrap()).is_err());
+}
+
+/// A drum kit preset saved before version 2 keeps its bowed-string devices' old articulation and
+/// harmonic choices on the compact controls; macro mappings saved with it stay on the old scale.
+/// A new preset writes version 2 and reads its compact values back unchanged.
+#[test]
+fn a_drum_kit_preset_before_version_2_takes_the_compact_string_controls() {
+    let pads: Vec<Branch> = (0..suhina_model::MAX_DRUM_PADS)
+        .map(|i| {
+            let mut pad = Branch::pad(format!("Pad {}", i + 1), i as u8);
+            if i == 0 {
+                let mut violin = Device::new("Violin", DeviceKind::Builtin("violin".into()));
+                violin.params = vec![
+                    suhina_model::DeviceParam::new("articulation", 2.0),
+                    suhina_model::DeviceParam::new("harmonic", 4.0),
+                ];
+                pad.devices.push(violin);
+            }
+            pad
+        })
+        .collect();
+    let mut kit = Device::drum_kit("Kit", pads);
+    if let Some(group) = kit.as_group_mut() {
+        group.macros[0].mappings.push(MacroMapping {
+            device: MappedDevice::Nth(0),
+            param: "articulation".into(),
+            min: 0.0,
+            max: 1.0,
+            legacy_controls: false,
+        });
+    }
+    let bytes = group_preset_json(&kit, "Old Kit").unwrap();
+    let mut old: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(old["version"], GROUP_PRESET_VERSION);
+    old["version"] = serde_json::json!(1);
+    let read = read_group_preset(&serde_json::to_vec(&old).unwrap()).unwrap().unwrap().device;
+    let violin = &read.as_group().unwrap().branches[0].devices[0];
+    let value = |id: &str| violin.params.iter().find(|p| p.id == id).map(|p| p.value);
+    assert_eq!((value("articulation"), value("harmonic")), (Some(1.0), Some(1.0)), "Martele and harmonics on");
+    assert!(read.as_group().unwrap().macros[0].mappings[0].legacy_controls);
+    // Saving the migrated kit writes version 2 with the legacy mapping marker, and reloading keeps it.
+    let saved = group_preset_json(&read, "Migrated").unwrap();
+    let root: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(root["version"], GROUP_PRESET_VERSION);
+    assert_eq!(root.pointer("/device/kind/macros/0/mappings/0/legacy_controls"), Some(&serde_json::json!(true)));
+    assert_eq!(read_group_preset(&saved).unwrap().unwrap().device, read);
+    // A new kit with Spiccato and Harmonic on keeps those compact values through save and reload.
+    let mut current = read.clone();
+    if let Some(group) = current.as_group_mut() {
+        let violin = &mut group.branches[0].devices[0];
+        violin.params =
+            vec![suhina_model::DeviceParam::new("articulation", 2.0), suhina_model::DeviceParam::new("harmonic", 1.0)];
+    }
+    let saved = group_preset_json(&current, "Current").unwrap();
+    let reloaded = read_group_preset(&saved).unwrap().unwrap().device;
+    let value = |id: &str| {
+        reloaded.as_group().unwrap().branches[0].devices[0].params.iter().find(|p| p.id == id).map(|p| p.value)
+    };
+    assert_eq!((value("articulation"), value("harmonic")), (Some(2.0), Some(1.0)), "Spiccato and Harmonic on");
 }
 
 #[test]
@@ -1963,7 +2027,10 @@ fn every_feature() -> Project {
     // The channel's second device is its VST3 "Verb", not the device group on channel 1.
     project.channels[1].devices[1].hidden_params = vec![2, 94];
     project.channels[1].devices[1].knob_params = vec![3];
-    // Version 33: a bus, and tracks in the order they are in.
+    // Version 34: the selected VST2 build.
+    let DeviceKind::Vst2 { inputs, .. } = &mut project.channels[1].devices[4].kind else { panic!() };
+    *inputs = Some(Vst2Inputs::Mono);
+    // Version 35: a bus, and tracks in the order they are in.
     let bus = TrackId(project.tracks.iter().map(|t| t.id.0).max().unwrap_or(0) + 1);
     let channel = ChannelId(project.channels.iter().map(|c| c.id.0).max().unwrap_or(0) + 1);
     project.channels.push(Channel { role: ChannelRole::Submix, ..Channel::new(channel, "Bus") });
@@ -1977,7 +2044,7 @@ fn every_feature() -> Project {
 }
 
 /// `project`, an [`every_feature`], as a file without buses holds it: they came with version
-/// 33 (docs/spec/buses.md), and with them the order of the tracks, which older files hold as
+/// 35 (docs/spec/buses.md), and with them the order of the tracks, which older files hold as
 /// they were made.
 fn without_buses(project: &mut Project) {
     let bus = project.tracks.iter().find(|t| t.bus).and_then(|t| t.channel);
@@ -1992,7 +2059,7 @@ fn without_buses(project: &mut Project) {
 fn a_damaged_bus_refuses_the_file() {
     let read = |bus: &str, more_tracks: &str, more: &str| {
         from_json(&format!(
-            r#"{{ "format": "suhina", "version": 33, "project": {{
+            r#"{{ "format": "suhina", "version": 35, "project": {{
                 "channels": [ {{ "id": 1, "role": "submix" }}, {{ "id": 2, "role": "regular" }}, {{ "id": 3, "role": "submix" }} ],
                 "tracks": [ {{ "id": 1, "name": "Bus", "bus": true{bus} }}, {{ "id": 3, "name": "Group", "channel": 3 }}{more_tracks} ]{more} }} }}"#
         ))
@@ -2018,13 +2085,13 @@ fn a_damaged_bus_refuses_the_file() {
     assert!(read(r#", "channel": 1, "bus": 1"#, "", "").is_err(), "bus is true or false");
 }
 
-/// The test builds of buses called their files version 32, as the version with panel pages is
-/// called: one that holds a bus is read as it was written, and one without as every older file is.
+/// The test builds of buses called their files version 32 and then 33, as two versions without
+/// buses are called: one that holds a bus is read as it was written, and one without as every older file is.
 #[test]
-fn a_version_32_file_with_a_bus_keeps_its_order_and_its_sends() {
-    let read = |bus: &str| {
+fn a_test_builds_file_with_a_bus_keeps_its_order_and_its_sends() {
+    let read = |version: u64, bus: &str| {
         let project = from_json(&format!(
-            r#"{{ "format": "suhina", "version": 32, "project": {{
+            r#"{{ "format": "suhina", "version": {version}, "project": {{
                 "channels": [ {{ "id": 1, "role": "effect" }}, {{ "id": 2, "role": "submix" }},
                     {{ "id": 3, "role": "regular", "sends": [ {{ "target": 1, "level": 0 }} ] }} ],
                 "tracks": [ {{ "id": 1, "name": "FX", "channel": 1 }}, {{ "id": 2, "name": "Sum", "channel": 2{bus} }},
@@ -2034,8 +2101,10 @@ fn a_version_32_file_with_a_bus_keeps_its_order_and_its_sends() {
         let order: Vec<u32> = project.tracks.iter().map(|t| t.id.0).collect();
         (order, project.channels[2].sends.len())
     };
-    assert_eq!(read(r#", "bus": true"#), (vec![1, 2, 3], 1));
-    assert_eq!(read(""), (vec![2, 3, 1], 0));
+    for version in [32, 33] {
+        assert_eq!(read(version, r#", "bus": true"#), (vec![1, 2, 3], 1), "version {version}");
+        assert_eq!(read(version, ""), (vec![2, 3, 1], 0), "version {version}");
+    }
 }
 
 /// An FX track put among the other tracks is so when the file is read again, and only it says so.
@@ -2239,10 +2308,29 @@ fn a_file_of_every_version_reads() {
             // Read with its FX tracks after every other track, where the views showed them.
             expected.returns_last();
         }
+        if version < 34 {
+            // The selected VST2 build came with version 34 (docs/spec/plugin-hosting.md).
+            for device in expected.channels.iter_mut().flat_map(|c| &mut c.devices) {
+                if let DeviceKind::Vst2 { inputs, .. } = &mut device.kind {
+                    *inputs = None;
+                }
+            }
+        }
         // Devices get their ids in document order when a file before version 6 is read.
         assert_eq!(from_json(&text).map(renumbered), Ok(renumbered(expected)), "version {version}");
     }
     assert!(!version_file(VERSION + 1).exists(), "a file for a version this Suhina does not write");
+}
+
+#[test]
+fn a_vst2_build_requires_one_or_two_inputs_when_specified() {
+    let mut device = device_value(&Device::new("Comp", DeviceKind::Vst2 { id: 7, inputs: Some(Vst2Inputs::Stereo) }));
+    assert_eq!(device["kind"]["inputs"], json!(2));
+    assert!(read_device(&device, "device").is_ok());
+    for bad in [json!(0), json!(3), json!(-1), json!(1.5), json!("1"), Value::Null] {
+        device["kind"]["inputs"] = bad;
+        assert!(read_device(&device, "device").unwrap_err().to_string().contains("kind.inputs"));
+    }
 }
 
 /// What a file holds is pinned to its version: a change to what is written fails here until
@@ -2288,6 +2376,71 @@ fn an_eq_before_version_19_takes_the_cut_slopes() {
     let lane: Vec<f64> = eq.automation[0].points.iter().map(|p| p.value).collect();
     assert_eq!(lane, [2.0, 5.0], "a bell, then a high cut");
     assert_eq!(value("a2Slope"), Some(6.0), "48 dB/octave, as the lane's High Cut 48");
+}
+
+/// A bowed-string device saved before version 33 holds the old articulation and harmonic
+/// choices: its values, lanes and group macro mappings move onto the compact controls, so each
+/// saved sound stays the same. A version 33 file is read as it is.
+#[test]
+fn strings_before_version_33_take_the_compact_controls() {
+    let file = |version: u32, articulation: u32, harmonic: u32| {
+        format!(
+            r#"{{ "format": "suhina", "version": {version}, "project": {{ "channels": [ {{ "id": 1, "devices": [ {{
+                "id": 1, "name": "Violin", "kind": {{ "type": "builtin", "id": "violin" }},
+                "params": [ {{ "id": "articulation", "value": {articulation} }}, {{ "id": "harmonic", "value": {harmonic} }} ],
+                "automation": [
+                    {{ "param": "articulation", "points": [ {{ "beat": 0, "value": 0 }}, {{ "beat": 1, "value": 2 }}, {{ "beat": 2, "value": 3 }}, {{ "beat": 3, "value": 4 }}, {{ "beat": 4, "value": 5 }} ] }},
+                    {{ "param": "harmonic", "points": [ {{ "beat": 0, "value": 0 }}, {{ "beat": 1, "value": 6 }} ] }}
+                ]
+            }}, {{
+                "id": 2, "name": "Group", "kind": {{ "type": "group",
+                    "branches": [ {{ "devices": [ {{ "id": 3, "name": "Violin", "kind": {{ "type": "builtin", "id": "violin" }} }} ] }} ],
+                    "macros": [ {{ "mappings": [
+                        {{ "device": 3, "param": "articulation", "min": 0.0, "max": 1.0 }},
+                        {{ "device": 3, "param": "harmonic", "min": 0.0, "max": 1.0 }}
+                    ] }}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}} ] }}
+            }} ] }} ] }} }}"#
+        )
+    };
+    let old = from_json(&file(32, 2, 4)).expect("a version 32 file reads");
+    let violin = &old.channels[0].devices[0];
+    let value = |id: &str| violin.params.iter().find(|p| p.id == id).map(|p| p.value);
+    assert_eq!((value("articulation"), value("harmonic")), (Some(1.0), Some(1.0)), "Martele and harmonics on");
+    let articulation: Vec<f64> = violin.automation[0].points.iter().map(|p| p.value).collect();
+    let harmonic: Vec<f64> = violin.automation[1].points.iter().map(|p| p.value).collect();
+    assert_eq!(articulation, [0.0, 1.0, 2.0, 3.0, 0.0], "Arco, Martele, Spiccato, Tremolo, Retake");
+    assert_eq!(harmonic, [0.0, 1.0]);
+    let group = old.channels[0].devices[1].as_group().expect("the group");
+    assert!(
+        group.macros[0].mappings.iter().all(|mapping| mapping.legacy_controls),
+        "old mappings stay on the old scale"
+    );
+    assert!(group.macros[1].mappings.is_empty());
+    let written = to_json(&old);
+    let json: serde_json::Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(
+        json.pointer("/project/channels/0/devices/1/kind/macros/0/mappings/0/legacy_controls"),
+        Some(&serde_json::json!(true))
+    );
+    let _ = json;
+    let current = from_json(&file(33, 2, 1)).expect("a version 33 file reads");
+    let violin = &current.channels[0].devices[0];
+    assert_eq!(
+        (violin.params[0].value, violin.params[1].value),
+        (2.0, 1.0),
+        "version 33 values are already compact: Spiccato and harmonics on"
+    );
+    let group = &current.channels[0].devices[1];
+    let mappings = &group.as_group().unwrap().macros[0].mappings;
+    assert!(mappings.iter().all(|mapping| !mapping.legacy_controls), "a new mapping stays on the compact scale");
+    assert!(!to_json(&current).contains(r#""legacy_controls""#));
+    // A test build of buses wrote version 33 with the old choices: its bus tells it apart.
+    let bus = r#""tracks": [ { "id": 1, "name": "Bus", "channel": 2, "bus": true } ],
+        "channels": [ { "id": 2, "role": "submix" }, "#;
+    let test_build =
+        from_json(&file(33, 2, 4).replacen(r#""channels": [ "#, bus, 1)).expect("a test build's file reads");
+    let violin = &test_build.channels[1].devices[0];
+    assert_eq!((violin.params[0].value, violin.params[1].value), (1.0, 1.0), "Martele and harmonics on");
 }
 
 /// A project never holds the EQ's audition: a file that does (written by hand or by another
@@ -2612,7 +2765,7 @@ fn a_version_14_folder_and_instrument_role_become_fields() {
     let mut folder = Track::new(TrackId(900), "Folder");
     folder.extensions.0.push(Extension { format: "suhina".into(), key: "folder".into(), data: vec![1] });
     project.tracks.push(folder);
-    let mut hosted = Device::new("Synth", DeviceKind::Vst2 { id: 1_234 });
+    let mut hosted = Device::new("Synth", DeviceKind::Vst2 { id: 1_234, inputs: None });
     hosted.extensions.0.push(Extension { format: "suhina".into(), key: "instrument".into(), data: Vec::new() });
     let mut lost = Device::new("Lost", DeviceKind::Foreign { format: "flp".into(), id: "Lost".into() });
     lost.extensions.0.push(Extension { format: "suhina".into(), key: "missing-instrument".into(), data: Vec::new() });
@@ -2813,10 +2966,13 @@ fn a_project_without_curves_writes_what_version_24_wrote() {
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         note.expression = Some(Shared::new(NoteExpression::default()));
     }
-    // Its hidden and knob parameters came after version 24 and are written only when set.
+    // Parameter display settings and the VST2 build came after version 24.
     for device in project.channels.iter_mut().flat_map(|c| &mut c.devices) {
         device.hidden_params.clear();
         device.knob_params.clear();
+        if let DeviceKind::Vst2 { inputs, .. } = &mut device.kind {
+            *inputs = None;
+        }
     }
     project.channels[0].devices[0].clear_parameter_map();
     let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 24", 1);
@@ -2972,7 +3128,7 @@ fn a_device_lanes_fingerprint_survives_a_round_trip() {
         value: 0.25,
         curve: suhina_model::automation::Curve { x1: 0.125, y1: 0.125, x2: 0.875, y2: 0.875 },
     });
-    let mut device = suhina_model::Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1 });
+    let mut device = suhina_model::Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1, inputs: None });
     device.automation.push(lane.clone());
     let mut project = suhina_model::Project::default();
     project.channels.push(suhina_model::Channel {

@@ -383,44 +383,7 @@ impl App {
         }
         match self.projects.execute("plugin.list", &json!({})) {
             Ok(found) => {
-                self.plugins.found = found["plugins"]
-                    .as_array()
-                    .unwrap_or(&empty)
-                    .iter()
-                    .map(|p| {
-                        let file = text(&p["file"]);
-                        let format = text(&p["format"]);
-                        let spec = p["spec"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| format!("{format}:{file}#{}", text(&p["id"])));
-                        settings_view::PluginRow {
-                            name: text(&p["name"]),
-                            vendor: text(&p["vendor"]),
-                            kind: text(&p["type"]),
-                            format,
-                            version: text(&p["version"]),
-                            file,
-                            spec,
-                            enabled: p["enabled"].as_bool().unwrap_or(true),
-                            owned: p["owned"].as_bool().unwrap_or(false),
-                            hosting: p["hosting"].as_str().unwrap_or("binary").to_string(),
-                            ara: p["ara"].as_bool().unwrap_or(false),
-                            ara_disabled: p["ara_disabled"].as_bool().unwrap_or(false),
-                            presets: p["presets"]
-                                .as_array()
-                                .unwrap_or(&empty)
-                                .iter()
-                                .map(|row| settings_view::PresetRow {
-                                    key: text(&row["type"]),
-                                    files: text(&row["files"]),
-                                    plugin: text(&row["plugin"]),
-                                    choices: row["choices"].as_array().unwrap_or(&empty).iter().map(text).collect(),
-                                })
-                                .collect(),
-                        }
-                    })
-                    .collect();
+                self.plugins.found = found["plugins"].as_array().unwrap_or(&empty).iter().map(plugin_row).collect();
                 let reasons = |list: &serde_json::Value| -> Vec<(String, String)> {
                     list.as_array().unwrap_or(&empty).iter().map(|f| (text(&f["file"]), text(&f["reason"]))).collect()
                 };
@@ -784,3 +747,40 @@ pub(super) fn pending_step(state: Option<(PluginStatus, bool)>, shown: bool, wai
         _ => PendingStep::LetGo,
     }
 }
+
+/// Use the catalog's display name for a pair and the original spec for all switches.
+fn plugin_row(p: &serde_json::Value) -> settings_view::PluginRow {
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    let file = text(&p["file"]);
+    let format = text(&p["format"]);
+    let spec = p["spec"].as_str().map(str::to_owned).unwrap_or_else(|| format!("{format}:{file}#{}", text(&p["id"])));
+    settings_view::PluginRow {
+        name: p["shown_name"].as_str().map(str::to_owned).unwrap_or_else(|| text(&p["name"])),
+        vendor: text(&p["vendor"]),
+        kind: text(&p["type"]),
+        format,
+        version: text(&p["version"]),
+        file,
+        spec,
+        enabled: p["enabled"].as_bool().unwrap_or(true),
+        owned: p["owned"].as_bool().unwrap_or(false),
+        hosting: p["hosting"].as_str().unwrap_or("binary").to_string(),
+        ara: p["ara"].as_bool().unwrap_or(false),
+        ara_disabled: p["ara_disabled"].as_bool().unwrap_or(false),
+        presets: p["presets"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .iter()
+            .map(|row| settings_view::PresetRow {
+                key: text(&row["type"]),
+                files: text(&row["files"]),
+                plugin: text(&row["plugin"]),
+                choices: row["choices"].as_array().unwrap_or(&Vec::new()).iter().map(text).collect(),
+            })
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+#[path = "plugin_host_tests.rs"]
+mod plugin_host_tests;

@@ -42,10 +42,9 @@ pub(crate) trait Block: Send {
     fn process(&mut self, input: &[f32], events: &[Event], output: &mut [f32]);
 }
 
-/// How the link's channels meet a plug-in's main buses, the same in every format (#767): a
-/// plug-in channel the link has no channel for repeats the link's last one, so a mono source
-/// reaches both sides of a stereo input; a link channel the plug-in has no output channel for
-/// repeats the output's last, so a mono output reaches both sides of the link.
+/// A mono main input hears the average of left and right. Only the first pair carries the
+/// sound, even when the link also carries a sidechain. A wider bus repeats the link's last
+/// channel, so a mono source reaches both sides of a stereo input (#767, #858).
 ///
 /// `input` is the link's interleaved block of `link_channels` channels; the main input bus's
 /// channels `bus` get its first `frames` frames. Does nothing without link channels.
@@ -53,12 +52,26 @@ pub(crate) fn feed_main<B: AsMut<[f32]>>(
     input: &[f32],
     link_channels: usize,
     frames: usize,
-    bus: impl IntoIterator<Item = B>,
+    bus: impl IntoIterator<Item = B, IntoIter: ExactSizeIterator>,
 ) {
     if link_channels == 0 {
         return;
     }
-    for (index, mut channel) in bus.into_iter().enumerate() {
+    let mut bus = bus.into_iter();
+    if link_channels >= 2
+        && bus.len() == 1
+        && let Some(mut mono) = bus.next()
+    {
+        let mut input = input.chunks_exact(link_channels);
+        for sample in mono.as_mut().iter_mut().take(frames) {
+            *sample = match input.next() {
+                Some(&[left, right, ..]) => left.midpoint(right),
+                _ => 0.0,
+            };
+        }
+        return;
+    }
+    for (index, mut channel) in bus.enumerate() {
         let source = index.min(link_channels - 1);
         for (frame, sample) in channel.as_mut().iter_mut().take(frames).enumerate() {
             *sample = input.get(frame * link_channels + source).copied().unwrap_or(0.0);

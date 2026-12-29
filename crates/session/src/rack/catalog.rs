@@ -14,10 +14,19 @@ pub(super) fn find<'a>(catalog: &'a Catalog, device: &Device) -> Option<(suhina_
     Some((found, instrument))
 }
 
+/// Identify the missing build even when only its sibling is installed.
+pub(super) fn missing_name(device: &Device) -> String {
+    match device.kind {
+        DeviceKind::Vst2 { inputs: Some(suhina_model::Vst2Inputs::Mono), .. } => format!("{} (Mono)", device.name),
+        DeviceKind::Vst2 { inputs: Some(suhina_model::Vst2Inputs::Stereo), .. } => format!("{} (Stereo)", device.name),
+        _ => device.name.clone(),
+    }
+}
+
 /// Whether the plug-in plays notes, from the features its scan found (CLAP `instrument`, VST3
 /// subcategories such as `Instrument|Synth`).
 pub fn is_instrument(plugin: &PluginInfo) -> bool {
-    plugin.features.iter().any(|f| f.to_ascii_lowercase().contains("instrument"))
+    plugin.is_instrument()
 }
 
 /// Suhina's group for the plug-in, from the format's own sub-categories, as the browser's
@@ -51,7 +60,14 @@ pub fn plugin_group(plugin: &PluginInfo) -> Option<&'static str> {
 pub fn device_kind(plugin: &PluginInfo) -> DeviceKind {
     match plugin.format() {
         "vst3" => DeviceKind::Vst3 { id: plugin.id.clone() },
-        "vst2" => DeviceKind::Vst2 { id: u32::from_str_radix(&plugin.id, 16).unwrap_or(0) },
+        "vst2" => DeviceKind::Vst2 {
+            id: u32::from_str_radix(&plugin.id, 16).unwrap_or(0),
+            inputs: match plugin.build_inputs() {
+                Some(1) => Some(suhina_model::Vst2Inputs::Mono),
+                Some(2) => Some(suhina_model::Vst2Inputs::Stereo),
+                _ => None,
+            },
+        },
         "au" if plugin.id.starts_with("au3:") => DeviceKind::Au3 { id: plugin.id.clone() },
         "au" => DeviceKind::Au { id: plugin.id.clone() },
         _ => DeviceKind::Clap { id: plugin.id.clone() },
@@ -103,7 +119,7 @@ pub(super) fn parameter_identity_matches(device: &Device, installed: &PluginInfo
 /// Whether `installed` is the very plug-in `device` names, not one standing in for it.
 fn same_plugin(device: &Device, installed: &PluginInfo) -> bool {
     match &device.kind {
-        DeviceKind::Vst2 { id } => {
+        DeviceKind::Vst2 { id, .. } => {
             installed.format() == "vst2" && u32::from_str_radix(&installed.id, 16).ok() == Some(*id)
         }
         DeviceKind::Vst3 { id } => installed.format() == "vst3" && installed.id.eq_ignore_ascii_case(id),
@@ -333,7 +349,7 @@ mod identity_tests {
 
     #[test]
     fn imported_indices_require_the_same_identity_and_format() {
-        let mut d = Device::new("Synth", DeviceKind::Vst2 { id: 0x12345678 });
+        let mut d = Device::new("Synth", DeviceKind::Vst2 { id: 0x12345678, inputs: None });
         d.extensions.0.push(suhina_model::Extension { format: "flp".into(), key: "wrapper".into(), data: vec![] });
         // `test:vst2` is a VST2 on every platform; a `.dll` is one only on Windows.
         let mut p = PluginInfo {
@@ -375,7 +391,7 @@ mod identity_tests {
     /// same id and the same name, which a VST2 plug-in may have cut off.
     #[test]
     fn an_imported_lane_plays_on_a_stand_in_only_for_the_same_parameter() {
-        let mut d = Device::new("Effect", DeviceKind::Vst2 { id: 0x12345678 });
+        let mut d = Device::new("Effect", DeviceKind::Vst2 { id: 0x12345678, inputs: None });
         let data = "1\tGain (Basic)\t00000000000000ff\n2\tPanorama l\n3\tMix\tzz\n4\tWidth\n5\t\nx\tbroken\nbroken"
             .as_bytes()
             .to_vec();
@@ -446,7 +462,7 @@ mod mark_shift_tests {
         let drawn = lane("1", &[(0.0, 0.5), (6.0, 0.5)]);
         let drawn_mark = drawn.fingerprint() ^ 0x55;
         let data = format!("0\tGain\t{old_mark:016x}\n1\tMix\t{drawn_mark:016x}\n2\tWidth\n");
-        let mut device = Device::new("Effect", DeviceKind::Vst2 { id: 1 });
+        let mut device = Device::new("Effect", DeviceKind::Vst2 { id: 1, inputs: None });
         device.automation = vec![imported, drawn];
         device.extensions.0.push(suhina_model::Extension {
             format: "als".into(),

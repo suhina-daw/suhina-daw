@@ -9,6 +9,66 @@ use std::collections::HashMap;
 use super::*;
 use suhina_engine::model::DeviceId;
 
+pub(super) fn browser_over_editor(
+    ui: &Ui,
+    remote: Option<RemoteDrag>,
+    live: impl FnOnce() -> bool,
+    at: impl FnOnce((i32, i32)) -> bool,
+) -> bool {
+    let release = remote.map_or_else(|| ui.input(release_position), |d| d.release);
+    release.map_or_else(live, at)
+}
+
+/// Reserve only a fresh, unmodified press for a local sample drag, before the key map runs.
+pub(super) fn manual_handoff(ui: &Ui, items: Option<&[BrowserItem]>) -> bool {
+    if !cfg!(windows)
+        || !ui.input(|i| i.key_pressed(Key::F4))
+        || !items.is_some_and(|items| !items.is_empty() && drag_out_files(items).len() == items.len())
+    {
+        return false;
+    }
+    ui.input_mut(|i| {
+        let mut fresh = false;
+        i.events.retain(|event| {
+            if let egui::Event::Key { key: Key::F4, pressed: true, repeat, modifiers, .. } = event
+                && modifiers.is_none()
+            {
+                fresh |= !repeat;
+                return false;
+            }
+            true
+        });
+        fresh
+    })
+}
+
+/// Native drops may arrive without a pointer event. Trust the receiving window in that
+/// case, since the live cursor may already be over a different window.
+pub(super) fn system_over_editor(
+    ui: &Ui,
+    dropped: bool,
+    live: impl FnOnce() -> bool,
+    at: impl FnOnce((i32, i32)) -> bool,
+) -> bool {
+    if dropped { ui.input(release_position).is_some_and(at) } else { live() }
+}
+
+/// The recorded release remains authoritative if the cursor moves before the next frame.
+pub(super) fn release_position(i: &egui::InputState) -> Option<(i32, i32)> {
+    let p = (i.viewport().inner_rect?.min + release_point(i)?.to_vec2()) * i.pixels_per_point();
+    Some((p.x.round() as i32, p.y.round() as i32))
+}
+
+pub(super) fn release_point(i: &egui::InputState) -> Option<Pos2> {
+    if i.pointer.primary_down() {
+        return None;
+    }
+    i.events.iter().rev().find_map(|event| match event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(*pos),
+        _ => None,
+    })
+}
+
 /// Whether `device` is a MIDI effect, from the model alone (no session or plug-in catalog needed).
 fn model_midi_effect(device: &suhina_engine::model::Device) -> bool {
     match &device.kind {
@@ -322,12 +382,28 @@ impl App {
         })
     }
 
+    fn clear_browser_drag(&mut self, ui: &Ui) {
+        ui.ctx().stop_dragging();
+        self.browser.drag = None;
+        self.map_window.drag = None;
+        self.browser.drop_folder = None;
+        self.browser.drop_tag = None;
+        self.view.drop = None;
+        self.arrangement.drop = None;
+        self.system_separate = None;
+    }
+
     /// While items are dragged from the browser: the label beside the pointer, Escape to stop,
     /// and the drop when the button is let go.
-    pub(super) fn browser_drag(&mut self, ui: &Ui) {
+    pub(super) fn browser_drag(&mut self, ui: &Ui, over_editor: bool, manual: bool) {
         let Some(items) = self.browser.drag.clone() else { return };
         let (mut released, mut escape, mut ctrl, mut pointer) = ui.input(|i| {
-            (!i.pointer.primary_down(), i.key_pressed(Key::Escape), i.modifiers.command, i.pointer.latest_pos())
+            (
+                !i.pointer.primary_down(),
+                i.key_pressed(Key::Escape),
+                i.modifiers.command,
+                release_point(i).or_else(|| i.pointer.latest_pos()),
+            )
         });
         let shift = ui.input(|i| i.modifiers.shift);
         // A drag from the map's own window: that window has the pointer until the button is let go.
@@ -336,8 +412,26 @@ impl App {
             pointer = self.drag_pointer(ui.ctx());
         }
         if escape {
-            self.browser.drag = None;
-            self.map_window.drag = None;
+            self.clear_browser_drag(ui);
+            return;
+        }
+        // Transfer ownership before entering the nested Windows drag loop. A rejected
+        // or canceled drag must never resume on a folder, tag, pad or lane underneath.
+        let manual = self.map_window.drag.map_or(manual, |d| d.manual);
+        if over_editor || manual {
+            let files = drag_out_files(&items);
+            let unsupported = files.is_empty() || files.len() != items.len();
+            if unsupported && !released {
+                return;
+            }
+            self.clear_browser_drag(ui);
+            if unsupported {
+                self.status = Status::Hint("Only local samples can be dragged into a plug-in".into());
+            } else if released {
+                self.status = Status::Hint("Hold the mouse button until the file drag starts".into());
+            } else {
+                self.drag_out = Some(files);
+            }
             return;
         }
         if released {
@@ -748,7 +842,15 @@ impl App {
     /// Samples and MIDI files from the system over the window: the label beside the pointer while
     /// they hover, and the drop where the views say. Without a pointer position (an OS drag on a
     /// platform that does not report one) they go where Enter puts them.
-    pub(super) fn system_drag(&mut self, ui: &Ui, items: Vec<BrowserItem>, dropped: bool) {
+    pub(super) fn system_drag(&mut self, ui: &Ui, items: Vec<BrowserItem>, dropped: bool, over_editor: bool) {
+        // A system drag can come back through the main window's drop target. Never
+        // dispatch that event to the lane behind a native editor.
+        if over_editor {
+            self.system_separate = None;
+            self.view.drop = None;
+            self.arrangement.drop = None;
+            return;
+        }
         let pointer = self.drag_pointer(ui.ctx());
         let target = self.drop_target(&items, pointer);
         let separate = ui.input(|i| i.modifiers.command) != self.settings.drop_separate;
@@ -1836,3 +1938,8 @@ pub(super) fn pill(ctx: &egui::Context, pointer: Pos2, text: &str, accent: bool)
     widgets::paint_text(&painter, rect.min + Vec2::new(PAD, 3.0), galley, ink);
     ctx.request_repaint();
 }
+
+// Keep the native hit explicit so these tests never depend on the desktop cursor.
+#[cfg(test)]
+#[path = "drops_tests.rs"]
+mod editor_drag_tests;

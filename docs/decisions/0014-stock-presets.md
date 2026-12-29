@@ -4,7 +4,7 @@ read_when: preset, stock preset, factory preset, preset contribution, CC0, prese
 type: decision
 status: accepted
 built: partly
-last_verified: 2026-12-02
+last_verified: 2026-12-28
 covers:
   - presets/**
   - .github/PULL_REQUEST_TEMPLATE/preset.md
@@ -151,3 +151,12 @@ fixed steepness, and an EQ preset of version 1 holds those types, which the read
 the types as they are now and the cuts' `Slope` (`docs/spec/eq.md` › Projects saved before the cut
 slopes). Every other device's preset reads the same in either version; the stock presets of
 version 1 stay as they are.
+
+## Amendment: preset version 3 (2026-12-28)
+
+A preset file is written as version 3 from the bowed-string devices' compact articulation and
+harmonic controls on, and a reader takes versions 1 to 3. A Violin, Viola, Cello or Double Bass
+preset before version 3 holds the old articulation and harmonic choices, which the reader moves
+onto the compact controls by what each choice played (`docs/spec/violin.md` › Parameters). Every
+other device's preset reads the same in either version; the stock presets of version 1 stay as
+they are.

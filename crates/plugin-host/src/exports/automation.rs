@@ -3,7 +3,7 @@
 
 //! Bounded normalized control points, kept separate from discrete CLAP/native events.
 
-use super::{Event, ExportError, Parameters, Processor};
+use super::{Event, ExportError, Parameters, Processor, host_normalized_from_device, host_plain_from_normalized};
 use suhina_device_api::ProcessContext;
 
 #[derive(Clone, Copy)]
@@ -82,7 +82,10 @@ impl Automation {
                 .params
                 .get(queue.parameter)
                 .and_then(|parameter| {
-                    processor.device.param(queue.parameter).map(|value| parameter.to_normalized(value))
+                    processor
+                        .device
+                        .param(queue.parameter)
+                        .map(|value| host_normalized_from_device(&parameters.info.id, parameter, value))
                 })
                 .unwrap_or(0.0);
         }
@@ -105,7 +108,11 @@ impl Automation {
                 queue.from_value + (point.value - queue.from_value) * fraction
             };
             if let Some(parameter) = parameters.info.params.get(queue.parameter) {
-                processor.apply_parameter(parameters, queue.parameter, parameter.from_normalized(value));
+                processor.apply_parameter(
+                    parameters,
+                    queue.parameter,
+                    host_plain_from_normalized(&parameters.info.id, parameter, value),
+                );
             }
         }
     }
