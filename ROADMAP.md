@@ -945,6 +945,13 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   menu opens the `.dsp` in a highlighted source editor that reloads it, and **Collect and save**
   copies the source (not files it imports locally) into the project's folder.
 
+- **Mono and stereo plug-ins** appear as `(Mono)` and `(Stereo)` when two builds of the same
+  product share a name. Adding by name prefers stereo. If both VST2 builds open the same
+  `.fxp` or `.fxb`, Suhina prefers stereo unless you choose another opener in the plug-in manager.
+  A project remembers which VST2 build you chose even when the two share an id.
+  Scan again to pick up the input counts of VST2
+  effects already in the catalog (#1816).
+
 ### M8 UI (in progress)
 - `suhina` opens a Live Set (as an argument, or dropped on the window) or `--demo`, plays it
   stopped on the output chosen in Settings › Audio and shows the **Launcher view**: tracks as

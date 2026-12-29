@@ -27,7 +27,9 @@ use clack_plugin::stream::{InputStream, OutputStream};
 use clack_plugin::utils::Cookie;
 use suhina_device_api::{DeviceInfo, NoteEvent, ProcessContext, Role};
 
-use super::{Event as NativeEvent, EventKind, Parameters, Processor, state};
+use super::{
+    Event as NativeEvent, EventKind, Parameters, Processor, clamp_host_plain, host_bounds, host_default, state,
+};
 
 const MAX_EVENTS: usize = 4096;
 #[cfg(test)]
@@ -180,25 +182,31 @@ impl PluginMainThreadParams for MainThread<'_> {
             if !matches!(parameter.kind, suhina_device_api::ParamKind::Continuous(_)) {
                 flags |= ParamInfoFlags::IS_STEPPED;
             }
+            let (min, max) = host_bounds(&parameters.info.id, parameter);
             writer.set(&ParamInfo {
                 id: ClapId::new(id),
                 flags,
                 cookie: Cookie::empty(),
                 name: parameter.name.as_bytes(),
                 module: parameter.group.as_bytes(),
-                min_value: parameter.min,
-                max_value: parameter.max,
-                default_value: parameter.default,
+                min_value: min,
+                max_value: max,
+                default_value: host_default(&parameters.info.id, parameter),
             });
         }
     }
     fn get_value(&self, id: ClapId) -> Option<f64> {
-        self.shared.parameters.index(id.get()).and_then(|index| self.shared.parameters.value(index))
+        let parameters = &self.shared.parameters;
+        parameters.index(id.get()).and_then(|index| parameters.host_value(index))
     }
     fn value_to_text(&self, id: ClapId, value: f64, writer: &mut ParamDisplayWriter) -> std::fmt::Result {
         use std::fmt::Write;
-        let index = self.shared.parameters.index(id.get()).ok_or(std::fmt::Error)?;
-        let parameter = self.shared.parameters.info.params.get(index).ok_or(std::fmt::Error)?;
+        let parameters = &self.shared.parameters;
+        let index = parameters.index(id.get()).ok_or(std::fmt::Error)?;
+        let parameter = parameters.info.params.get(index).ok_or(std::fmt::Error)?;
+        if let Some(label) = suhina_model::string_legacy_label(&parameters.info.id, &parameter.id, value) {
+            return writer.write_str(label);
+        }
         match &parameter.kind {
             suhina_device_api::ParamKind::Choice(options) => {
                 let label = options.get(parameter.clamp(value) as usize).unwrap_or("");
@@ -208,17 +216,18 @@ impl PluginMainThreadParams for MainThread<'_> {
         }
     }
     fn text_to_value(&self, id: ClapId, text: &CStr) -> Option<f64> {
-        let index = self.shared.parameters.index(id.get())?;
-        let parameter = self.shared.parameters.info.params.get(index)?;
+        let parameters = &self.shared.parameters;
+        let index = parameters.index(id.get())?;
+        let parameter = parameters.info.params.get(index)?;
         let value = text.to_str().ok()?.parse::<f64>().ok()?;
-        value.is_finite().then(|| parameter.clamp(value))
+        value.is_finite().then(|| clamp_host_plain(&parameters.info.id, parameter, value))
     }
     fn flush(&self, input: &InputEvents, _output: &mut OutputEvents) {
         for event in input {
             if let Some(CoreEventSpace::ParamValue(value)) = event.as_core_event()
                 && let Some(id) = value.param_id()
             {
-                self.shared.parameters.control_set(id.get(), value.value());
+                self.shared.parameters.control_set_host(id.get(), value.value());
             }
         }
     }
@@ -232,7 +241,7 @@ fn flush(parameters: &Parameters, input: &InputEvents) {
         if let Some(CoreEventSpace::ParamValue(value)) = event.as_core_event()
             && let Some(id) = value.param_id()
         {
-            parameters.set(id.get(), value.value());
+            parameters.set_host(id.get(), value.value());
         }
     }
 }
@@ -349,9 +358,11 @@ impl AudioProcessor<'_> {
         self.events.clear();
         for event in events.input {
             let kind = match event.as_core_event() {
-                Some(CoreEventSpace::ParamValue(value)) => {
-                    value.param_id().map(|id| EventKind::Parameter { id: id.get(), value: value.value() })
-                }
+                Some(CoreEventSpace::ParamValue(value)) => value.param_id().and_then(|id| {
+                    let parameters = &self.shared.parameters;
+                    parameters.index(id.get())?;
+                    Some(EventKind::Parameter { id: id.get(), value: value.value() })
+                }),
                 Some(CoreEventSpace::NoteOn(note)) => note
                     .pckn()
                     .key

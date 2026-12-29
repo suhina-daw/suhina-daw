@@ -14,7 +14,7 @@ Suhina's GPL-3.0-or-later under LGPL-2.1 § 3 and AGENTS.md rule 10.
   `suhina-strings-fft` crate wraps the synthesis library for the Violin, Viola, Cello and Double
   Bass devices and the offline comparison example.
 
-## Local changes (2026-12-25)
+## Local changes (2026-12-25; playback follow-up 2026-12-28)
 
 Upstream formatting was normalized to rustfmt, and the following local changes were made for
 Suhina's real-time device path and test suite. Each modified source or test file carries a dated
@@ -34,11 +34,18 @@ modification notice in its header; the full list is here:
   deterministic seeds, and `parse_flac` returns silence instead of panicking on malformed data.
   Reset preserves global controls including pitch bend and resets Tremolo state safely.
   Vibrato amplitude comes from the requested cents calibration without envelope scaling.
+  A division keeps the articulation each note started with for its transitions, volume,
+  frequency, bow position, noise and release, so changing the director articulation does not
+  alter held notes. Note-off evaluates the current envelope transitions before adding the
+  release, so a short bowed note between two periodic updates still sounds.
 - `instrument.rs`: preallocated output, spectrum, scratch and decaying-note storage for every
   possible note period; limited decaying tails to a fixed pool of eight per instrument; clamped
   frequency and period to the preallocated capacity (2048 frames for Bass, covering its lowest
   key at -2 semitones and 130 cents vibrato); added allocation-free `Instrument::reset()`.
   Vibrato modulation is symmetric in cents and applies to every key, including the lowest.
+  Pizzicato and ColLegno note-ons always start a new note, including on the same key, and hand
+  off the unread output samples and spectrum to a decaying tail slot immediately so the new
+  pluck starts at once while the old tail finishes naturally.
 - `reverb.rs`: added allocation-free `Reverb::reset()` and replaced `println!` error paths with
   silent safe fallback.
 - `resampler.rs`: replaced assertion panics in runtime conversions with safe fallbacks.

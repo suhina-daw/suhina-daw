@@ -3,7 +3,7 @@ description: How the browser behaves: places, categories, search, the tree, prev
 read_when: browser, quick add, quick-add palette, Ctrl+P, add by name, library, samples, drag from the browser, drop files, preview, audition, search, folders, pinned, recent, color tags, tag folders, tag ids, collapsible sections, section order, track.add, clip.addFiles, library commands, preview.play, MIDI file import, .mid, presets, .syx, .sd, new track, empty area
 type: spec
 status: draft
-last_verified: 2026-12-25
+last_verified: 2026-12-28
 covers:
   - crates/library/**
   - crates/media/src/midi.rs
@@ -457,6 +457,18 @@ sounds (#865). The originals stay where they are; nothing is ever moved or overw
   file manager's move key (Shift on Windows) still copies. A drag that stays in Suhina lands on
   tracks, slots and devices as before. Windows and macOS; on Linux, where the window toolkit has
   no drag of files out yet, the status line points to Copy to folder… instead.
+
+- **Windows plug-in editors:** a floating or embedded plug-in editor under the pointer takes
+  priority over the covered lane, folder or tag. While the button is held, a selection of local
+  samples becomes a copy-only system drag. The editor decides whether to accept the files.
+  Escape, rejection or releasing before the handoff leaves the project unchanged. F4 while
+  dragging starts the same system drag manually, including for an editor in its own process.
+  Tap F4 in the window where the sample drag began. It takes precedence over a custom F4
+  shortcut during that drag. MIDI files and devices can cross an editor and continue to a lane.
+  To try it, add a folder containing a local WAV to the browser, put a sampler plug-in that
+  accepts file drops on a MIDI track, and open its editor over an arrangement lane. Drag
+  the WAV from the browser onto the sampler. Check that the sampler loads it and that the
+  lane behind the editor stays empty.
 
 ### Moving and copying samples between folders
 

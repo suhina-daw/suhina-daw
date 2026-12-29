@@ -1076,6 +1076,21 @@ impl Registered {
 /// The groups whose process is shared, while any instance in them lives.
 static GROUPS: Mutex<BTreeMap<GroupKey, Registered>> = Mutex::new(BTreeMap::new());
 
+/// A native plug-in window under the desktop pointer. Read only the registry and
+/// atomic process reports, never wait for a plug-in to respond during a drag.
+pub fn over_plugin_editor() -> bool {
+    pointer_on_screen().is_some_and(plugin_editor_at)
+}
+
+/// As [`over_plugin_editor`], at a recorded position in physical desktop pixels.
+pub fn plugin_editor_at(point: (i32, i32)) -> bool {
+    suhina_ipc::editor_window_at(point, |pid| {
+        lock(&GROUPS)
+            .values()
+            .any(|entry| entry.group.strong_count() != 0 && entry.report.id.load(Ordering::Relaxed) == pid)
+    })
+}
+
 /// The group `launch` asks for: the shared one for its host and group name, or one of its own.
 fn group_for_launch(launch: &Launch) -> Arc<Mutex<Group>> {
     let mut groups = lock(&GROUPS);

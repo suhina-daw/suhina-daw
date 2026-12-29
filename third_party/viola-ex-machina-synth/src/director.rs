@@ -12,7 +12,7 @@
 //
 // You should have received a copy of the GNU Lesser General Public License along with Viola Ex Machina.
 // If not, see <https://www.gnu.org/licenses/>.
-// Modified by Suhina contributors on 2026-12-25; see ../VENDORED.md for the change list.
+// Modified by Suhina contributors on 2026-12-25 and 2026-12-28; see ../VENDORED.md for the change list.
 
 use crate::filter::{Filter, LowpassFilter, ResonantFilter};
 use crate::instrument::{max_output_size, Instrument};
@@ -513,6 +513,7 @@ impl Division {
     /// Start playing a new note.
     fn note_on(&mut self, note_index: i32, velocity: f32, director: &Director) -> Result<(), String> {
         self.transitions.clear();
+        self.current_note_articulation = director.articulation;
         let current_freq = self.frequency[0];
         for i in 0..self.envelope.len() {
             let freq = 440.0 * f32::powf(2.0, (note_index - 69) as f32 / 12.0);
@@ -522,15 +523,15 @@ impl Division {
         let legato = self.current_note != -1 && !director.polyphonic;
         let mut slide = false;
         if legato {
-            if let Articulation::Glissando {} = &director.articulation {
+            if let Articulation::Glissando {} = &self.current_note_articulation {
                 slide = true;
             }
         }
         self.update_frequency(director);
         for instrument in &mut self.instruments {
-            instrument.note_on(note_index, director.articulation);
+            instrument.note_on(note_index, self.current_note_articulation);
         }
-        match &director.articulation {
+        match &self.current_note_articulation {
             Articulation::Arco | Articulation::Glissando => {
                 if slide {
                     let interval = (self.current_note - note_index).abs().max(7) as i64;
@@ -646,7 +647,6 @@ impl Division {
             }
         }
         self.current_note = note_index;
-        self.current_note_articulation = director.articulation;
         self.update_transitions(director);
         Ok(())
     }
@@ -659,6 +659,9 @@ impl Division {
         match &self.current_note_articulation {
             Articulation::Spiccato | Articulation::Pizzicato | Articulation::ColLegno => {}
             _ => {
+                // Capture the attack at this event before replacing the envelope. A short
+                // note may begin and end between two periodic updates.
+                self.update_transitions(director);
                 let release_time = 1000 + (10000.0 * (1.0 - director.release_rate)) as i64;
                 self.add_envelope_transition(release_time, 0.0, director);
             }
@@ -718,7 +721,7 @@ impl Division {
 
         let mut left = 0.0;
         let mut right = 0.0;
-        let noise_scale = match &director.articulation {
+        let noise_scale = match &self.current_note_articulation {
             Articulation::ColLegno => director.bow_noise_scale,
             Articulation::Tremolo => 1.5 * director.bow_noise_scale * director.bow_noise,
             _ => director.bow_noise_scale * director.bow_noise,
@@ -769,7 +772,7 @@ impl Division {
                 }
             }
         }
-        if let Articulation::Tremolo {} = &director.articulation {
+        if let Articulation::Tremolo {} = &self.current_note_articulation {
             volume_changed = true;
             frequency_changed = true;
             bow_position_changed = true;
@@ -793,7 +796,7 @@ impl Division {
         let actual_volume = 0.05 + 0.95 * director.volume;
         for i in 0..self.instruments.len() {
             let mut vol = actual_volume * self.envelope[i];
-            if let Articulation::Tremolo {} = &director.articulation {
+            if let Articulation::Tremolo {} = &self.current_note_articulation {
                 // When playing tremolo, the volume needs to change continuously. Before a
                 // Tremolo note initializes its window, leave the unmodulated volume untouched.
 
@@ -832,7 +835,7 @@ impl Division {
     fn update_frequency(&mut self, director: &Director) {
         for i in 0..self.instruments.len() {
             let mut freq = self.frequency[i] * director.bend;
-            if let Articulation::Tremolo {} = &director.articulation {
+            if let Articulation::Tremolo {} = &self.current_note_articulation {
                 // When playing tremolo, the frequency needs to change continuously.
 
                 if self.tremolo_end[i] > self.tremolo_start[i] {
@@ -856,7 +859,7 @@ impl Division {
     fn update_bow_position(&mut self, director: &Director) {
         for i in 0..self.instruments.len() {
             let mut pos = f32::max(0.0, director.bow_position + self.bow_position_shift[i]);
-            if let Articulation::Tremolo {} = &director.articulation {
+            if let Articulation::Tremolo {} = &self.current_note_articulation {
                 // When playing tremolo, the bow position needs to change continuously.
 
                 if self.tremolo_end[i] > self.tremolo_start[i]
@@ -991,5 +994,72 @@ mod tests {
             let expected = fresh.generate();
             assert_eq!(warmed, expected, "Tremolo reset diverged at step {step}");
         }
+    }
+
+    #[test]
+    fn a_short_bowed_note_between_control_ticks_still_sounds() {
+        for offset in 0..100 {
+            let mut director = Director::new(InstrumentType::Violin, 1);
+            for _ in 0..offset {
+                director.generate();
+            }
+            director.note_on(69, 1.0);
+            let mut peak = 0.0f32;
+            for _ in 0..48 {
+                let (left, right) = director.generate();
+                peak = peak.max(left.abs()).max(right.abs());
+            }
+            director.note_off(69);
+            for _ in 0..2_000 {
+                let (left, right) = director.generate();
+                peak = peak.max(left.abs()).max(right.abs());
+            }
+            assert!(peak > 0.0, "a 48-frame note at offset {offset} was silent");
+        }
+    }
+
+    #[test]
+    fn changing_articulation_leaves_a_held_tremolo_unchanged() {
+        for offset in [512, 537, 599] {
+            let mut steady = Director::new(InstrumentType::Violin, 1);
+            let mut switched = Director::new(InstrumentType::Violin, 1);
+            for director in [&mut steady, &mut switched] {
+                director.set_articulation(Articulation::Tremolo);
+                director.note_on(69, 0.8);
+                for _ in 0..offset {
+                    director.generate();
+                }
+            }
+            switched.set_articulation(Articulation::Pizzicato);
+            for step in 0..1_024 {
+                assert_eq!(
+                    switched.generate(),
+                    steady.generate(),
+                    "a held tremolo changed after switching to Pizzicato at {offset}, step {step}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_reused_pizzicato_voice_responds_to_the_new_velocity() {
+        let play = |preceded: bool, velocity: f32| {
+            let mut director = Director::new(InstrumentType::Violin, 1);
+            director.set_articulation(Articulation::Pizzicato);
+            director.set_bow_noise(0.0);
+            if preceded {
+                director.note_on(55, 0.8);
+                for _ in 0..2_400 {
+                    director.generate();
+                }
+                director.note_off(55);
+                for _ in 0..9_600 {
+                    director.generate();
+                }
+            }
+            director.note_on(69, velocity);
+            (0..4_800).map(|_| director.generate()).collect::<Vec<_>>()
+        };
+        assert_ne!(play(true, 0.1), play(true, 1.0), "a reused voice ignored the new pluck's velocity");
     }
 }

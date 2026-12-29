@@ -117,15 +117,27 @@ fn a_stereo_link_feeds_each_channel_and_repeats_its_last_into_the_rest() {
     let mut bus = vec![vec![0.0f32; 2]; 4];
     feed_main(&stereo, 2, 2, &mut bus);
     assert_eq!(bus, vec![vec![1.0, 2.0], vec![-1.0, -2.0], vec![-1.0, -2.0], vec![-1.0, -2.0]]);
-    // Fewer plug-in channels than the link's: the first ones.
-    let mut mono = vec![vec![0.0f32; 2]];
-    feed_main(&stereo, 2, 2, &mut mono);
-    assert_eq!(mono, vec![vec![1.0, 2.0]]);
     // No link channels, no input bus, nothing to read: nothing happens, and nothing panics.
-    feed_main(&stereo, 0, 2, &mut mono);
+    let mut mono = [[9.0; 2]];
+    feed_main(&stereo, 0, 2, mono.iter_mut());
+    assert_eq!(mono, [[9.0; 2]]);
     feed_main::<&mut Vec<f32>>(&stereo, 2, 2, &mut []);
-    feed_main(&[], 2, 2, &mut mono);
-    assert_eq!(mono, vec![vec![0.0, 0.0]]);
+    feed_main(&[], 2, 2, mono.iter_mut());
+    assert_eq!(mono, [[0.0; 2]]);
+}
+
+#[test]
+fn a_mono_main_input_averages_left_and_right_without_the_key() {
+    let mut mono = [[9.0; 5]];
+    let stereo = [0.0, 1.0, -1.0, 0.0, 0.75, 0.75, 1.0, -1.0];
+    feed_main(&stereo, 2, 4, mono.iter_mut());
+    assert_eq!(mono, [[0.5, -0.5, 0.75, 0.0, 9.0]]);
+
+    let keyed = [0.0, 1.0, 4.0, 4.0, 0.5, 0.5, -1.0, -1.0];
+    feed_main(&keyed, 4, 2, mono.iter_mut());
+    assert_eq!(mono[0][..2], [0.5, 0.5]);
+    feed_main(&[0.75, -0.25], 1, 2, mono.iter_mut());
+    assert_eq!(mono[0][..2], [0.75, -0.25]);
 }
 
 #[test]

@@ -25,6 +25,7 @@
 //!
 //! `test:vst3-mix` is the same plug-in, except that its first output channel is the mean of the
 //! first two, so it shows whether its second input was filled.
+//! `test:vst3-mono` keeps a single channel on both buses when the host asks for stereo.
 //!
 //! `test:vst3-late` is the same plug-in, except that it has no parameters the first time it is
 //! asked for them, like one that makes them after it has loaded.
@@ -69,6 +70,7 @@ fn copy_text(text: &str, field: &mut [c_char]) {
 }
 
 struct Processor {
+    arrangement: SpeakerArrangement,
     gain: Arc<AtomicU32>,
     latency: AtomicU32,
     /// Whether the first output channel is the mean of the first two (`test:vst3-mix`).
@@ -198,14 +200,14 @@ impl IAudioProcessorTrait for Processor {
         _outputs: *mut SpeakerArrangement,
         _num_outs: i32,
     ) -> tresult {
-        kResultTrue
+        if self.arrangement == SpeakerArr::kMono { kResultFalse } else { kResultTrue }
     }
 
     unsafe fn getBusArrangement(&self, _dir: BusDirection, index: i32, arr: *mut SpeakerArrangement) -> tresult {
         // SAFETY: the host passes one value to fill.
         match (index, unsafe { arr.as_mut() }) {
             (0, Some(arr)) => {
-                *arr = SpeakerArr::kStereo;
+                *arr = self.arrangement;
                 kResultOk
             }
             _ => kInvalidArgument,
@@ -630,6 +632,7 @@ impl IPlugViewTrait for View {
 }
 
 struct Factory {
+    arrangement: SpeakerArrangement,
     /// Whether it makes `test:vst3-mix`'s processor.
     mix: bool,
     /// Whether it makes `test:vst3-gate`'s processor.
@@ -675,6 +678,7 @@ impl IPluginFactoryTrait for Factory {
         let cid = unsafe { *(cid as *const TUID) };
         let object = match cid {
             PROCESSOR_CID => ComWrapper::new(Processor {
+                arrangement: self.arrangement,
                 gain: Arc::new(AtomicU32::new(0.5f32.to_bits())),
                 latency: AtomicU32::new(LATENCY),
                 mix: self.mix,
@@ -718,5 +722,6 @@ impl IPluginFactory2Trait for Factory {
 /// The factory of the test plug-in `spec`, as a module's `GetPluginFactory` would give it.
 pub(crate) fn factory(spec: &str) -> Option<ComPtr<IPluginFactory>> {
     let (mix, gate, late) = (spec == "test:vst3-mix", spec == "test:vst3-gate", spec == "test:vst3-late");
-    ComWrapper::new(Factory { mix, gate, late }).to_com_ptr::<IPluginFactory>()
+    let arrangement = if spec == "test:vst3-mono" { SpeakerArr::kMono } else { SpeakerArr::kStereo };
+    ComWrapper::new(Factory { arrangement, mix, gate, late }).to_com_ptr::<IPluginFactory>()
 }

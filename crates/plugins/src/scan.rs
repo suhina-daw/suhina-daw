@@ -165,8 +165,10 @@ const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 /// keep when they were last read, and a file that holds no plug-ins is kept as such; 4: a VST3
 /// plug-in says whether it supports ARA, so the VST3 files of an older catalog are read again;
 /// 5: ambiguous ARA marks from 4 are cleared and those VST3 files are read again; 6: incompatible
-/// VST3 entries are read again so Linux bundles cached under the old folder lookup are settled anew).
-const CATALOG_VERSION: u64 = 6;
+/// VST3 entries are read again so Linux bundles cached under the old folder lookup are settled anew;
+/// 7: a VST2 effect says whether it is mono or stereo, so the VST2 files of an older catalog are
+/// read again).
+const CATALOG_VERSION: u64 = 7;
 /// How often a later scan tries again a file that hung: a hang costs its whole timeout each
 /// time, so a plug-in that always hangs slows down one scan a day, not every scan.
 pub const HANG_RETRY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -331,7 +333,9 @@ impl PluginInfo {
         let path = self.path.display().to_string();
         if path.starts_with("test:") {
             return match path.as_str() {
-                "test:vst3" | "test:vst3-mix" | "test:vst3-gate" | "test:vst3-late" => PluginFormat::Vst3,
+                "test:vst3" | "test:vst3-mix" | "test:vst3-mono" | "test:vst3-gate" | "test:vst3-late" => {
+                    PluginFormat::Vst3
+                }
                 "test:vst2" => PluginFormat::Vst2,
                 _ => PluginFormat::Clap,
             };
@@ -356,6 +360,39 @@ impl PluginInfo {
             return path;
         }
         format!("{}:{}#{}", self.format(), path, self.id)
+    }
+
+    /// A dedicated build. CLAP features can describe several supported layouts at once.
+    pub fn build_inputs(&self) -> Option<u8> {
+        let says = |word: &str| self.features.iter().any(|f| f.eq_ignore_ascii_case(word));
+        if says("surround") || says("ambisonic") {
+            return None;
+        }
+        match (says("mono"), says("stereo")) {
+            (true, false) => Some(1),
+            (false, true) => Some(2),
+            _ => None,
+        }
+    }
+
+    pub fn is_instrument(&self) -> bool {
+        self.features.iter().any(|f| f.to_ascii_lowercase().contains("instrument"))
+    }
+
+    fn product(&self) -> (PluginFormat, &str, &str, bool) {
+        (self.plugin_format(), &self.vendor, &self.name, self.is_instrument())
+    }
+
+    pub(crate) fn is_stereo_build_of(&self, other: &Self) -> bool {
+        self.build_inputs() == Some(2) && self.product() == other.product()
+    }
+
+    fn list_name(&self, has_other: impl Fn(u8) -> bool) -> String {
+        match self.build_inputs() {
+            Some(1) if has_other(2) => format!("{} (Mono)", self.name),
+            Some(2) if has_other(1) => format!("{} (Stereo)", self.name),
+            _ => self.name.clone(),
+        }
     }
 }
 
@@ -427,6 +464,9 @@ pub struct Entry {
     /// When it was last read (seconds since 1970; 0 when not known).
     pub tried: u64,
 }
+
+// Zero is a valid modification time, including for files stamped before the epoch.
+const RESCAN: u64 = u64::MAX;
 
 impl Entry {
     /// Whether a scan at `now` (seconds since 1970) reads this unchanged file again: a failure
@@ -1023,6 +1063,40 @@ impl Catalog {
             .or_else(|| self.plugins().find(|p| p.name.eq_ignore_ascii_case(id_or_name)))
     }
 
+    /// Resolve a new insertion. A spec identifies a particular file. Only a bare product
+    /// name asks for the default build, and the first matching product still wins.
+    pub fn for_insert(&self, query: &str) -> Option<&PluginInfo> {
+        if query.contains(':')
+            && let Some(plugin) = self.plugins().find(|p| p.spec() == query)
+        {
+            return Some(plugin);
+        }
+        let Some(first) = self.find(query) else {
+            // A command may use the name copied from the list. Never reinterpret a
+            // reported name or an id that happens to end with the same suffix.
+            return self.listed_plugins().find(|(_, name)| name.eq_ignore_ascii_case(query)).map(|(p, _)| p);
+        };
+        if first.id == query || first.build_inputs() != Some(1) {
+            return Some(first);
+        }
+        self.plugins().find(|p| p.is_stereo_build_of(first)).or(Some(first))
+    }
+
+    /// The display name for a single entry, such as a browser pin.
+    pub fn shown_name(&self, plugin: &PluginInfo) -> String {
+        plugin.list_name(|other| {
+            let product = plugin.product();
+            self.plugins().any(|p| p.build_inputs() == Some(other) && p.product() == product)
+        })
+    }
+
+    /// Pair builds once for the whole list. The reported name and the spec stay unchanged.
+    pub fn listed_plugins(&self) -> impl Iterator<Item = (&PluginInfo, String)> {
+        let builds: std::collections::HashSet<_> =
+            self.plugins().filter_map(|p| p.build_inputs().map(|n| (p.product(), n))).collect();
+        self.plugins().map(move |p| (p, p.list_name(|other| builds.contains(&(p.product(), other)))))
+    }
+
     /// Looks through `folders`, reads new and changed files, and drops files that are gone.
     /// VST3 bundles with a `moduleinfo.json` are read from it; the rest are loaded by
     /// [`scan_pool::default_workers`](crate::scan_pool::default_workers) worker processes, each
@@ -1077,7 +1151,10 @@ impl Catalog {
         let bridge_missing = crate::bridge::missing(host);
         for file in files {
             let Some((modified, size)) = stamp(&file) else { continue };
-            let same = self.entries.iter().find(|e| e.path == file && e.modified == modified && e.size == size);
+            let same = self
+                .entries
+                .iter()
+                .find(|e| e.path == file && e.modified != RESCAN && e.modified == modified && e.size == size);
             // The 32-bit host came or went ([`crate::bridge`]): a file settled as built for
             // another processor is read again once it is there to load it, and one read
             // through it is read again once it is gone (and settled as built for another
@@ -1243,7 +1320,9 @@ impl Catalog {
     /// [`Scanned::NoPlugins`]. In one saved before version 4 the VST3 files that hold plug-ins
     /// count as changed, so the next scan reads them again and learns which support ARA. In one
     /// saved before version 6 the incompatible VST3 files count as changed, so the next scan
-    /// reads them again and settles them with the current Linux bundle folder.
+    /// reads them again and settles them with the current Linux bundle folder. In one saved before
+    /// version 7 the VST2 files that hold plug-ins count as changed, so the next scan reads them
+    /// again and learns which effects are mono.
     pub fn from_json(text: &str) -> Self {
         let Ok(value) = serde_json::from_str::<Value>(text) else { return Self::default() };
         let version = value.get("version").and_then(Value::as_u64);
@@ -1252,6 +1331,7 @@ impl Catalog {
         }
         let before_ara = version < Some(4);
         let before_linux_bundle = version < Some(6);
+        let before_channels = version < Some(7);
         let entries = value
             .get("entries")
             .and_then(Value::as_array)
@@ -1283,11 +1363,14 @@ impl Catalog {
                                 for plugin in plugins {
                                     plugin.ara = false;
                                 }
-                                modified = 0;
+                                modified = RESCAN;
                             }
                         }
                         if before_linux_bundle && is_vst3(&path) && matches!(scanned, Scanned::Incompatible(_)) {
-                            modified = 0;
+                            modified = RESCAN;
+                        }
+                        if before_channels && is_vst2(&path) && matches!(scanned, Scanned::Plugins(_)) {
+                            modified = RESCAN;
                         }
                         Some(Entry { path, bundle, modified, size, scanned, tried })
                     })

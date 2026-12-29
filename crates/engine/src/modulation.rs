@@ -54,11 +54,13 @@ struct Source {
     values: [f64; PARAM_COUNT],
     lfo: Lfo,
     /// Display-phase cycle position while stopped, kept in step with the device panel's live
-    /// scope so modulation feedback and the knob sweep on the same tick.
+    /// scope so modulation feedback, stopped modulation and the knob sweep share the same tick.
     visual_cycles: f64,
     /// The held stopped-display value while Hold is active, matching the device scope's held
     /// level rather than re-evaluating an ungated waveform.
     visual_held: Option<f64>,
+    /// Frames processed while the transport has been stopped, for the stopped modulation grid.
+    stopped_frames: u64,
     /// The last retrigger button state, so only its rising edge jumps the phase.
     last_retrigger: bool,
     /// A rising edge seen between audio blocks, consumed on the next transport span.
@@ -88,6 +90,7 @@ impl Source {
             lfo: Lfo::new(LfoSettings::default()),
             visual_cycles: 0.0,
             visual_held: None,
+            stopped_frames: 0,
             last_retrigger: false,
             retrigger_pending: false,
         };
@@ -242,8 +245,7 @@ fn emit_delta(mapping: &Mapping, slots: &mut [DeviceSlot], lanes: &mut DeviceLan
 }
 
 /// Sets the normalized delta the panel's live feedback shows for `mapping` without sending
-/// anything to its target. While stopped this follows the scope's display-only waveform while
-/// the target keeps the LFO's last output. Never allocates.
+/// anything to its target. Never allocates.
 fn set_feedback(mapping: &Mapping, slots: &mut [DeviceSlot], lanes: &mut DeviceLanes, delta: f64) {
     match mapping.target {
         MappingTarget::Native { param } => {
@@ -280,6 +282,7 @@ impl Modulation {
             std::mem::swap(&mut source.lfo, &mut old_source.lfo);
             std::mem::swap(&mut source.visual_cycles, &mut old_source.visual_cycles);
             std::mem::swap(&mut source.visual_held, &mut old_source.visual_held);
+            std::mem::swap(&mut source.stopped_frames, &mut old_source.stopped_frames);
             std::mem::swap(&mut source.last_retrigger, &mut old_source.last_retrigger);
             std::mem::swap(&mut source.retrigger_pending, &mut old_source.retrigger_pending);
         }
@@ -518,9 +521,9 @@ impl Modulation {
     /// Plans the block's modulation deltas into `lanes` and the target plug-in slots: each
     /// source LFO advances across its transport spans, its own automation changes and each
     /// mapping's target transport spans, and each mapping gets a normalized delta at the target
-    /// input beat's frame grid. While a target's transport is stopped it keeps the LFO's held
-    /// output, while the monitor's live feedback follows the display-only stopped waveform.
-    /// Never allocates.
+    /// input beat's frame grid. While the source and target are stopped, the live display
+    /// waveform drives the target and the monitor's feedback together; a stopped target still
+    /// hearing a playing source's latency tail keeps its last received delta. Never allocates.
     pub(crate) fn plan(
         &mut self,
         lanes: &mut DeviceLanes,
@@ -620,14 +623,24 @@ impl Modulation {
                     };
                     source.begin_span(piece_beat, span_context.playing);
                     let stopped_settings = source.lfo.settings();
-                    let stopped_output = if stopped_settings.hold {
+                    let stopped_hold = stopped_settings.hold;
+                    let stopped_output = if stopped_hold {
                         *source.visual_held.get_or_insert_with(|| stopped_settings.output_at(source.visual_cycles, 1.0))
                     } else {
                         source.visual_held = None;
                         stopped_settings.output_at(source.visual_cycles, 1.0)
                     };
-                    // The real target keeps the LFO's last running output while its transport is
-                    // stopped; the stopped display waveform only feeds the monitor's live feedback.
+                    let stopped_rate = if stopped_settings.synced {
+                        source_tempo / 60.0 / stopped_settings.cycle_beats
+                    } else {
+                        stopped_settings.rate_hz
+                    };
+                    let stopped_rate = if stopped_rate.is_finite() && stopped_rate > 0.0 { stopped_rate } else { 1.0 };
+                    let stopped_cycles = source.visual_cycles;
+                    let stopped_frames = source.stopped_frames;
+                    // The real target keeps the LFO's last running output through a latency tail
+                    // while its source is still playing; while both are stopped, the live display
+                    // waveform drives the target as well as the feedback.
                     let held_output = source.lfo.value();
                     let mut target_playing_tail = false;
                     for mapping_index in 0..mappings.len() {
@@ -643,6 +656,39 @@ impl Modulation {
                             sample_rate,
                         );
                         if !target_context.playing {
+                            if !span_context.playing {
+                                if stopped_hold {
+                                    let delta = mapping.delta(stopped_output);
+                                    if (mapping.last.is_nan() || delta != mapping.last)
+                                        && emit_delta(mapping, slots, lanes, global_start, delta)
+                                    {
+                                        mapping.last = delta;
+                                    }
+                                } else {
+                                    if mapping.last.is_nan() {
+                                        let delta = mapping.delta(stopped_settings.output_at(stopped_cycles, 1.0));
+                                        if emit_delta(mapping, slots, lanes, global_start, delta) {
+                                            mapping.last = delta;
+                                        }
+                                    }
+                                    let mut frame = (MOD_STEP - (stopped_frames as usize % MOD_STEP)) % MOD_STEP;
+                                    while frame < piece_frames {
+                                        let cycles = stopped_cycles + frame as f64 / sample_rate * stopped_rate;
+                                        let delta = mapping.delta(stopped_settings.output_at(cycles, 1.0));
+                                        if delta != mapping.last
+                                            && emit_delta(mapping, slots, lanes, global_start + frame, delta)
+                                        {
+                                            mapping.last = delta;
+                                        }
+                                        frame += MOD_STEP;
+                                    }
+                                }
+                                if mapping.last.is_finite() {
+                                    set_feedback(mapping, slots, lanes, mapping.last);
+                                }
+                                mapping.expected_beat = None;
+                                continue;
+                            }
                             // A running mapping keeps the exact last delta it sent (including
                             // through a latency tail); a new or range-edited mapping starts
                             // from the LFO's held output and is sent once.
@@ -652,9 +698,7 @@ impl Modulation {
                                     mapping.last = delta;
                                 }
                             }
-                            let feedback =
-                                if !span_context.playing { mapping.delta(stopped_output) } else { mapping.last };
-                            set_feedback(mapping, slots, lanes, feedback);
+                            set_feedback(mapping, slots, lanes, mapping.last);
                             mapping.expected_beat = None;
                             continue;
                         }
@@ -725,6 +769,7 @@ impl Modulation {
                             let rate = if rate.is_finite() && rate > 0.0 { rate } else { 1.0 };
                             source.visual_cycles += piece_frames as f64 / sample_rate * rate;
                         }
+                        source.stopped_frames = source.stopped_frames.saturating_add(piece_frames as u64);
                         if target_playing_tail {
                             source.lfo.advance_playing_clock(piece_frames, sample_rate);
                         } else {
@@ -766,6 +811,7 @@ mod source_tests {
             lfo: Lfo::new(settings),
             visual_cycles: 0.0,
             visual_held: None,
+            stopped_frames: 0,
             last_retrigger: true,
             retrigger_pending: true,
         };

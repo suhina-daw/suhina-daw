@@ -3,7 +3,7 @@ description: The VST2 interface as Suhina holds it — the entry points, the AEf
 read_when: VST2, VST 2, AEffect, opcode, op-code, dispatcher, audioMaster, VstEvents, VstMidiEvent, VstTimeInfo, state chunk, effGetChunk, effSetChunk, VSTPluginMain, main_macho, vestige, mock VST2, probe, vst2 feature, test:vst2, --vst2-probe, SUHINA_TEST_VST2
 type: spec
 status: draft
-last_verified: 2026-11-12
+last_verified: 2026-12-29
 covers:
   - crates/plugin-host/src/vst2/**
   - crates/plugin-host/tests/vst2.rs
@@ -375,7 +375,10 @@ ADR's 2026-10-31 amendment) and checks that a build without it still compiles.
 The scan reads a VST2 file the same way the host loads it — entry, magic, identity, counts,
 category, then close — in the disposable scan worker the other formats use
 ([`crates/plugin-host/src/vst2/host.rs`](../../crates/plugin-host/src/vst2/host.rs) ›
-`describe`). A VST2 plug-in is a `.vst` bundle on macOS, a `.dll` on Windows or a `.so` on
+`describe`). Of the counts, an effect's input count names its channels in the features it is
+listed with: `mono` for one input, `stereo` for two, nothing for another width or an instrument
+(a vendor's mono build that reports its stereo twin's name is told apart by it, #1816;
+[plug-in hosting](plugin-hosting.md) › Scanning). A VST2 plug-in is a `.vst` bundle on macOS, a `.dll` on Windows or a `.so` on
 Linux; the system's VST folders are standard ones and any folder can be added for the
 format (`plugin.addFolder { folder, format: "vst2" }`). A `.dll` or a `.so` can be any library
 and loading one runs its code, so only a folder for VST2 takes those; a folder for every format
@@ -385,11 +388,12 @@ scanned VST2 plug-in's id is its unique id as eight hex digits — the form the 
 for a VST2 device ([`DeviceKind::Vst2`](../../crates/model)) — so a project's device and a
 scanned plug-in meet by it.
 
-A project's VST2 device is still played by an installed VST3 that declares it replaces it or
-whose class id comes from its id (ADR 0006 decision 8). Next comes the plug-in **itself**, found
-by its id in the catalog when exactly one has it (`How::Itself`), its saved state its own native
-form. A VST3 found only by name or as a newer version comes after, as it promises nothing about
-the state. The state's
+When a project specifies a mono or stereo build, the catalog must match both its VST2 id and
+input count. A missing build keeps its state and is reported by name and width. For an id alone,
+including imports and older projects, a VST3 declaring compatibility comes first (ADR 0006
+decision 8). The VST2 plug-in itself (`How::Itself`) comes before a VST3 whose class id is only
+derived from the VST2 id, followed by a match by name or version. See
+[plug-in hosting](plugin-hosting.md#vst2-projects) for the full order. The state's
 bank forms are one code path for the importer, the hand-over and this host
 ([`crates/plugins/src/vst2.rs`](../../crates/plugins/src/vst2.rs)).
 

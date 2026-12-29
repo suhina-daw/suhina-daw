@@ -31,8 +31,8 @@ use suhina_model::{
     MAX_MAPPINGS, MAX_TEMPO_CHANGES, MAX_TIME_SIGNATURE_CHANGES, Macro, MacroMapping, MappedDevice, MappingSource,
     MappingTarget, Marker, MidiInput, MidiOutput, MidiPort, MidiTarget, ModulationMapping, Monitor, Note, Project, Rgb,
     SWING_RANGE, Scale, ScaleMode, Scene, SceneId, Send, SignalPoint, Slot, StretchMode, TakeLane, TapPoint,
-    TempoPoint, TempoSource, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, WarpMarker, automation,
-    max_clip_gain, valid_bpm,
+    TempoPoint, TempoSource, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, Vst2Inputs, WarpMarker,
+    automation, max_clip_gain, valid_bpm,
 };
 use suhina_model::{ENVELOPE_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail, WarpSettings};
 use suhina_model::{
@@ -49,7 +49,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 33;
+pub const VERSION: u64 = 35;
 /// The same encoded size limit applies to opening, saving and backing up a project.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -153,17 +153,17 @@ pub fn from_json(text: &str) -> Result<Project, ProjectFileError> {
 }
 
 /// Whether a file of `version` may hold buses, and with them tracks in the order they show in and
-/// only the sends they were given. That came with version 33; version 30 is the one the first test
-/// builds of buses wrote, and versions 31 and 32, written without them, have none of it.
+/// only the sends they were given. That came with version 35; version 30 is the one the first test
+/// builds of buses wrote, and versions 31 to 34, written without them, have none of it.
 fn holds_buses(version: u64) -> bool {
-    version >= 33 || version == 30
+    version >= 35 || version == 30
 }
 
 /// Whether `project`, read from a file of `version`, was written by a test build of buses from
-/// before they were merged, which called its files version 32 too: only those have a bus or an FX
-/// track among the others.
+/// before they were merged, which called its files version 32 or 33 too: only those have a bus or
+/// an FX track among the others. They were built before next's version 33 was.
 fn from_a_bus_test_build(version: u64, project: &Project) -> bool {
-    version == 32 && project.tracks.iter().any(|t| t.bus || t.among_tracks)
+    matches!(version, 32 | 33) && project.tracks.iter().any(|t| t.bus || t.among_tracks)
 }
 
 /// The format and key of a content's extension that names the file its audio is the reverse of
@@ -550,11 +550,11 @@ fn track_value(t: &Track) -> Value {
         if t.frozen {
             map.insert("frozen".into(), json!(true));
         }
-        // Version 32: only a bus says so (`docs/spec/buses.md`).
+        // Version 33: only a bus says so (`docs/spec/buses.md`).
         if t.bus {
             map.insert("bus".into(), json!(true));
         }
-        // Version 32: only an FX track put among the others says so (`docs/spec/fx-tracks.md`).
+        // Version 33: only an FX track put among the others says so (`docs/spec/fx-tracks.md`).
         if t.among_tracks {
             map.insert("among_tracks".into(), json!(true));
         }
@@ -685,7 +685,14 @@ fn device_value(d: &Device) -> Value {
         DeviceKind::Faust { path } => json!({ "type": "faust", "path": path }),
         DeviceKind::Clap { id } => json!({ "type": "clap", "id": id }),
         DeviceKind::Vst3 { id } => json!({ "type": "vst3", "id": id }),
-        DeviceKind::Vst2 { id } => json!({ "type": "vst2", "id": id }),
+        // From version 34: `inputs`, the selected build, left out when it is not known.
+        DeviceKind::Vst2 { id, inputs } => {
+            let mut kind = json!({ "type": "vst2", "id": id });
+            if let Some(inputs) = inputs {
+                kind["inputs"] = json!(*inputs as u8);
+            }
+            kind
+        }
         DeviceKind::Au { id } => json!({ "type": "au", "id": id }),
         DeviceKind::Au3 { id } => json!({ "type": "au3", "id": id }),
         DeviceKind::Foreign { format, id } => json!({ "type": "foreign", "format": format, "id": id }),
@@ -812,7 +819,14 @@ fn group_value(g: &DeviceGroup) -> Value {
                             if d.id.is_some() { json!(d.id.0) } else { json!(path) }
                         }
                     };
-                    Some(json!({ "device": device, "param": x.param, "min": number(x.min), "max": number(x.max) }))
+                    let mut mapping =
+                        json!({ "device": device, "param": x.param, "min": number(x.min), "max": number(x.max) });
+                    if x.legacy_controls
+                        && let Some(map) = mapping.as_object_mut()
+                    {
+                        map.insert("legacy_controls".into(), Value::Bool(true));
+                    }
+                    Some(mapping)
                 })
                 .collect();
             json!({ "name": m.name, "mappings": mappings })
@@ -918,6 +932,10 @@ fn return_device_is_effect(device: &Device) -> bool {
 /// The format of a drum kit preset ([device groups](device-groups.md) › Presets): the group's
 /// device as a project file writes it, with the kit's name outside it.
 pub const GROUP_PRESET_FORMAT: &str = "suhina-device-group";
+/// The version every group preset is written as, and the newest one read. Version 2 came with
+/// the compact bowed-string controls: a version 1 preset holds the old articulation and harmonic
+/// choices and its devices and macro mappings move onto the compact controls when read.
+pub const GROUP_PRESET_VERSION: u64 = 2;
 /// Most a drum kit preset may hold: the group preset cap ([device groups](device-groups.md) ›
 /// Presets), large enough for 128 pads and their effects, plug-in state included.
 pub const MAX_GROUP_PRESET_BYTES: usize = 16 * 1024 * 1024;
@@ -957,7 +975,7 @@ pub fn group_preset_json(device: &Device, name: &str) -> Result<Vec<u8>, Project
     }
     let root = json!({
         "format": GROUP_PRESET_FORMAT,
-        "version": 1,
+        "version": GROUP_PRESET_VERSION,
         "name": name,
         "author": "",
         "tags": [],
@@ -1031,13 +1049,16 @@ pub fn read_group_preset(data: &[u8]) -> Result<Option<GroupPreset>, ProjectFile
     if root.get("format").and_then(Value::as_str) != Some(GROUP_PRESET_FORMAT) {
         return Ok(None);
     }
-    match root.get("version").and_then(Value::as_u64) {
-        Some(1) => {}
+    let version = match root.get("version").and_then(Value::as_u64) {
+        Some(version) if (1..=GROUP_PRESET_VERSION).contains(&version) => version,
         Some(version) => {
-            return Err(format!("the preset is version {version}; this Suhina reads up to version 1").into());
+            return Err(format!(
+                "the preset is version {version}; this Suhina reads up to version {GROUP_PRESET_VERSION}"
+            )
+            .into());
         }
         None => return Err("the preset's version is missing".into()),
-    }
+    };
     let name = root
         .get("name")
         .and_then(Value::as_str)
@@ -1048,6 +1069,11 @@ pub fn read_group_preset(data: &[u8]) -> Result<Option<GroupPreset>, ProjectFile
     let mut device = read_device(value, "device")?;
     // A sidechain key names a channel of the source project; a preset carries none.
     suhina_model::visit_devices_mut(std::slice::from_mut(&mut device), &mut |inner| inner.inputs.clear());
+    // Before version 2 a preset's bowed-string devices and their macro mappings hold the old
+    // articulation and harmonic choices; move them onto the compact controls.
+    if version < 2 {
+        suhina_model::string_devices_legacy_controls(std::slice::from_mut(&mut device));
+    }
     if !device.as_group().is_some_and(|group| group.drum_kit) {
         return Err("the preset's device is not a drum kit".into());
     }
@@ -1925,6 +1951,14 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
             suhina_model::visit_devices_mut(&mut channel.devices, &mut suhina_model::eq_device_legacy_types);
         }
     }
+    // Before version 33 the bowed-string devices offered the old articulation and harmonic
+    // choices: their values, lanes and group macro mappings move onto the compact controls so
+    // every saved sound stays the same (docs/spec/violin.md › Parameters).
+    if version < 33 || from_a_bus_test_build(version, &project) {
+        for channel in &mut project.channels {
+            suhina_model::string_devices_legacy_controls(&mut channel.devices);
+        }
+    }
     Ok(project)
 }
 
@@ -2396,7 +2430,17 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
         Some("faust") => DeviceKind::Faust { path: required_text(k, "path", &kind_at)? },
         Some("clap") => DeviceKind::Clap { id: required_text(k, "id", &kind_at)? },
         Some("vst3") => DeviceKind::Vst3 { id: required_text(k, "id", &kind_at)? },
-        Some("vst2") => DeviceKind::Vst2 { id: whole(k, "id", &kind_at)? },
+        Some("vst2") => DeviceKind::Vst2 {
+            id: whole(k, "id", &kind_at)?,
+            inputs: match k.get("inputs") {
+                None => None,
+                Some(value) => Some(match value.as_u64() {
+                    Some(1) => Vst2Inputs::Mono,
+                    Some(2) => Vst2Inputs::Stereo,
+                    _ => return Err(format!("{kind_at}.inputs: expected 1 or 2").into()),
+                }),
+            },
+        },
         Some("au") => DeviceKind::Au { id: required_text(k, "id", &kind_at)? },
         Some("au3") => DeviceKind::Au3 { id: required_text(k, "id", &kind_at)? },
         Some("foreign") => {
@@ -2560,6 +2604,7 @@ fn read_group(k: &Obj, at: &str) -> Result<DeviceGroup, ProjectFileError> {
                 param: required_text(x, "param", &at)?,
                 min: float_or(x, "min", 0.0, &at)?,
                 max: float_or(x, "max", 1.0, &at)?,
+                legacy_controls: flag(x, "legacy_controls", false, &at)?,
             });
         }
         group.macros.push(Macro { name: text(m, "name", &at)?, mappings });

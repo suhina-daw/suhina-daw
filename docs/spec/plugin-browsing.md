@@ -3,7 +3,7 @@ description: How the browser shows installed plug-ins: the Plug-ins category lis
 read_when: plug-in views, browser plug-ins, instruments, effects, vendor, sorting, columns, name column, narrow browser, VST3 sub-categories, CLAP features, Audio Units, AU, favourites, tags
 type: spec
 status: current
-last_verified: 2026-12-09
+last_verified: 2026-12-29
 covers:
   - crates/ui/src/browser.rs
   - crates/ui/src/browser/browser_view.rs
@@ -40,6 +40,11 @@ rest. When the browser is narrowed, from either edge and whichever side of the w
 the name keeps at least 96 points: a column that would leave it less drops, the rightmost first,
 before the name is cut. Rows say nothing else at their right end (no "plug-in" note), so a
 column never shares its place with other text.
+
+When a product has separate mono and stereo builds with the same name, the list, tree and
+search results show both `<name> (Stereo)` and `<name> (Mono)`. Either word finds its build.
+The stereo build comes first in ascending name order. A lone build and a plug-in that supports
+several widths keep their reported names ([plug-in hosting](plugin-hosting.md) › Scanning).
 
 Rows behave the same in the list and in the tree: select, drag onto a track (one row, or
 several with the modifiers), pin, tag, right-click menu.

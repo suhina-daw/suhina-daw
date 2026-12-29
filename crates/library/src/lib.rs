@@ -1084,6 +1084,21 @@ pub fn rank(words: &[String], name: &str, path: &str) -> Option<u8> {
     Some(if word_start { 2 } else { 3 })
 }
 
+/// Sort a displayed pair of plug-in names by product, with stereo first.
+pub fn plugin_name_key(name: &str) -> (&str, bool) {
+    if let Some(base) = name.strip_suffix(" (Mono)") {
+        (base, true)
+    } else {
+        (name.strip_suffix(" (Stereo)").unwrap_or(name), false)
+    }
+}
+
+pub fn plugin_name_cmp(a: &str, b: &str) -> Ordering {
+    let (a, mono_a) = plugin_name_key(a);
+    let (b, mono_b) = plugin_name_key(b);
+    natural_cmp(a, b).then(mono_a.cmp(&mono_b))
+}
+
 /// Natural order: digits compare as numbers ("Kick 2" before "Kick 10"), letters without
 /// regard to case.
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {

@@ -2256,7 +2256,7 @@ impl Rack {
                 }
                 _ => {
                     let Some((matched, instrument)) = find(&env.catalog, device) else {
-                        missing.push(device.name.clone());
+                        missing.push(missing_name(device));
                         self.instances.insert(found.key, Instance::new(PluginStatus::Missing, None, 0));
                         continue;
                     };

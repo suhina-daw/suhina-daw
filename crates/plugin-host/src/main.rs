@@ -287,10 +287,8 @@ fn describe(file: &str) -> Result<Vec<suhina_plugins::scan::PluginInfo>, String>
         "test:hang" => loop {
             thread::sleep(Duration::from_secs(60));
         },
-        "test:clap" | "test:clap-mix" | "test:clap-delay" | "test:clap-delay-tone" | "test:clap-ports" => {
-            clap::describe(file)
-        }
-        "test:vst3" | "test:vst3-mix" | "test:vst3-gate" | "test:vst3-late" => vst3::describe(file),
+        _ if clap::is_test(file) => clap::describe(file),
+        _ if vst3::is_test(file) => vst3::describe(file),
         #[cfg(feature = "vst2")]
         "test:vst2" => vst2::host::describe(file),
         #[cfg(debug_assertions)]
@@ -380,13 +378,7 @@ fn start(
         }
         return au::AuPlugin::load(plugin, instance, served, sample_rate).map(|p| Box::new(p) as Loaded);
     }
-    if plugin.starts_with("clap:")
-        || plugin == "test:clap"
-        || plugin == "test:clap-mix"
-        || plugin == "test:clap-delay"
-        || plugin == "test:clap-delay-tone"
-        || plugin == "test:clap-ports"
-    {
+    if plugin.starts_with("clap:") || clap::is_test(plugin) {
         return clap::ClapPlugin::load(plugin, instance, served, sample_rate).map(|p| Box::new(p) as Loaded);
     }
     if plugin.starts_with("vst3:") || vst3::is_test(plugin) {

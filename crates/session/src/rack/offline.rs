@@ -135,7 +135,7 @@ pub(crate) fn start_offline_without(
             Ok(None)
                 if device.clip_host
                     && find(&env.catalog, device).is_some_and(|(m, _)| !env.catalog.ara_enabled(&m.plugin.spec())) => {}
-            Ok(None) => missing.push(device.name.clone()),
+            Ok(None) => missing.push(missing_name(device)),
             Err(e) => offline.notices.push(format!("{} could not start: {e}", device.name)),
         }
     }
