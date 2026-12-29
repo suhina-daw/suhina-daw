@@ -1357,11 +1357,8 @@ fn envelope(
                 ));
             }
             if let Some(p) = level_param {
-                let value = p.min + next[2] * (p.max - p.min);
-                edits.push((
-                    p,
-                    (value - f64::from(keys.y) * (p.max - p.min) * 0.01 * f64::from(fine)).clamp(p.min, p.max),
-                ));
+                let share = key_share(p, next[2], -f64::from(keys.y) * 0.01 * f64::from(fine));
+                edits.push((p, value_at_share(p, share, false)));
             }
             for (p, value) in edits {
                 actions.push(Action::new("device.setParam", json!({"track":track.0,"device":at.value(),"param":p.id,"value":if response.double_clicked() { p.default } else { value },"gesture":format!("envelope:{}:{}:{}_{}", track.0, at.value(), control.id, index)})));
@@ -2243,7 +2240,10 @@ fn handle(
         let value = if response.double_clicked() {
             Some(axis.parameter.default)
         } else if keys != 0.0 {
-            Some(axis.value_at(axis.share() + keys))
+            let p = axis.parameter;
+            let step = if axis.drag_scale < 0.0 { -keys } else { keys };
+            let share = key_share(p, normalized(p, axis.logarithmic), step);
+            Some(value_at_share(p, share, axis.logarithmic))
         } else {
             along.map(|share| axis.value_at(share))
         };
@@ -2392,6 +2392,17 @@ fn value_at_share(p: &GraphParameter, share: f64, log: bool) -> f64 {
         (p.min.ln() + share * (p.max.ln() - p.min.ln())).exp()
     } else {
         p.min + share * (p.max - p.min)
+    }
+}
+
+// Silence spans several key steps on some gain dials. The first step up must
+// reach at least the first tenth of a dB above the minimum, even with Shift.
+fn key_share(p: &GraphParameter, share: f64, step: f64) -> f64 {
+    let next = share + step;
+    if p.travel == ParameterTravel::Gain && share == 0.0 && step > 0.0 {
+        next.max(p.shape().to_normalized(p.min + 0.1))
+    } else {
+        next
     }
 }
 
@@ -2965,8 +2976,8 @@ fn readout_line(control: &CustomControl, drawings: &[Draw], bounds: Rect, values
 }
 
 /// The format a control shows its value in: a number field's own, else that of the readout line
-/// bound to its parameter, else a plain number.
-fn shown_format(control: &CustomControl, drawings: &[Draw]) -> TextFormat {
+/// bound to its parameter. A balance slider without its own readout still takes hundredths.
+fn shown_format(control: &CustomControl, drawings: &[Draw], parameter: &GraphParameter) -> TextFormat {
     if let Some(Widget::Number { format, .. }) = &control.widget {
         return *format;
     }
@@ -2977,7 +2988,11 @@ fn shown_format(control: &CustomControl, drawings: &[Draw]) -> TextFormat {
             Draw::Text { parameter: Some(id), format, .. } if bound(id) => Some(*format),
             _ => None,
         })
-        .unwrap_or_default()
+        .unwrap_or(if parameter.unit == "balance" && control.gesture == UiGesture::Position {
+            TextFormat::Balance
+        } else {
+            TextFormat::Number
+        })
 }
 
 /// A number typed into a control, read in the unit its value is shown in (`current` is the value
@@ -3767,8 +3782,9 @@ pub(crate) fn show_scaled(
                     i.modifiers.shift,
                 )
             });
-            let keyed = (up != 0)
-                .then(|| normalized(p, binding.logarithmic) + f64::from(up) * if shift { 0.001 } else { 0.01 });
+            let keyed = (up != 0).then(|| {
+                key_share(p, normalized(p, binding.logarithmic), f64::from(up) * if shift { 0.001 } else { 0.01 })
+            });
             if let Some(x) = control.x.as_ref().filter(|_| height.is_some())
                 && parameters.iter().any(|w| w.id == x.parameter && w.value != f64::from(wanted))
             {
@@ -3781,7 +3797,7 @@ pub(crate) fn show_scaled(
                 ));
             }
             if let Some(next) = height.or(keyed) {
-                let value = p.min + next.clamp(0.0, 1.0) * (p.max - p.min);
+                let value = value_at_share(p, next, binding.logarithmic);
                 // The stroke is one gesture, which the window ends on mouse up (#1146); a click
                 // or a key sets its bar even to the value it has.
                 if value != p.value || response.clicked() || keyed.is_some() {
@@ -4146,8 +4162,6 @@ pub(crate) fn show_scaled(
             crate::kit::widgets::release_value_keys(ui.ctx(), response.id);
         }
         let typed_value = typed.and_then(|t| t.trim().replace(',', ".").parse::<f64>().ok());
-        // A typed number is in the unit the value is shown in (50 on a percentage is 50 %).
-        let shown = shown_format(control, drawings);
         let (mut dx, mut dy, button, fine) = ui.input(|i| {
             (
                 i32::from(focused && i.key_pressed(egui::Key::ArrowRight))
@@ -4345,10 +4359,11 @@ pub(crate) fn show_scaled(
                 }
                 UiGesture::Drag if response.dragged() => {
                     let delta = crate::kit::widgets::value_drag_delta(ui, &response);
-                    // A discrete value is rounded when it is written, so a drag that moves less than half
-                    // a step in a frame would be lost: the unrounded position is kept while the drag lasts.
+                    // Rounding a discrete value or reading silence back as zero would discard
+                    // small movements. Keep the actual position for the duration of this drag.
+                    let keeps_travel = discrete || p.travel == ParameterTravel::Gain;
                     let position_id = response.id.with(("drag-position", axis));
-                    if discrete && !response.drag_started() {
+                    if keeps_travel && !response.drag_started() {
                         next = ui.data(|data| data.get_temp::<f64>(position_id)).unwrap_or(old);
                     }
                     next += if axis == 0 {
@@ -4358,7 +4373,7 @@ pub(crate) fn show_scaled(
                     } * fine
                         * f64::from(binding.drag_scale);
                     next = next.clamp(0.0, 1.0);
-                    if discrete {
+                    if keeps_travel {
                         ui.data_mut(|data| data.insert_temp(position_id, next));
                     }
                 }
@@ -4377,7 +4392,9 @@ pub(crate) fn show_scaled(
                 _ => {}
             }
             if takes_values {
-                next += (if axis == 0 { dx } else { dy }) as f64 * 0.01 * fine * f64::from(binding.drag_scale.signum());
+                let step =
+                    f64::from(if axis == 0 { dx } else { dy }) * 0.01 * fine * f64::from(binding.drag_scale.signum());
+                next = key_share(p, next, step);
             }
             let mut value = value_at_share(p, next, binding.logarithmic);
             let step_click = if matches!(control.widget, Some(Widget::Stepper { .. }))
@@ -4417,6 +4434,7 @@ pub(crate) fn show_scaled(
             let primary = (axis == 1) == control.y.is_some();
             let typed_here = typed_value.filter(|v| primary && v.is_finite());
             if let Some(typed) = typed_here {
+                let shown = shown_format(control, drawings, p);
                 value = typed_in_shown_unit(typed, shown, p.value).clamp(p.min, p.max);
             }
             if mapped_targets.iter().any(|(parameter, _)| parameter.id == p.id) {
@@ -4437,8 +4455,10 @@ pub(crate) fn show_scaled(
             {
                 mapped_click_only = true;
             }
+            // Clicking a drag control just focuses it for typing. An actual drag ends below.
+            let released = was_held && !held && control.gesture != UiGesture::Drag;
             if (mapped_targets.is_empty() || !mapped_click_only)
-                && ((interacting && changed) || response.drag_stopped() || (was_held && !held))
+                && ((interacting && changed) || response.drag_stopped() || released)
             {
                 control_actions.push(Action::new(
                     "device.setParam",

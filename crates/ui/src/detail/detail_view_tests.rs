@@ -248,11 +248,19 @@ fn utility_accepts_lfo_mapping_on_its_dials_and_sliders() {
     harness.run();
     harness.get_by_label("Map LFO slot 1").click();
     harness.run();
-    for label in ["Gain", "Width", "Balance", "Mid/Side"] {
+    for label in ["Gain", "Width"] {
         harness.get_by_label(&format!("Map {label} to LFO slot 1"));
     }
+    // Both the slider and its number are mapping targets. Click the wider one, the slider.
+    for label in ["Balance", "Mid/Side", "Bass Mono Frequency"] {
+        assert_eq!(harness.query_all_by_label(&format!("Map {label} to LFO slot 1")).count(), 2, "{label}");
+    }
     assert!(harness.query_by_label("Map Mono to LFO slot 1").is_none());
-    harness.get_by_label("Map Balance to LFO slot 1").click();
+    harness
+        .query_all_by_label("Map Balance to LFO slot 1")
+        .max_by(|a, b| a.rect().width().total_cmp(&b.rect().width()))
+        .unwrap()
+        .click();
     harness.run();
     assert!(
         harness.state().iter().any(|a| a.id == "lfo.map" && a.params["target"] == 1 && a.params["param"] == "balance")
@@ -585,22 +593,21 @@ fn generated_list_detail(project: &Project) -> Detail {
 #[test]
 fn a_built_ins_generated_list_fits_the_compact_panel() {
     let mut project = demo_project();
-    project.channels[0].devices = vec![Device::new("Utility", DeviceKind::Builtin("utility".into()))];
-    let Detail::Devices(chain) = generated_list_detail(&project) else { panic!() };
+    project.channels[0].devices = vec![Device::new("Saturator", DeviceKind::Builtin("saturator".into()))];
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
     for device in &chain.devices {
         let graph = device.graph.as_ref().unwrap_or_else(|| panic!("{} has a panel", device.name));
         assert!(graph.canvas.is_none() && graph.nodes.is_empty(), "the generated list, no graph");
         let height = panel_height(device, None);
         assert!(height <= ROW + PAD * 2.0 + COMPACT_HEIGHT, "{}: {height}", device.name);
     }
-    // Utility's thirteen parameters do not fit one column: the rest continue in a second one to
-    // its right, every cell inside the standard height, so the panel widens and never scrolls.
-    let utility = &chain.devices[0];
-    let graph = utility.graph.as_ref().unwrap();
-    let cells = parameter_layout(&graph.parameters, COMPACT_WIDTH, list_height(utility, graph), &[]);
+    // The remaining parameters continue to the right, with every column inside the standard height.
+    let saturator = &chain.devices[0];
+    let graph = saturator.graph.as_ref().unwrap();
+    let cells = parameter_layout(&graph.parameters, COMPACT_WIDTH, list_height(saturator, graph), &[]);
     assert!(cells.iter().all(|c| c.bottom() <= COMPACT_HEIGHT + 0.5), "{cells:?}");
     assert_eq!(cells.first().unwrap().left(), 0.0);
-    assert_eq!(cells.last().unwrap().left(), COMPACT_WIDTH);
+    assert_eq!(cells.last().unwrap().left(), COMPACT_WIDTH * 2.0);
     assert_eq!(STACK_WIDTH, 272.0);
 }
 

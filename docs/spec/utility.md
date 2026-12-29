@@ -47,7 +47,10 @@ Values are plain values in their unit (ADR 0004). Ids are stable.
 
 The compact panel shows all thirteen parameters at once. The top row selects the channels,
 inverts polarity for each side, switches the DC filter and mutes the output. Balance, Mid/Side
-and Mono sit between Width and Gain. Gain points straight up at 0 dB. The bottom row groups
+and Mono sit between Width and Gain. Click a Balance or Mid/Side slider to set its value.
+Clicking the label or number leaves the value alone. Drag the number vertically or type a value
+and press Enter. Balance takes −100 to 100 and Mid/Side takes −1 to 1.
+Gain points straight up at 0 dB. The bottom row groups
 Bass Mono and Listen with a logarithmic crossover slider and its frequency readout. Both edit
 the same frequency. The sliders use the active theme's text and accent colors.
 

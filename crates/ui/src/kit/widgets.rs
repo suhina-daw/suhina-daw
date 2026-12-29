@@ -1428,16 +1428,18 @@ fn value_keys_with(
     let key = egui::Id::unique(ACTIVE_VALUE);
     let typed_id = response.id.with("typed");
     let pass = ctx.cumulative_pass_nr();
-    if response.clicked() || response.drag_started_by(egui::PointerButton::Primary) {
+    let pointer_edit =
+        response.clicked_by(egui::PointerButton::Primary) || response.drag_started_by(egui::PointerButton::Primary);
+    let active = ctx.data(|d| d.get_temp::<(egui::Id, u64)>(key)).is_some_and(|(id, _)| id == response.id);
+    // Enter also counts as a click on the focused widget. Keep its typed number until Enter commits it.
+    if pointer_edit || (!active && response.clicked()) {
         suhina_plugins::trace!("value control takes the keys: {:?}", response.id);
         ctx.data_mut(|d| {
             d.insert_temp(key, (response.id, pass));
             d.remove::<bool>(egui::Id::unique(SEPARATORS));
             d.remove::<String>(typed_id);
         });
-    }
-    let active = ctx.data(|d| d.get_temp::<(egui::Id, u64)>(key)).is_some_and(|(id, _)| id == response.id);
-    if !active {
+    } else if !active {
         return (0, false, None);
     }
     // A control that became disabled while it held the keys (a parameter a macro now maps) lets

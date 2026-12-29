@@ -254,6 +254,8 @@ starts at the press and moves the value as far as the pointer moves, Shift for p
 the pointer hidden and held still as a slider's handle does, and back on the value's place on
 release), toggle, momentary.
 Bindings map normalized coordinates to parameter units with optional logarithmic mapping.
+For a gain parameter, bindings and normalized drawings always use the parameter's gain scale.
+The first arrow step up from silence reaches at least 0.1 dB above the minimum, even with Shift.
 Keyboard arrows edit axes, Shift provides fine adjustment, double click resets defaults; on a
 parameter in semitones (unit `st`, a pitch or a transpose) an arrow steps one semitone and Shift
 with it an octave. A value control takes the keys once clicked, as every value control in the
@@ -309,9 +311,9 @@ Edits dispatch `device.setParam` with a shared gesture id so a two-axis drag is 
 A parameter id cannot start with `#`, which names the host's values. All bindings reference declared parameter ids, and values use their range/discrete clamping.
 A control's widget id belongs to its canvas, so a compact panel and an expanded one drawn together can
 both have a control of the same id. While a `drag` control moves a discrete parameter (integer, choice,
-toggle), the host keeps the unrounded drag position until the button is released, so a slow drag adds up
-across frames instead of being rounded back to the old value. The pointer is hidden while a `drag`
-control or a knob is dragged. A value that rounds to zero shows no minus sign (`0`, not `-0`).
+toggle) or a gain parameter, the host keeps the unrounded position until the button is released.
+Small movements add up across frames, even in the part of a gain dial that reads as silence.
+The pointer is hidden while a `drag` control or a knob is dragged. A value that rounds to zero shows no minus sign (`0`, not `-0`).
 
 A canvas may hide stock parameter rows with `hidden_parameters`; this only changes presentation.
 All hidden values remain available through commands and project state. UI resources do not run
@@ -342,7 +344,8 @@ A value expression uses `op`: `parameter` has `parameter` (id), `normalized` (fa
 (false); `add`, `multiply`, `min` and `max` have `a` and `b`; `readout` has `index` (0 – 34) and reads the device's live value of that index ([ADR 0032](../decisions/0032-device-readouts.md)), 0 while it hands none; drawings and `visible_when` may also name `#r0` … `#r34` `#expanded` (1 while the device's expanded panel is open) as parameters, bindings never; `sin` and `cos` have `value` (radians).
 The `equal` expression has `a` and `b` and returns 1 when their difference is less than 0.0001, otherwise 0; use it for selected segment highlights.
 The parameter expression returns raw units unless `normalized` is true. Use the same
-`logarithmic` flag on bindings and normalized drawings.
+`logarithmic` flag on bindings and normalized drawings. A gain parameter uses its gain scale
+regardless of that flag.
 
 A serialized control referencing a declared continuous `cutoff` parameter:
 

@@ -2505,6 +2505,8 @@ fn utility_centers_zero_db_and_sets_its_sliders_in_their_own_units() {
     let gain = graph.parameters.iter().find(|p| p.id == "gain").unwrap();
     assert_eq!(normalized(gain, false), 0.5);
     assert_eq!(value_at_share(gain, 0.25, false), -17.5);
+    let pixel = 1.0 / crate::kit::widgets::PARAMETER_DRAG_PIXELS;
+    assert!((value_at_share(gain, 0.5 + pixel, false) - 0.175).abs() < 1e-9);
     for (id, fraction, expected) in [
         ("balance", 0.75, 0.5),
         ("midSide", 0.25, -0.5),
@@ -2520,6 +2522,86 @@ fn utility_centers_zero_db_and_sets_its_sliders_in_their_own_units() {
             "{id}: {actions:?}"
         );
     }
+}
+
+#[test]
+fn utility_captions_and_readouts_do_not_position_the_sliders() {
+    let panel = suhina_device_registry::panel("utility").unwrap();
+    let canvas = panel.ui.as_ref().unwrap();
+    let parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    for (id, y, input, expected) in [("balance", 41., "-30", -0.3), ("midSide", 86., "0.25", 0.25)] {
+        for x in [103., 157.] {
+            let actions = click(canvas, &parameters, Pos2::new(x, y));
+            assert!(!actions.iter().any(|a| a.id == "device.setParam"), "{id} at {x}: {actions:?}");
+        }
+        let [x, top, w, h] = canvas.controls.iter().find(|c| c.id == id).unwrap().bounds;
+        for at in [Pos2::new(157., y), Pos2::new(x + w / 2., top + h / 2.)] {
+            let mut events = click_to_focus(at);
+            events.push(vec![egui::Event::Text(input.into())]);
+            events.push(key(egui::Key::Enter));
+            let actions = frames(canvas, Vec2::from(canvas.size), &parameters, events);
+            assert!(
+                actions.iter().any(|a| a.params["param"] == id && a.params["value"] == expected),
+                "{at:?}: {actions:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn gain_drags_and_arrow_keys_leave_silence() {
+    for (device, id) in [("utility", "gain"), ("subtractive", "osc1_gain"), ("subtractive", "volume")] {
+        let info = suhina_device_registry::info(device).unwrap();
+        let shape = info.params[info.param_index(id).unwrap()].shape();
+        let mut gain = GraphParameter {
+            min: shape.min,
+            max: shape.max,
+            default: shape.default,
+            value: shape.min,
+            travel: ParameterTravel::from_shape(shape),
+            ..parameter(id, false)
+        };
+        let mut canvas = one_control([60., 60.], false, None, UiGesture::Drag, UiBinding::new(id));
+        let c = &mut Arc::make_mut(&mut canvas).controls[0];
+        c.y = c.x.take();
+        let step = |p: &GraphParameter, arrow| {
+            let mut events = click_to_focus(Pos2::new(30., 30.));
+            events.push(key(arrow));
+            last_value(&frames(&canvas, Vec2::splat(60.), std::slice::from_ref(p), events)).unwrap()
+        };
+        let first = step(&gain, egui::Key::ArrowUp);
+        assert!((first - gain.min - 0.1).abs() < 1e-6, "{device} {id} stepped to {first}");
+        gain.value = first;
+        assert!(step(&gain, egui::Key::ArrowUp) > first);
+        assert_eq!(step(&gain, egui::Key::ArrowDown), gain.min);
+        gain.value = gain.min;
+        slow_drag(&canvas, std::slice::from_mut(&mut gain), 60);
+        assert!(gain.value > gain.min, "{device} {id} did not move");
+    }
+}
+
+#[test]
+fn a_gain_draw_bar_and_envelope_edit_their_displayed_travel() {
+    let (canvas, mut parameters) = bars();
+    parameters[0] =
+        GraphParameter { min: -70., max: 35., value: 0., travel: ParameterTravel::Gain, ..parameter("a", false) };
+    let mut events = click_to_focus(Pos2::new(12., 50.));
+    events.push(key(egui::Key::ArrowUp));
+    let edits = frames(&canvas, Vec2::splat(100.), &parameters, events);
+    let values: Vec<_> =
+        edits.iter().filter(|a| a.params["param"] == "a").filter_map(|a| a.params["value"].as_f64()).collect();
+    assert_eq!(values.first(), Some(&0.0), "{values:?}");
+    assert!((values.last().unwrap() - 0.7).abs() < 1e-6, "{values:?}");
+
+    let size = Vec2::new(300., 116.);
+    let widget =
+        Widget::Envelope { attack: "b".into(), decay: "c".into(), level: "a".into(), release: Some("d".into()) };
+    let canvas = one_control(size.into(), false, Some(widget), UiGesture::Drag, UiBinding::new("a"));
+    let plot = EnvelopePlot::new(Rect::from_min_size(Pos2::ZERO, size), [0.5; 4], 3., true);
+    let mut events = click_to_focus(plot.points[3]);
+    events.push(key(egui::Key::ArrowUp));
+    let edits = frames(&canvas, size, &parameters, events);
+    assert!((last_value(&edits).unwrap() - 0.7).abs() < 1e-6, "{edits:?}");
 }
 
 #[test]
@@ -2544,16 +2626,21 @@ fn slow_drag_on_an_integer_control_adds_up_across_frames() {
     });
     let mut parameters = vec![GraphParameter {
         control: suhina_device_sdk::ParameterControl::Integer,
+        travel: ParameterTravel::Integer,
         max: 7.0,
         value: 0.0,
         ..parameter("feedback", false)
     }];
+    slow_drag(&canvas, &mut parameters, 40);
+    assert!(parameters[0].value >= 1.0, "a slow drag must move an integer control, got {}", parameters[0].value);
+}
+
+fn slow_drag(canvas: &Arc<DeviceUi>, parameters: &mut [GraphParameter], pixels: i32) {
     let ctx = egui::Context::default();
     let start = Pos2::new(20., 20.);
     let mut frames = vec![(start, None), (start, Some(true))];
-    // 40 px up in 1 px steps: each step is far below half a step of the 0..7 range.
-    frames.extend((1..=40).map(|i| (start - Vec2::new(0., i as f32), None)));
-    frames.push((start - Vec2::new(0., 40.), Some(false)));
+    frames.extend((1..=pixels).map(|i| (start - Vec2::new(0., i as f32), None)));
+    frames.push((start - Vec2::new(0., pixels as f32), Some(false)));
     for (position, pressed) in frames {
         let mut events = vec![egui::Event::PointerMoved(position)];
         if let Some(pressed) = pressed {
@@ -2575,9 +2662,9 @@ fn slow_drag_on_an_integer_control_adds_up_across_frames() {
                 show(
                     ui,
                     Rect::from_min_size(Pos2::ZERO, Vec2::new(60., 60.)),
-                    &canvas,
+                    canvas,
                     &crate::detail::device_widgets::PanelState::none(),
-                    &parameters,
+                    parameters,
                     TrackId(1),
                     &crate::detail::detail_view::DeviceAt(vec![0]),
                     &mut actions,
@@ -2585,13 +2672,13 @@ fn slow_drag_on_an_integer_control_adds_up_across_frames() {
             },
         );
         output.textures_delta.clear();
-        // The command rounds an integer before the next frame reads it back.
+        // Feed each edit back as the device would on the next frame.
         if let Some(value) = actions.iter().filter_map(|a| a.params["value"].as_f64()).next_back() {
-            parameters[0].value = value.round();
+            parameters[0].value = parameters[0].shape().clamp(value);
         }
     }
-    assert!(parameters[0].value >= 1.0, "a slow drag must move an integer control, got {}", parameters[0].value);
 }
+
 #[test]
 fn two_axis_integer_drag_keeps_a_position_per_axis() {
     let canvas = Arc::new(DeviceUi {

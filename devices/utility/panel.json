@@ -43,46 +43,64 @@
         "tooltip": "Adjust stereo width. 100% keeps the original width."
       },
       {
-        "id": "balance", "name": "Balance", "bounds": [83, 33, 94, 32],
+        "id": "balanceLabel", "name": "Balance label", "bounds": [83, 33, 54, 15],
+        "widget": { "kind": "graphic", "drawing": [
+          { "kind": "text", "position": [3, 2], "text": "Balance", "size": 10, "color": [3, 1, 1, 255] }
+        ] }
+      },
+      {
+        "id": "balanceValue", "name": "Balance value", "bounds": [137, 34, 40, 15],
+        "widget": { "kind": "number", "format": "balance", "decimals": 0, "center": true, "color": [3, 1, 1, 255] },
+        "y": { "parameter": "balance" },
+        "tooltip": "Drag vertically or type a balance from -100 to 100"
+      },
+      {
+        "id": "balance", "name": "Balance", "bounds": [83, 51, 94, 14],
         "gesture": "position", "x": { "parameter": "balance" },
         "tooltip": "Balance the left and right channels. Double-click to center.",
         "drawing": [
-          { "kind": "text", "position": [3, 2], "text": "Balance", "size": 10, "color": [3, 1, 1, 255] },
-          { "kind": "text", "position": [74, 2], "text": "", "size": 10, "color": [3, 1, 1, 255],
-            "align": "center", "parameter": "balance", "format": "balance" },
-          { "kind": "line", "from": [2, 25], "to": [92, 25], "width": 2, "color": [3, 1, 1, 100] },
-          { "kind": "line", "from": [23.5, 22], "to": [23.5, 28], "color": [3, 1, 1, 100] },
-          { "kind": "line", "from": [70.5, 22], "to": [70.5, 28], "color": [3, 1, 1, 100] },
-          { "kind": "line", "from": [47, 21], "to": [47, 29], "color": [3, 1, 1, 180] },
-          { "kind": "line", "from": [47, 25], "to": [
-            { "op": "add", "a": 47, "b": { "op": "multiply", "a": 47, "b": { "op": "parameter", "parameter": "balance" } } }, 25
+          { "kind": "line", "from": [2, 7], "to": [92, 7], "width": 2, "color": [3, 1, 1, 100] },
+          { "kind": "line", "from": [23.5, 4], "to": [23.5, 10], "color": [3, 1, 1, 100] },
+          { "kind": "line", "from": [70.5, 4], "to": [70.5, 10], "color": [3, 1, 1, 100] },
+          { "kind": "line", "from": [47, 3], "to": [47, 11], "color": [3, 1, 1, 180] },
+          { "kind": "line", "from": [47, 7], "to": [
+            { "op": "add", "a": 47, "b": { "op": "multiply", "a": 47, "b": { "op": "parameter", "parameter": "balance" } } }, 7
           ], "width": 2, "color": [3, 1, 5, 255] },
           { "kind": "rect", "rect": [
             { "op": "max", "a": 0, "b": { "op": "min", "a": 88, "b": {
               "op": "add", "a": 44, "b": { "op": "multiply", "a": 47, "b": { "op": "parameter", "parameter": "balance" } }
-            } } }, 20, 6, 10
+            } } }, 2, 6, 10
           ], "radius": 1, "color": [3, 1, 1, 255] }
         ]
       },
       {
-        "id": "midSide", "name": "Mid/Side", "bounds": [83, 78, 94, 30],
+        "id": "midSideLabel", "name": "Mid/Side label", "bounds": [83, 78, 54, 15],
+        "widget": { "kind": "graphic", "drawing": [
+          { "kind": "text", "position": [3, 2], "text": "Mid/Side", "size": 10, "color": [3, 1, 1, 255] }
+        ] }
+      },
+      {
+        "id": "midSideValue", "name": "Mid/Side value", "bounds": [137, 79, 40, 15],
+        "widget": { "kind": "number", "format": "number", "decimals": 2, "center": true, "color": [3, 1, 1, 255] },
+        "y": { "parameter": "midSide" },
+        "tooltip": "Drag vertically or type a value from -1 to 1"
+      },
+      {
+        "id": "midSide", "name": "Mid/Side", "bounds": [83, 94, 94, 14],
         "gesture": "position", "x": { "parameter": "midSide" },
         "tooltip": "Drag left for mid only, right for side only. Double-click to center.",
         "drawing": [
-          { "kind": "text", "position": [3, 2], "text": "Mid/Side", "size": 10, "color": [3, 1, 1, 255] },
-          { "kind": "text", "position": [74, 2], "text": "", "size": 10, "color": [3, 1, 1, 255],
-            "align": "center", "parameter": "midSide", "decimals": 2 },
-          { "kind": "line", "from": [2, 22], "to": [92, 22], "width": 2, "color": [3, 1, 1, 100] },
-          { "kind": "line", "from": [23.5, 19], "to": [23.5, 25], "color": [3, 1, 1, 100] },
-          { "kind": "line", "from": [70.5, 19], "to": [70.5, 25], "color": [3, 1, 1, 100] },
-          { "kind": "line", "from": [47, 18], "to": [47, 26], "color": [3, 1, 1, 180] },
-          { "kind": "line", "from": [47, 22], "to": [
-            { "op": "add", "a": 47, "b": { "op": "multiply", "a": 47, "b": { "op": "parameter", "parameter": "midSide" } } }, 22
+          { "kind": "line", "from": [2, 6], "to": [92, 6], "width": 2, "color": [3, 1, 1, 100] },
+          { "kind": "line", "from": [23.5, 3], "to": [23.5, 9], "color": [3, 1, 1, 100] },
+          { "kind": "line", "from": [70.5, 3], "to": [70.5, 9], "color": [3, 1, 1, 100] },
+          { "kind": "line", "from": [47, 2], "to": [47, 10], "color": [3, 1, 1, 180] },
+          { "kind": "line", "from": [47, 6], "to": [
+            { "op": "add", "a": 47, "b": { "op": "multiply", "a": 47, "b": { "op": "parameter", "parameter": "midSide" } } }, 6
           ], "width": 2, "color": [3, 1, 5, 255] },
           { "kind": "rect", "rect": [
             { "op": "max", "a": 0, "b": { "op": "min", "a": 88, "b": {
               "op": "add", "a": 44, "b": { "op": "multiply", "a": 47, "b": { "op": "parameter", "parameter": "midSide" } }
-            } } }, 17, 6, 10
+            } } }, 1, 6, 10
           ], "radius": 1, "color": [3, 1, 1, 255] }
         ]
       },
