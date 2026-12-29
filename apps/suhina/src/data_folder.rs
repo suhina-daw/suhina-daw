@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 /// The file in the default data folder that names the folder in use, and the folder it names:
 /// the CLI reads the same (`suhina_plugins::library::data_folder`).
 pub use suhina_plugins::library::{DATA_POINTER as POINTER, pointed_data_folder as pointed};
-/// What is copied into a new folder: the settings, keys, recent projects and themes.
+/// Settings, keys, recent projects and host retry markers move with the themes.
 const FILES: &[&str] = &["settings.txt", "keymap.json", "recent.txt"];
 const THEMES: &str = "themes";
 const EXTENSIONS: &str = "extensions";
@@ -52,7 +52,7 @@ fn copy_over_keeping(from: &Path, to: &Path, links: &mut Vec<PathBuf>) -> Result
     std::fs::create_dir_all(to).map_err(|e| format!("could not make {}: {e}", to.display()))?;
     let mut copied = 0;
     let mut seen = 0;
-    for name in FILES {
+    for name in FILES.iter().copied().chain(suhina_plugins::HOST_RETRY_MARKERS) {
         copied += copy_file(&from.join(name), &to.join(name))?;
     }
     copy_tree(&from.join(THEMES), &to.join(THEMES), &mut copied, &mut seen, links)?;
@@ -107,7 +107,7 @@ pub fn move_data(
             }
         }
         copied = copy_over_keeping(from, to, &mut links)?;
-        for name in FILES {
+        for name in FILES.iter().copied().chain(suhina_plugins::HOST_RETRY_MARKERS) {
             remove_file(&from.join(name))?;
         }
         let themes = from.join(THEMES);
@@ -226,7 +226,14 @@ mod tests {
         assert_eq!(pointed(&default), None);
         // Moving: a backup beside the old folder, the files in the new one, none left behind.
         let moved = base.join("moved");
+        for marker in suhina_plugins::HOST_RETRY_MARKERS {
+            std::fs::write(default.join(marker), []).unwrap();
+        }
         let (backup, count) = move_data(&default, &moved, false, true).unwrap();
+        for marker in suhina_plugins::HOST_RETRY_MARKERS {
+            assert!(backup.join(marker).is_file() && moved.join(marker).is_file());
+            assert!(!default.join(marker).exists());
+        }
         assert!(count >= 1 && backup.join("settings.txt").is_file() && moved.join("settings.txt").is_file());
         assert!(!default.join("settings.txt").exists() && !default.join("themes").exists());
         assert!(move_data(&moved, &moved.join("inside"), false, true).is_err());

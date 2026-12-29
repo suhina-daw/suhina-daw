@@ -32,11 +32,15 @@ When Windows cancels the creation of a live VST2 or VST3 host (error 1223), the 
 app asks before the next attempt to start that host. **Restart** on the device and adding
 a plug-in again both go through the question. **Cancel** leaves the device stopped and
 keeps the question for next time. **OK** allows Suhina to try the ordinary launch again.
-The question runs on the start worker before it locks the shared process group. Scans,
-offline renders and background probes never ask.
+The question runs on the start worker without holding the shared process lock. Scans,
+offline renders and background probes neither ask nor record cancellations. Each live start
+checks again after waiting for its host group. If a question is pending it releases the
+locks before asking. A canceled restart keeps the cached plug-in state for the next try.
 
 The app remembers a cancellation in its data folder, separately for the regular host and
-the 32-bit bridge. A Windows application control block (4551) is a policy decision. Suhina
+the 32-bit bridge. Both markers follow a successful settings folder move. A failed
+marker removal is logged and retried on the next live start without revoking approval
+for this session. A Windows application control block (4551) is a policy decision. Suhina
 reports the blocked executable and cannot override that policy.
 
 ## Processes and instances

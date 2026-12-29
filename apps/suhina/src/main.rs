@@ -949,8 +949,11 @@ impl Window {
         // The extension store rides when it is the settings folder's own: an independent
         // `SUHINA_EXTENSIONS` root keeps its place (the session refuses a caller's root then).
         let extensions_rides = std::env::var_os("SUHINA_EXTENSIONS").is_none();
-        let moved = data_folder::move_data(&from, &to, false, extensions_rides)
-            .and_then(|(backup, count)| data_folder::point(&default, pointer).map(|()| (backup, count)));
+        let moved = suhina_plugins::move_host_retry_folder(&to, || {
+            let moved = data_folder::move_data(&from, &to, false, extensions_rides)?;
+            data_folder::point(&default, pointer)?;
+            Ok::<_, String>(moved)
+        });
         match moved {
             Ok((backup, count)) => {
                 if let Ok(mut current) = MOVED_DATA_DIR.lock() {
