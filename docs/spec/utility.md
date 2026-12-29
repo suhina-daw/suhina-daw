@@ -50,6 +50,8 @@ inverts polarity for each side, switches the DC filter and mutes the output. Bal
 and Mono sit between Width and Gain. Click a Balance or Mid/Side slider to set its value.
 Clicking the label or number leaves the value alone. Drag the number vertically or type a value
 and press Enter. Balance takes −100 to 100 and Mid/Side takes −1 to 1.
+A normal drag snaps to C for Balance, 0 for Mid/Side, 100% for Width and 0 dB for Gain.
+Keep dragging to go past the default, or hold Shift to make a fine adjustment beside it.
 Gain points straight up at 0 dB. The bottom row groups
 Bass Mono and Listen with a logarithmic crossover slider and its frequency readout. Both edit
 the same frequency. The sliders use the active theme's text and accent colors.

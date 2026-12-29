@@ -253,6 +253,8 @@ Gestures: drag (relative X/Y), position (Y upward: a click sets the value at the
 starts at the press and moves the value as far as the pointer moves, Shift for precision, with
 the pointer hidden and held still as a slider's handle does, and back on the value's place on
 release), toggle, momentary.
+Single-axis continuous `drag` and `position` controls share the generated knobs' and sliders'
+[default stop](../design/components.md#default-stops). Shift skips it for fine adjustment.
 Bindings map normalized coordinates to parameter units with optional logarithmic mapping.
 For a gain parameter, bindings and normalized drawings always use the parameter's gain scale.
 The first arrow step up from silence reaches at least 0.1 dB above the minimum, even with Shift.

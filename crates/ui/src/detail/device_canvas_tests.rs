@@ -2493,14 +2493,18 @@ fn pointer_gesture_at(
     actions
 }
 
-#[test]
-fn utility_centers_zero_db_and_sets_its_sliders_in_their_own_units() {
+fn utility_graph() -> crate::detail::detail_view::GraphBox {
     use crate::detail::detail_view::{Detail, build};
     use suhina_engine::model::{Device, DeviceKind};
     let mut project = crate::demo::demo_project();
     project.channels[0].devices = vec![Device::new("Utility", DeviceKind::Builtin("utility".into()))];
     let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
-    let graph = chain.devices[0].graph.as_ref().unwrap();
+    chain.devices.into_iter().next().unwrap().graph.unwrap()
+}
+
+#[test]
+fn utility_centers_zero_db_and_sets_its_sliders_in_their_own_units() {
+    let graph = utility_graph();
     let canvas = graph.canvas.as_ref().unwrap();
     let gain = graph.parameters.iter().find(|p| p.id == "gain").unwrap();
     assert_eq!(normalized(gain, false), 0.5);
@@ -2521,6 +2525,63 @@ fn utility_centers_zero_db_and_sets_its_sliders_in_their_own_units() {
                 && a.params["value"].as_f64().is_some_and(|v| (v - expected).abs() < 1e-5)),
             "{id}: {actions:?}"
         );
+    }
+}
+
+#[test]
+fn utility_drags_stop_at_the_exact_default_and_can_move_past_it() {
+    let graph = utility_graph();
+    let canvas = graph.canvas.as_ref().unwrap();
+    let size = Vec2::from(canvas.size);
+    for id in ["balance", "midSide", "gain", "width", "balanceValue", "midSideValue", "bassMonoFrequency"] {
+        let control = canvas.controls.iter().find(|c| c.id == id).unwrap();
+        let binding = control.x.as_ref().or(control.y.as_ref()).unwrap();
+        let [x, y, w, h] = control.bounds;
+        let mut p = graph.parameters.iter().find(|p| p.id == binding.parameter).unwrap().clone();
+        let default = normalized_value(&p, p.default, binding.logarithmic);
+        let slider = control.gesture == UiGesture::Position;
+        let travel = if slider { f64::from(w) } else { crate::kit::widgets::PARAMETER_DRAG_PIXELS };
+        let direction = if slider { Vec2::X } else { -Vec2::Y };
+        let center = Pos2::new(x + w * if slider { default as f32 } else { 0.5 }, y + h / 2.);
+        for sign in [-1., 1.] {
+            p.value = value_at_share(&p, default - sign * 12. / travel, binding.logarithmic);
+            let start = if slider { center - direction * (sign as f32 * 12.) } else { center };
+            let at = |distance| start + direction * (sign as f32 * distance);
+            // Start twelve points away, come within one, then continue one point at a time.
+            let mut events = vec![vec![egui::Event::PointerMoved(start)], press(start, true)];
+            for distance in 11..=18 {
+                events.push(vec![egui::Event::PointerMoved(at(distance as f32))]);
+            }
+            let edits = frames(canvas, size, std::slice::from_ref(&p), events);
+            let values: Vec<_> =
+                edits.iter().filter(|a| a.params["param"] == p.id).filter_map(|a| a.params["value"].as_f64()).collect();
+            assert_eq!(values.first(), Some(&p.default), "{id}: {values:?}");
+            assert_eq!(values.get(2), Some(&p.default), "{id}: {values:?}");
+            assert!((values.last().unwrap() - p.default) * sign > 0., "{id}: {values:?}");
+        }
+    }
+}
+
+#[test]
+fn utility_shift_drag_can_set_a_value_right_beside_the_default() {
+    let graph = utility_graph();
+    let canvas = graph.canvas.as_ref().unwrap();
+    let size = Vec2::from(canvas.size);
+    for id in ["balance", "midSide", "gain", "width"] {
+        let [x, y, w, h] = canvas.controls.iter().find(|c| c.id == id).unwrap().bounds;
+        let p = graph.parameters.iter().find(|p| p.id == id).unwrap();
+        let start = Pos2::new(x + w / 2., y + h / 2.);
+        let slider = matches!(id, "balance" | "midSide");
+        let delta = if slider { Vec2::X } else { -Vec2::Y };
+        let events = vec![
+            vec![egui::Event::PointerMoved(start)],
+            press(start, true),
+            vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT), egui::Event::PointerMoved(start + delta * 10.)],
+        ];
+        let edits = frames(canvas, size, &graph.parameters, events);
+        let travel = if slider { f64::from(w) } else { crate::kit::widgets::PARAMETER_DRAG_PIXELS };
+        let expected = value_at_share(p, normalized(p, false) + 1. / travel, false);
+        assert!((last_value(&edits).unwrap() - expected).abs() < 1e-6, "{id}: {edits:?}");
     }
 }
 

@@ -4306,6 +4306,11 @@ pub(crate) fn show_scaled(
             );
             let old = normalized(p, binding.logarithmic);
             let mut next = old;
+            let mut stopped = false;
+            let stop = |position, travel| {
+                let default = normalized_value(p, p.default, binding.logarithmic);
+                (control.x.is_none() || control.y.is_none()) && p.drag_at_default(position, default, travel, fine < 1.0)
+            };
             match control.gesture {
                 // A position drag starts where it was pressed, then moves as far as the pointer
                 // while the pointer hides and holds still, as a slider's handle does; on release
@@ -4333,6 +4338,10 @@ pub(crate) fn show_scaled(
                     let moved = if axis == 0 { delta.x as f64 / w as f64 } else { -delta.y as f64 / h as f64 } * fine;
                     next = (from + moved).clamp(0.0, 1.0);
                     ui.data_mut(|data| data.insert_temp(held_id, next));
+                    stopped = stop(next, f64::from(if axis == 0 { w } else { h }));
+                    if stopped {
+                        next = normalized_value(p, p.default, binding.logarithmic);
+                    }
                     // The point the pointer comes back to: this axis's place, the other axis's as
                     // the drag left it (or where the press was).
                     let mut back = ui
@@ -4359,11 +4368,10 @@ pub(crate) fn show_scaled(
                 }
                 UiGesture::Drag if response.dragged() => {
                     let delta = crate::kit::widgets::value_drag_delta(ui, &response);
-                    // Rounding a discrete value or reading silence back as zero would discard
-                    // small movements. Keep the actual position for the duration of this drag.
-                    let keeps_travel = discrete || p.travel == ParameterTravel::Gain;
+                    // Rounding, silence and the default stop can all hide small movements.
+                    // Keep the unsnapped position so the same drag can pass the stop.
                     let position_id = response.id.with(("drag-position", axis));
-                    if keeps_travel && !response.drag_started() {
+                    if !response.drag_started() {
                         next = ui.data(|data| data.get_temp::<f64>(position_id)).unwrap_or(old);
                     }
                     next += if axis == 0 {
@@ -4373,9 +4381,9 @@ pub(crate) fn show_scaled(
                     } * fine
                         * f64::from(binding.drag_scale);
                     next = next.clamp(0.0, 1.0);
-                    if keeps_travel {
-                        ui.data_mut(|data| data.insert_temp(position_id, next));
-                    }
+                    ui.data_mut(|data| data.insert_temp(position_id, next));
+                    stopped =
+                        stop(next, crate::kit::widgets::PARAMETER_DRAG_PIXELS / f64::from(binding.drag_scale.abs()));
                 }
                 UiGesture::Toggle if response.clicked() => next = if old >= 0.5 { 0.0 } else { 1.0 },
                 UiGesture::Set(value) | UiGesture::Tab(value)
@@ -4396,7 +4404,14 @@ pub(crate) fn show_scaled(
                     f64::from(if axis == 0 { dx } else { dy }) * 0.01 * fine * f64::from(binding.drag_scale.signum());
                 next = key_share(p, next, step);
             }
-            let mut value = value_at_share(p, next, binding.logarithmic);
+            // Avoid a lossy round trip on a logarithmic control, including on release.
+            let mut value = if stopped {
+                p.default
+            } else if next == old {
+                p.value
+            } else {
+                value_at_share(p, next, binding.logarithmic)
+            };
             let step_click = if matches!(control.widget, Some(Widget::Stepper { .. }))
                 && response.clicked()
                 && mapped_targets.is_empty()
@@ -4441,7 +4456,8 @@ pub(crate) fn show_scaled(
                 mapped_values.push((p.id.as_str(), value));
             }
             // Reuse the SDK's discrete/range rules through the shared command.
-            let changed = next != old || response.double_clicked() || step_click != 0 || typed_here.is_some();
+            let moved = if stopped { p.value != p.default } else { next != old };
+            let changed = moved || response.double_clicked() || step_click != 0 || typed_here.is_some();
             let interacting = response.clicked()
                 || response.dragged()
                 || typed_here.is_some()

@@ -3282,6 +3282,50 @@ fn sidechain_to_searches_the_keyed_devices() {
     assert_eq!((&set[0].params["track"], &set[0].params["source"]), (&json!(17), &json!(1)));
 }
 
+#[test]
+fn generated_controls_stop_at_the_default_and_release_on_it() {
+    use suhina_device_sdk::ParameterControl::{LogKnob, Slider, VerticalSlider};
+    for control in [LogKnob, Slider, VerticalSlider] {
+        let mut p =
+            suhina_device_sdk::Parameter::new("x", "Level", (1.0, 100.0), if control == LogKnob { 10. } else { 50.5 });
+        p.control = control;
+        let start = if control == LogKnob { 100_f64.powf(0.47) } else { p.min };
+        let default = p.default;
+        let parameter = GraphParameter::new(&p, start);
+        let mut h = egui_kittest::Harness::builder().with_size(Vec2::splat(200.)).build_ui_state(
+            move |ui, (value, rect): &mut (f64, Rect)| {
+                ui.spacing_mut().slider_width = 160.;
+                let response = parameters::parameter_widget(ui, &parameter, ui.max_rect(), None, None, false, value);
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, &parameter.name));
+                *rect = response.rect;
+            },
+            (start, Rect::NOTHING),
+        );
+        h.run();
+        let center = h.state().1.center();
+        let axis = if control == Slider { Vec2::X } else { -Vec2::Y };
+        let from = if control == LogKnob { center } else { center - axis * 24. };
+        let near = if control == LogKnob { center + axis * 11. } else { center - axis };
+        h.hover_at(from);
+        h.step();
+        h.drag_at(from);
+        h.step();
+        h.hover_at(near);
+        h.step();
+        assert_eq!(h.state().0, default, "{control:?}");
+        for step in 1..=7 {
+            h.hover_at(near + axis * step as f32);
+            h.step();
+        }
+        assert!(h.state().0 > default, "{control:?} stuck at {default}");
+        h.hover_at(near);
+        h.step();
+        h.drop_at(near);
+        h.run();
+        assert_eq!(h.state().0, default, "{control:?} on release");
+    }
+}
+
 /// A device's knob in semitones (the Pitch MIDI effect's Pitch and Range), clicked, steps a
 /// semitone with an arrow key and an octave with Shift; a knob in other units keeps its step.
 #[test]

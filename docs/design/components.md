@@ -113,6 +113,15 @@ Appearance › Animations, or `--no-animations` for one run) every value jumps s
 | Values changed from elsewhere (undo, another client) | The fill eases to the new value in 120 ms; a drag follows the pointer directly |
 | View switch | The underline slides to the chosen view in 160 ms |
 
+### Default stops
+
+For a continuous device knob or slider, use the parameter's default at its position on the
+control's own scale. The stop extends up to four points of pointer travel to either side,
+capped at 2% of the full travel on short controls. Keep both ends reachable. Return the
+pointer to the displayed handle when the drag ends. Clicks, typing, arrow keys, automation
+and modulation keep their own values. Stepped controls and two-axis plots keep their own
+gestures.
+
 ## Window
 
 From top to bottom: menu bar, tab row (when shown), control bar, the open prompt or the missing files bar (when shown, [missing files](../spec/missing-files.md)),
