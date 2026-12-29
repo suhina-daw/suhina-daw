@@ -9,6 +9,7 @@ use suhina_session::export_queue::preset;
 #[derive(Clone, Debug, Default)]
 pub(super) struct Presets {
     pub open: bool,
+    pub applied: Option<String>,
     pub removing: bool,
     pub error: String,
     names: Vec<String>,
@@ -128,6 +129,7 @@ impl ExportDialog {
         self.sources.replace_mixes(mixes);
         self.inspector = false;
         self.presets.follow = follow;
+        self.presets.applied = Some(self.presets.name.clone());
         self.presets.open = false;
         self.presets.bindings.clear();
         self.presets.error.clear();
@@ -246,10 +248,14 @@ impl ExportDialog {
             args.and_then(|p| preset(project, action, &p).map_err(String::from)).map(|data| {
                 self.presets.list(&data);
                 if remove {
+                    if self.presets.applied.as_ref() == Some(&self.presets.name) {
+                        self.presets.applied = None;
+                    }
                     self.presets.select(String::new());
                 } else {
                     self.presets.open = false;
                     self.presets.name = self.presets.name.trim().to_owned();
+                    self.presets.applied = Some(self.presets.name.clone());
                 }
             })
         } else {

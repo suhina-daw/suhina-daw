@@ -287,7 +287,13 @@ impl ExportDialog {
         p: &Project,
     ) -> Option<ExportChoice> {
         let mut closed: Option<ExportChoice> = None;
-        let size = if self.matrix || self.queue.open { vec2(1070.0, 688.0) } else { vec2(708.0, 450.0) };
+        let size = if self.presets.open {
+            vec2(464.0, 378.0)
+        } else if self.matrix || self.queue.open {
+            vec2(1070.0, 688.0)
+        } else {
+            vec2(708.0, 450.0)
+        };
         let inside = panel(ui, style, area, size, "Export audio", &mut closed);
         if !inside.is_positive() {
             return None;
@@ -430,7 +436,7 @@ impl ExportDialog {
             {
                 self.inspector = !self.inspector;
             }
-            let label = if self.presets.open {
+            let mut label = if self.presets.open {
                 "Export presets".into()
             } else if self.queue.open {
                 "Render queue".into()
@@ -439,6 +445,13 @@ impl ExportDialog {
             } else {
                 self.title.clone()
             };
+            if !self.presets.open
+                && !self.queue.open
+                && let Some(name) = &self.presets.applied
+            {
+                label.push_str(" · ");
+                label.push_str(name);
+            }
             let rect = ui.available_rect_before_wrap();
             widgets::text_in(
                 ui.painter(),

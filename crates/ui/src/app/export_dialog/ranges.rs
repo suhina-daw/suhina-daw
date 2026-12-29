@@ -166,7 +166,10 @@ impl Range {
                 range.set(Origin::Whole, [0.0, clock.whole]);
             }
         }
-        range.name = r["name"].as_str().ok_or("Missing range name.")?.into();
+        let name = r["name"].as_str().ok_or("Missing range name.")?;
+        if !follow || !matches!(name, "Selection" | "Whole" | "Custom" | "Loop") {
+            range.name = name.into();
+        }
         range.cells = cells;
         Ok(range)
     }
@@ -422,7 +425,7 @@ mod tests {
     }
     #[test]
     fn the_time_selection_has_priority_over_the_loop_but_the_whole_song_is_the_fallback() {
-        let mut p = Project::default();
+        let mut p = crate::demo::demo_project();
         p.transport.loop_range = Some(suhina_engine::model::LoopRange { start: 8.0, end: 16.0 });
         let clock = Clock::new(&p, 44_100, Some([3.125, 7.625]));
         let first = Range::first(&clock);
@@ -431,6 +434,12 @@ mod tests {
         assert_eq!(clock.looped, Some([8.0, 16.0]));
         let none = Clock::new(&p, 44_100, None);
         assert_eq!(Range::first(&none).origin, Origin::Whole);
-        assert_eq!(Range::first(&none).params(&none, vec![json!("main")]), json!({"name":"Whole","sources":["main"]}));
+        let dynamic =
+            Range::restore(&none, &json!({"name":"Selection"}), true, BTreeSet::from([Source::Main])).unwrap();
+        assert_eq!(dynamic.name, "Whole");
+        assert_eq!(
+            Range::first(&none).params(&none, vec![json!("main")]),
+            json!({"name":"Whole","sources":["main"],"start":0.0,"end":none.whole})
+        );
     }
 }
