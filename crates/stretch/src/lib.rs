@@ -724,7 +724,7 @@ impl Stretch {
         if !band.is_finite() || band < 0.0 {
             return 0.0;
         }
-        let band = band.min(bands as f32);
+        let band = band.min(bands.saturating_sub(1) as f32);
         let floor = band.floor() as usize;
         let fraction = band - floor as f32;
         let low = metric.get(floor).copied().unwrap_or(0.0);
@@ -738,7 +738,7 @@ impl Stretch {
     /// original's spectral peak arithmetic, which for some voices picks an octave too high or
     /// finds no estimate at all (Signalsmith Stretch issue 34); the spectral energy's own
     /// autocorrelation still picked octave peaks, while the waveform's follows the voice.
-    fn estimate_frequency(&mut self) -> f32 {
+    fn estimate_frequency(&mut self, channel: usize) -> f32 {
         let rate = self.sample_rate;
         let block = self.stft.block();
         if !(rate > 0.0 && rate.is_finite()) || block < 256 {
@@ -749,17 +749,8 @@ impl Stretch {
         if n < 32 {
             return 0.0;
         }
-        self.formant_samples.fill(0.0);
-        for c in 0..self.channels {
-            for i in 0..n {
-                let mut sum = 0.0f32;
-                for j in 0..FACTOR {
-                    sum += self.stft.recent_input(c, i * FACTOR + j);
-                }
-                if let Some(slot) = self.formant_samples.get_mut(i) {
-                    *slot += sum;
-                }
-            }
+        for (i, slot) in self.formant_samples.iter_mut().take(n).enumerate() {
+            *slot = (0..FACTOR).map(|j| self.stft.recent_input(channel, i * FACTOR + j)).sum();
         }
         let mean = self.formant_samples.iter().take(n).sum::<f32>() / n as f32;
         let mut energy = 0.0f32;
@@ -910,17 +901,24 @@ impl Stretch {
     fn update_formants(&mut self) {
         let bands = self.bands;
         self.formant_metric.fill(0.0);
+        // Share the envelope across channels but estimate pitch from the strongest one.
+        // Summing samples first would cancel a voice with opposite polarity in stereo.
+        let (mut strongest, mut peak_energy) = (0, 0.0);
         for c in 0..self.channels {
-            for (b, band) in self.band_data.iter().skip(c * bands).take(bands).enumerate() {
-                if let Some(metric) = self.formant_metric.get_mut(b) {
-                    *metric += band.input_energy;
-                }
+            let mut energy = 0.0;
+            for (band, metric) in self.band_data.iter().skip(c * bands).take(bands).zip(&mut self.formant_metric) {
+                *metric += band.input_energy;
+                energy += band.input_energy;
+            }
+            if energy > peak_energy {
+                strongest = c;
+                peak_energy = energy;
             }
         }
         if self.formant_base_freq > 0.0 {
             self.freq_estimate = self.stft.freq_to_bin(self.formant_base_freq);
         } else {
-            let measured = self.estimate_frequency();
+            let measured = self.estimate_frequency(strongest);
             if measured > 1.5 {
                 self.freq_estimate = measured;
             }

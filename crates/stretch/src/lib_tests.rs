@@ -121,6 +121,29 @@ fn formant_keeping_keeps_the_spectral_envelope_where_it_was() {
 }
 
 #[test]
+fn the_formant_envelope_holds_the_last_bin_above_the_spectrum() {
+    let metric = [1.0, 3.0, 0.0, 0.0];
+    assert_eq!(Stretch::formant_at(&metric, 2, 0.5), 2.0);
+    assert_eq!(Stretch::formant_at(&metric, 2, 1.5), 3.0);
+    assert_eq!(Stretch::formant_at(&metric, 2, 4.0), 3.0);
+}
+
+#[test]
+fn formant_spacing_survives_opposite_channel_polarity_and_a_silent_left_channel() {
+    let voice = vowel(220.0, 16384);
+    for left in [1.0, -1.0, 0.0] {
+        let input: Vec<_> = voice.iter().flat_map(|&v| [v * left, v]).collect();
+        let mut stretch = Stretch::new(2, SR);
+        stretch.set_transpose_semitones(7.0, 0.0);
+        stretch.set_formant_factor(1.0, true);
+        stretch.process(&input, &mut vec![0.0; input.len()]);
+        let spacing = 220.0 * stretch.stft.fft_size() as f32 / SR;
+        let estimated = stretch.freq_estimate + 0.5;
+        assert!((estimated - spacing).abs() <= 1.0, "left gain {left}: {estimated} against {spacing}");
+    }
+}
+
+#[test]
 fn formant_spacing_follows_the_vowels_fundamental() {
     for f0 in [110.0f32, 147.0, 196.0, 220.0, 294.0, 330.0, 440.0] {
         let input = vowel(f0, 96_000);

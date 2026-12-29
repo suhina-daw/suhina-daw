@@ -228,8 +228,10 @@ transposition left after compensation.
 
 The original fundamental estimate and envelope smoothing can distort harmonic levels
 ([Signalsmith Stretch issue 34](https://github.com/Signalsmith-Audio/signalsmith-stretch/issues/34)).
-This port estimates the fundamental from the recent input's autocorrelation between 70 and
-700 Hz. It takes the shortest lag within 97 % of the strongest peak to distinguish a steady
+This port estimates the fundamental from the autocorrelation of the strongest input channel
+between 70 and 700 Hz. This avoids cancellation when stereo channels have opposite polarity.
+The envelope combines energy from all channels and holds its last value above the spectrum.
+The estimator takes the shortest lag within 97 % of the strongest peak to distinguish a steady
 vowel's period from its multiples. It holds the previous estimate through low-confidence
 frames and draws the envelope through harmonic peaks.
 
