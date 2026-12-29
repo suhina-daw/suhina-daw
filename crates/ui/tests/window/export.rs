@@ -4,6 +4,7 @@
 //! File › Export: the dialog, its worker and the file it writes.
 
 use super::*;
+use egui_kittest::kittest::NodeT as _;
 
 /// The demo project with its arrangement stretched to 512 beats (a stretch of silence after
 /// the clips): an export of it takes seconds, so a test can step through the window while it
@@ -34,10 +35,10 @@ fn the_export_dialog_writes_the_wav_the_demo_names() {
     let dir = crate::temp_dir::TempDir::new("export-dialog");
     let path = dir.join("Demo mix.wav");
 
-    // File › Export… opens the dialog over the window.
+    // File › Export audio… opens the dialog over the window.
     harness.get_by_label("File").click();
     harness.run();
-    harness.get_by_label("Export…").click();
+    harness.get_by_label("Export audio…").click();
     harness.run();
     assert!(harness.query_by_label("File to export to").is_some(), "the export dialog is open");
 
@@ -63,24 +64,19 @@ fn the_export_dialog_writes_the_wav_the_demo_names() {
     assert_eq!(&bytes[..4], b"RIFF");
     assert_eq!(&bytes[8..12], b"WAVE");
 
-    // An export over it is refused until overwrite is on.
+    // A replacement requires a fresh decision in the dialog before a worker can start.
     harness.get_by_label("File").click();
     harness.run();
-    harness.get_by_label("Export…").click();
+    harness.get_by_label("Export audio…").click();
     harness.run();
     harness.get_by_label("File to export to").click();
     harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
     harness.get_by_label("File to export to").type_text(path.display().to_string().as_str());
-    harness.get_by_label("Export the mix to the file").click();
-    waits_for_export(&mut harness);
-    assert!(
-        matches!(harness.state().status(), Status::Error(text) if text.contains("already exists")),
-        "{:?}",
-        harness.state().status()
-    );
-    // A failed export keeps the dialog open with its settings; Overwrite makes it go through.
-    assert!(harness.query_by_label("File to export to").is_some(), "the dialog stays open after a failure");
-    harness.get_by_label("Overwrite").click();
+    harness.run();
+    harness.get_by_label("Keep both");
+    assert!(harness.get_by_label("Export the mix to the file").accesskit_node().is_disabled());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    harness.get_by_label("Replace").click();
     harness.run();
     harness.get_by_label("Export the mix to the file").click();
     waits_for_export(&mut harness);
@@ -101,7 +97,7 @@ fn the_export_dialog_offers_flac_and_ogg_formats() {
 
     harness.get_by_label("File").click();
     harness.run();
-    harness.get_by_label("Export…").click();
+    harness.get_by_label("Export audio…").click();
     harness.run();
     harness.get_by_label("File to export to").click();
     harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
@@ -115,7 +111,7 @@ fn the_export_dialog_offers_flac_and_ogg_formats() {
     harness.get_by_label("FLAC at 48000 Hz, 24-bit PCM");
     assert_eq!(
         harness.get_by_label("File to export to").value().as_deref(),
-        Some(dir.join("Demo mix.flac").display().to_string().as_str()),
+        Some("Demo mix.flac"),
         "FLAC swaps the file name's extension"
     );
 
@@ -127,7 +123,7 @@ fn the_export_dialog_offers_flac_and_ogg_formats() {
     harness.get_by_label("OGG at 48000 Hz");
     assert_eq!(
         harness.get_by_label("File to export to").value().as_deref(),
-        Some(dir.join("Demo mix.ogg").display().to_string().as_str()),
+        Some("Demo mix.ogg"),
         "Ogg Vorbis swaps the file name's extension"
     );
     harness.get_by_label("Cancel exporting").click();
@@ -143,7 +139,7 @@ fn a_file_named_mp3_shows_the_mp3_rate_and_exports_an_mp3() {
 
     harness.get_by_label("File").click();
     harness.run();
-    harness.get_by_label("Export…").click();
+    harness.get_by_label("Export audio…").click();
     harness.run();
     // A wav name shows no mp3 rate.
     assert!(harness.query_by_label_contains("MP3 rate").is_none());
@@ -167,10 +163,16 @@ fn a_file_named_mp3_shows_the_mp3_rate_and_exports_an_mp3() {
         "{:?}",
         harness.state().status()
     );
-    // An mp3: the demo was never saved, so no ID3 header; the stream starts at a frame's sync.
+    // The matrix includes the displayed project title even for an unsaved project.
+    // Skip its ID3v2 tag to verify the audio stream starts with an MPEG frame sync.
     let bytes = std::fs::read(&path).unwrap();
-    assert_eq!(bytes[0], 0xFF);
-    assert_eq!(bytes[1] & 0xE0, 0xE0);
+    let first = if bytes.starts_with(b"ID3") {
+        10 + bytes[6..10].iter().fold(0usize, |size, b| size * 128 + usize::from(*b))
+    } else {
+        0
+    };
+    assert_eq!(bytes[first], 0xff);
+    assert_eq!(bytes[first + 1] & 0xe0, 0xe0);
 }
 
 /// Runs frames until the export's result is in the status (the export renders on a real
@@ -233,7 +235,7 @@ fn wav_frames(path: &std::path::Path) -> u64 {
     panic!("no data chunk in {}", path.display());
 }
 
-/// Closing an export's busy dialog mid-run leaves its worker running; File › Export… again
+/// Closing an export's busy dialog mid-run leaves its worker running; File › Export audio… again
 /// shows the running job (Exporting…, no second Export to click), and the first export's
 /// result is the one that lands.
 #[test]
@@ -242,10 +244,10 @@ fn a_closed_export_dialogs_worker_still_runs_and_the_reopened_dialog_shows_it() 
     let dir = crate::temp_dir::TempDir::new("export-running");
     let path = dir.join("Demo mix.wav");
 
-    // File › Export…, the file typed, Export clicked: the dialog turns into Exporting….
+    // File › Export audio…, the file typed, Export clicked: the dialog turns into Exporting….
     harness.get_by_label("File").click();
     harness.run();
-    harness.get_by_label("Export…").click();
+    harness.get_by_label("Export audio…").click();
     harness.run();
     harness.get_by_label("File to export to").click();
     harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
@@ -268,7 +270,7 @@ fn a_closed_export_dialogs_worker_still_runs_and_the_reopened_dialog_shows_it() 
     // Reopening shows the running job again: Exporting…, and no Export button to start another.
     harness.get_by_label("File").click();
     harness.run_steps(2);
-    harness.get_by_label("Export…").click();
+    harness.get_by_label("Export audio…").click();
     harness.run_steps(2);
     assert!(
         matches!(harness.state().status(), Status::Hint(text) if text.starts_with("Exporting")),
@@ -311,11 +313,11 @@ fn switching_projects_while_the_export_renders_keeps_the_export_and_names_it() {
     let dir = crate::temp_dir::TempDir::new("export-switch");
     let path = dir.join("Long mix.wav");
 
-    // File › Export…, the file typed, Export clicked: Exporting…, and the name is the long
+    // File › Export audio…, the file typed, Export clicked: Exporting…, and the name is the long
     // project's.
     harness.get_by_label("File").click();
     harness.run();
-    harness.get_by_label("Export…").click();
+    harness.get_by_label("Export audio…").click();
     harness.run();
     harness.get_by_label("File to export to").click();
     harness.key_press_modifiers(Modifiers::COMMAND, Key::A);

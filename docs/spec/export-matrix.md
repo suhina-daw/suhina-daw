@@ -75,6 +75,40 @@ while unrelated jobs can run. Restart leaves interrupted work paused. Revalidate
 and access before starting, never assume that the desktop's grants belong to a client.
 Remove unneeded private media only when no job needs it.
 
+## Files and rendering
+
+The pattern is relative to the chosen folder. Literal slashes create subfolders.
+Use `{project}`, `{source}`, `{tracknumber}`, `{range}`, `{format}`, `{samplerate}`,
+`{date}` and `{counter}`. The encoder adds the extension. The counter starts at one
+in range, source and format order. The preview rejects duplicate names even when they
+differ only in case. A job accepts up to 1024 ranges, four format settings and 4096 files.
+
+Each compatible pass retains at most 64 MiB of sample data in memory before switching
+to temporary full-precision storage. Scratch and WAV space are checked where the volume
+reports capacity. Files are staged beside their destinations. Publication starts only
+when every encode has finished and the destinations have been checked again. Each file
+is committed separately. A filesystem failure during publication can leave earlier
+complete files in place. Inspect those paths before retrying.
+
+## Command line
+
+Save the inner `matrix` object above in `matrix.json`. Choose source IDs from your project.
+For a first test, use just `"main"` in the sources lists.
+
+```sh
+suhina-cli render --demo --matrix matrix.json -o Exports
+suhina-cli queue add --demo --matrix matrix.json -o Second
+suhina-cli queue list
+suhina-cli queue run
+```
+
+Replace `--demo` with a project path. Pass `--overwrite` only to authorize replacement.
+For queue operations that take arguments, pass a JSON file after the operation, such
+as `suhina-cli queue move move.json` with `{"job":3,"index":0}`. Other operations are
+`edit`, `duplicate`, `cancel`, `retry`, `relink` and `remove`. The same commands are
+available through MCP under `queue.*` with [the caller's grants](../mcp.md).
+A run returns the updated list. Check each job's status and error independently.
+
 ## Sources
 
 Own design, the public [REAPER user guide, rendering regions](https://dlz.reaper.fm/userguide/ReaperUserGuide726c.pdf#page=409),

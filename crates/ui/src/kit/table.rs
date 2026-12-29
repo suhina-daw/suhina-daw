@@ -154,6 +154,88 @@ pub(crate) fn middle_cut(painter: &Painter, text: &str, font: &FontId, width: f3
     (joined(low), true)
 }
 
+/// Table with a frozen first column and header. Only visible cells take UI work.
+/// Its callers provide the contents of a row label, column label or ordinary cell.
+pub(crate) struct Grid {
+    pub id: Id,
+    pub area: Rect,
+    pub frozen: f32,
+    pub header: f32,
+    pub cell: egui::Vec2,
+    pub rows: usize,
+    pub columns: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Cell {
+    Corner,
+    Row(usize),
+    Column(usize),
+    Body(usize, usize),
+}
+
+fn visible(offset: f32, view: f32, size: f32, count: usize) -> std::ops::Range<usize> {
+    let first = (offset.max(0.0) / size).floor() as usize;
+    let end = ((offset + view).max(0.0) / size).ceil() as usize;
+    first.min(count)..end.min(count)
+}
+
+impl Grid {
+    pub fn show(&self, ui: &mut Ui, reveal: Option<(usize, usize)>, mut draw: impl FnMut(&Ui, Rect, Cell)) {
+        let area = self.area;
+        let origin = area.min + egui::vec2(self.frozen, self.header);
+        let body = Rect::from_min_max(origin, area.max);
+        if !body.is_positive() || self.cell.x <= 0.0 || self.cell.y <= 0.0 {
+            return;
+        }
+        let mut frame = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt(self.id));
+        frame.set_clip_rect(body.intersect(ui.clip_rect()));
+        let mut scroll = egui::ScrollArea::both()
+            .id_salt("cells")
+            .auto_shrink([false, false])
+            .min_scrolled_height(0.0)
+            .min_scrolled_width(0.0);
+        if let Some((r, c)) = reveal {
+            let target = egui::vec2(c as f32 * self.cell.x, r as f32 * self.cell.y);
+            scroll = scroll.scroll_offset((target - (body.size() - self.cell) * 0.5).max(egui::Vec2::ZERO));
+        }
+        let output = scroll.show_viewport(&mut frame, |ui, view| {
+            ui.set_min_size(egui::vec2(self.columns as f32 * self.cell.x, self.rows as f32 * self.cell.y));
+            let start = ui.max_rect().min;
+            let rows = visible(view.top(), view.height(), self.cell.y, self.rows);
+            let columns = visible(view.left(), view.width(), self.cell.x, self.columns);
+            for row in rows.clone() {
+                for col in columns.clone() {
+                    let at = start + egui::vec2(col as f32 * self.cell.x, row as f32 * self.cell.y);
+                    draw(ui, Rect::from_min_size(at, self.cell), Cell::Body(row, col));
+                }
+            }
+            (start, rows, columns)
+        });
+        let (start, rows, columns) = output.inner;
+        let visible = output.inner_rect;
+        let mut clipped = |rect: Rect| {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+            child.set_clip_rect(rect.intersect(ui.clip_rect()));
+            child
+        };
+        let names =
+            clipped(Rect::from_min_max(Pos2::new(area.left(), origin.y), Pos2::new(origin.x, visible.bottom())));
+        for row in rows {
+            let at = Pos2::new(area.left(), start.y + row as f32 * self.cell.y);
+            draw(&names, Rect::from_min_size(at, egui::vec2(self.frozen, self.cell.y)), Cell::Row(row));
+        }
+        let headings =
+            clipped(Rect::from_min_max(Pos2::new(origin.x, area.top()), Pos2::new(visible.right(), origin.y)));
+        for col in columns {
+            let at = Pos2::new(start.x + col as f32 * self.cell.x, area.top());
+            draw(&headings, Rect::from_min_size(at, egui::vec2(self.cell.x, self.header)), Cell::Column(col));
+        }
+        let corner = Rect::from_min_max(area.min, origin);
+        draw(&clipped(corner), corner, Cell::Corner);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,5 +274,12 @@ mod tests {
         assert!(cut.1);
         assert!(cut.0.chars().count() <= MAX_SHOWN + 1, "{}", cut.0.chars().count());
         assert!(cut.0.starts_with("C:/") && cut.0.ends_with("kick.wav"));
+    }
+    #[test]
+    fn the_view_keeps_partial_cells_and_clamps_overscroll() {
+        assert_eq!(visible(15.0, 66.0, 20.0, 1_000_000), 0..5);
+        assert_eq!(visible(20.0, 40.0, 20.0, 1_000_000), 1..3);
+        assert_eq!(visible(-19.0, 40.0, 20.0, 100), 0..2);
+        assert_eq!(visible(1950.0, 120.0, 20.0, 100), 97..100);
     }
 }

@@ -3,7 +3,7 @@ description: Separate immutable export jobs, shared offline rendering and output
 read_when: render matrix, export jobs, render queue, offline rendering
 type: decision
 status: proposed
-built: no
+built: yes
 last_verified: 2026-12-29
 covers:
   - crates/session/src/export.rs
@@ -36,3 +36,14 @@ interval repeats work, and changing the live mix to obtain stems would interrupt
 
 The audio callback and the project format stay unchanged. A queue needs its own recovery,
 private file cleanup and dependency checks. See [the matrix specification](../spec/export-matrix.md).
+
+## Alternatives
+
+One complete pass per file repeats work up to every range start. Seeking directly to the
+start discards the state of earlier notes and processors. Saving to the user's project
+file would modify the very session that the export must leave untouched.
+
+## Sources
+
+Own design based on the [single-file export](../spec/export.md) and
+[plug-in hosting](0006-plug-in-hosting.md).

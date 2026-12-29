@@ -21,8 +21,10 @@ pub enum PickField {
     StartTemplate,
     /// The folder of the save prompt (File › Save as…).
     SaveFolder,
-    /// The audio file an export writes (File › Export…).
+    /// The audio file an export writes (File › Export audio…).
     ExportFile,
+    /// The destination shared by all files in an export.
+    ExportFolder,
     /// A folder the person allows attached MCP agents to write in.
     McpWriteFolder,
     /// A folder to look in for plug-ins (Settings › Plug-ins, added with nothing typed).
@@ -77,6 +79,7 @@ impl PickField {
             Self::StartTemplate => "Template to start from",
             Self::SaveFolder => "Folder to save in",
             Self::ExportFile => "Export audio to",
+            Self::ExportFolder => "Export folder",
             Self::McpWriteFolder => "Allow MCP writes in",
             Self::PluginFolder => "Add a plug-in folder",
             Self::OpenProject => "Open a project",

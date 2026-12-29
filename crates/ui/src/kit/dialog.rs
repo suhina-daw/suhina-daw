@@ -132,6 +132,16 @@ impl<'a> Action<'a> {
 /// a sheet that fails), the buttons stand at its right, [`FALLBACK_GAP`] apart, so a dialog never
 /// loses the only buttons that answer it; a sheet that hides the row (`display: none`) is obeyed.
 pub fn actions(ui: &Ui, painter: &Painter, content: Rect, actions: &[Action<'_>]) -> Option<usize> {
+    action_controls(content, actions, |_, rect, action| widgets::button(ui, painter, rect, action.text, action.label))
+}
+
+/// The same action row, for dialogs whose actions change between plain, primary and
+/// disabled as their inputs change. The caller supplies the themed button face.
+pub(crate) fn action_controls(
+    content: Rect,
+    actions: &[Action<'_>],
+    mut button: impl FnMut(usize, Rect, &Action<'_>) -> bool,
+) -> Option<usize> {
     let height = BUTTON_HEIGHT;
     let bar = Rect::from_min_max(Pos2::new(content.left(), content.bottom() - height), content.max);
     let element = DIALOG_ACTIONS.enter();
@@ -154,7 +164,7 @@ pub fn actions(ui: &Ui, painter: &Painter, content: Rect, actions: &[Action<'_>]
             None => fallback.get(index).copied().flatten(),
         };
         let Some(rect) = place.filter(|_| !action.space) else { continue };
-        if widgets::button(ui, painter, rect, action.text, action.label) && clicked.is_none() {
+        if button(index, rect, action) && clicked.is_none() {
             clicked = Some(index);
         }
     }

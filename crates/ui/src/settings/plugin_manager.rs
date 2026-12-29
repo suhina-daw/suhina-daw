@@ -17,56 +17,7 @@ use crate::kit::theme::{self, PAD};
 use crate::kit::{motion, widgets};
 use crate::settings::settings_view::{PluginRequest, PluginsView, PresetRow};
 
-/// The manager's colors, every one from the style sheet: words by how much they stand out
-/// (`label` and its kinds), the fills the app paints for itself (`app-fill`), a row's when picked
-/// or under the pointer (`list-row`) and the lines between rows (`separator[kind="row"]`, a
-/// `button`'s `border-color`). Read once a frame where the manager is painted, so its region's
-/// variables reach them.
-#[derive(Debug, Clone, Copy)]
-struct Inks {
-    primary: Color32,
-    secondary: Color32,
-    hint: Color32,
-    value: Color32,
-    accent: Color32,
-    error: Color32,
-    /// A plug-in that is ready: `label[kind="ok"]`.
-    ok: Color32,
-    /// A file that needs attention: `label[kind="warning"]`.
-    warning: Color32,
-    /// Words on a lit fill, such as a switch's knob: `label[kind="inverse"]`.
-    inverse: Color32,
-    line: Color32,
-    strong_line: Color32,
-    window: Color32,
-    control: Color32,
-    picked: Color32,
-    hovered: Color32,
-}
-
-impl Inks {
-    fn read() -> Self {
-        use crate::kit::element::{self as el, BUTTON, LABEL, LIST_ROW, Selected};
-        let row = || LIST_ROW.attribute("kind", "plugin");
-        Self {
-            primary: el::name_ink(),
-            secondary: el::caption_ink(),
-            hint: el::hint_ink(),
-            value: el::value_ink(),
-            accent: el::accent_ink(),
-            error: el::error_ink(),
-            ok: LABEL.attribute("kind", "ok").look().color(),
-            warning: LABEL.attribute("kind", "warning").look().color(),
-            inverse: LABEL.attribute("kind", "inverse").look().color(),
-            line: el::row_line(),
-            strong_line: BUTTON.look().border(),
-            window: el::app_fill("window"),
-            control: el::app_fill("control"),
-            picked: row().attr(Selected, true).look().background(),
-            hovered: row().pointer(true, false, false).look().background(),
-        }
-    }
-}
+use crate::kit::panel::{Inks, Parts};
 
 thread_local! {
     /// [`Inks`] as read this frame by [`show`]; read on first use where nothing set them (tests).
@@ -77,7 +28,7 @@ thread_local! {
 fn ink() -> Inks {
     INKS.with(|cell| {
         cell.get().unwrap_or_else(|| {
-            let inks = Inks::read();
+            let inks = Inks::read("plugin");
             cell.set(Some(inks));
             inks
         })
@@ -751,8 +702,7 @@ fn side_item(
 
 /// A section heading of the sidebar or the panel: small, in capitals, quiet.
 fn heading(painter: &egui::Painter, rect: Rect, text: &str) {
-    let tiny = theme::ui_font(theme::TEXT_TINY);
-    widgets::text_in(painter, rect, Align2::LEFT_CENTER, &text.to_uppercase(), tiny, ink().hint);
+    ink().heading(painter, rect, text);
 }
 
 /// A link: text in the accent, underlined, with `label` for readers and tests. True when clicked.
@@ -766,30 +716,6 @@ fn link(ui: &Ui, painter: &egui::Painter, rect: Rect, id: Id, text: &str, label:
     let y = at.center().y + 7.0;
     painter.hline(at.x_range(), y, egui::Stroke::new(1.0, ink));
     response.clicked()
-}
-
-/// The parts of the manager's box, each `None` where the dialog is too narrow for it.
-struct Parts {
-    top: Rect,
-    sidebar: Option<Rect>,
-    middle: Rect,
-    detail: Option<Rect>,
-    status: Rect,
-}
-
-fn parts(inner: Rect) -> Parts {
-    let top = Rect::from_min_size(inner.min, Vec2::new(inner.width(), TOP));
-    let status = Rect::from_min_max(Pos2::new(inner.left(), inner.bottom() - STATUS), inner.max);
-    let body = Rect::from_min_max(Pos2::new(inner.left(), top.bottom()), Pos2::new(inner.right(), status.top()));
-    let detail_fits = body.width() >= SIDEBAR + DETAIL + TABLE_MIN;
-    let sidebar_fits = body.width() >= SIDEBAR + TABLE_MIN;
-    let sidebar = sidebar_fits.then(|| Rect::from_min_max(body.min, Pos2::new(body.left() + SIDEBAR, body.bottom())));
-    let detail = detail_fits.then(|| Rect::from_min_max(Pos2::new(body.right() - DETAIL, body.top()), body.max));
-    let middle = Rect::from_min_max(
-        Pos2::new(sidebar.map_or(body.left(), |s| s.right()), body.top()),
-        Pos2::new(detail.map_or(body.right(), |d| d.left()), body.bottom()),
-    );
-    Parts { top, sidebar, middle, detail, status }
 }
 
 /// Draws the manager over `area`.
@@ -808,17 +734,9 @@ pub fn show(ui: &mut Ui, area: Rect, plugins: &mut PluginsView) -> ManagerOut {
     // What the page holds goes in its content box, inside its border and padding (#1336).
     let area = page.paint(&painter, area).content;
     // The colors, read once a frame inside the manager's element.
-    INKS.with(|cell| cell.set(Some(Inks::read())));
-    let parts = parts(area);
-    let line = theme::hairline(ink().line);
-    painter.hline(parts.top.x_range(), parts.top.bottom() - 0.5, line);
-    painter.hline(parts.status.x_range(), parts.status.top() + 0.5, line);
-    if let Some(sidebar) = parts.sidebar {
-        painter.vline(sidebar.right() - 0.5, sidebar.y_range(), line);
-    }
-    if let Some(detail) = parts.detail {
-        painter.vline(detail.left() + 0.5, detail.y_range(), line);
-    }
+    INKS.with(|cell| cell.set(Some(Inks::read("plugin"))));
+    let parts = Parts::new(area, TOP, STATUS, TABLE_MIN).sidebar(SIDEBAR).inspector(DETAIL);
+    parts.lines(&painter, ink().line);
     let counts = Counts::of(plugins);
     // The rows, built once a frame for the table, the counts and the panel.
     let all = all_lines(plugins);

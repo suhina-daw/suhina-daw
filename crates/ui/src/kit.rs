@@ -23,6 +23,7 @@ pub mod mixer_controls;
 pub mod motion;
 pub mod native_css;
 pub mod own_window;
+pub(crate) mod panel;
 pub mod platform;
 pub mod scroll;
 pub mod selection;

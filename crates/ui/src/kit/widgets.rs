@@ -2584,16 +2584,8 @@ pub fn check_box_named(
     (label, name): (&str, &str),
     on: bool,
 ) -> Response {
-    let response = ui.interact(rect, id, Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), on, name));
     let mark = Rect::from_center_size(Pos2::new(rect.left() + 6.0, rect.center().y), Vec2::splat(11.0));
-    let el = BUTTON.attribute("kind", "check").response(&response).attr(Checked, on).enter();
-    let edge = if response.has_focus() { el.accent() } else { el.border() };
-    painter.rect_stroke(mark, 0.0, theme::hairline(edge), egui::StrokeKind::Inside);
-    if on {
-        painter.rect_filled(mark.shrink(2.5), 0.0, el.background());
-    }
-    drop(el);
+    let response = check_mark(ui, painter, rect, mark, id, name, on);
     let ink = super::element::LABEL
         .attribute("kind", "check")
         .response(&response)
@@ -2601,6 +2593,24 @@ pub fn check_box_named(
         .hover_fade(hover(ui, &response), Look::color);
     let words = Rect::from_min_max(Pos2::new(mark.right() + 6.0, rect.top()), rect.max);
     text_in(painter, words, Align2::LEFT_CENTER, label, theme::ui_font(theme::TEXT_SMALL), ink);
+    response
+}
+
+/// A checkbox centered in a table cell. The entire cell is the click and focus target.
+pub(crate) fn check_cell(ui: &Ui, painter: &Painter, rect: Rect, id: Id, name: &str, on: bool) -> Response {
+    check_mark(ui, painter, rect, Rect::from_center_size(rect.center(), Vec2::splat(11.0)), id, name, on)
+}
+
+fn check_mark(ui: &Ui, painter: &Painter, rect: Rect, mark: Rect, id: Id, name: &str, on: bool) -> Response {
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), on, name));
+    let el = BUTTON.attribute("kind", "check").response(&response).attr(Checked, on).enter();
+    let edge = if response.has_focus() { el.accent() } else { el.border() };
+    painter.rect_stroke(mark, 0.0, theme::hairline(edge), egui::StrokeKind::Inside);
+    if on {
+        painter.rect_filled(mark.shrink(2.5), 0.0, el.background());
+    }
+    drop(el);
     response
 }
 

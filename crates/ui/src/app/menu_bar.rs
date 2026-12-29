@@ -60,7 +60,7 @@ impl App {
                 .keys(keys("track.addFaust"))
                 .into(),
             item("file.saveTemplate", "Save as template…").enabled(has_project).into(),
-            Item::new("menu.export", "Export…").enabled(has_project).into(),
+            Item::new("menu.export", "Export audio…").enabled(has_project).into(),
             Entry::Separator,
             Item::new("menu.quit", "Quit").into(),
         ];

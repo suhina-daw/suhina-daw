@@ -822,8 +822,10 @@ pub struct App {
     pick_request: Option<PickRequest>,
     /// The name and folder asked for when a project is saved under a new name or as a template.
     save_prompt: Option<SavePrompt>,
-    /// The export dialog (File › Export…) while it shows.
+    /// The export dialog (File › Export audio…) while it shows.
     export_dialog: Option<ExportDialog>,
+    /// The queue job using Missing files and the active project's temporarily hidden panel.
+    queue_relink: Option<(u64, missing_files::MissingFiles)>,
     /// The last dialog settings of an export in this project, with whether they still come back
     /// after its job finishes. Cancel clears them; another project opening Export keeps them
     /// only to show a running job while it runs.
@@ -1138,6 +1140,7 @@ impl App {
             pick_request: None,
             save_prompt: None,
             export_dialog: None,
+            queue_relink: None,
             export_form: None,
             source_editor: None,
             faust_pick_track: None,
@@ -2479,13 +2482,9 @@ impl App {
             PickField::FaustFile => Some(self.projects_folder()),
             PickField::TemplatesFolder | PickField::StartTemplate => Some(self.templates_folder()),
             PickField::SaveFolder => self.save_prompt.as_ref().and_then(|p| folder_of(&p.folder)),
-            // The export dialog's file, opening in the folder its text names.
-            PickField::ExportFile => self
-                .export_dialog
-                .as_ref()
-                .map(|d| d.path.trim().to_string())
-                .filter(|text| !text.is_empty())
-                .and_then(|text| Path::new(&text).parent().map(Path::to_path_buf)),
+            PickField::ExportFile | PickField::ExportFolder => {
+                self.export_dialog.as_ref().and_then(|d| folder_of(d.folder()))
+            }
             PickField::MissingFile => self.missing.pick_start(),
             PickField::MissingFolder => folder_of(&self.missing.folder),
             PickField::BrowserFolder
@@ -2558,6 +2557,12 @@ impl App {
             PickField::SaveFolder => {
                 if let Some(prompt) = self.save_prompt.as_mut() {
                     prompt.folder = text;
+                }
+                return;
+            }
+            PickField::ExportFolder => {
+                if let Some(dialog) = self.export_dialog.as_mut() {
+                    dialog.pick_folder(&path);
                 }
                 return;
             }
@@ -2813,12 +2818,26 @@ impl App {
             ui.ctx().request_repaint();
         }
         let name = self.projects.active().and_then(|id| self.projects.name(id)).unwrap_or("the project").to_string();
-        match self.missing.panel(ui, window, &name) {
+        let missing_title = self.queue_relink.as_ref().map(|(id, _)| format!("Render queue · Job {id}"));
+        match self.missing.panel(ui, window, missing_title.as_deref().unwrap_or(&name)) {
+            Some(missing_files::Outcome::Apply(files)) if self.queue_relink.is_some() => {
+                if let Some((id, _)) = &self.queue_relink {
+                    self.start_export(ExportJob { command: "queue.relink", params: json!({"job":id,"files":files}) });
+                }
+            }
             Some(crate::app::missing_files::Outcome::Apply(files)) => self.relink(files),
             Some(crate::app::missing_files::Outcome::PickFile) => self.ask_pick(PickField::MissingFile),
             Some(crate::app::missing_files::Outcome::PickFolder) => self.ask_pick(PickField::MissingFolder),
             Some(crate::app::missing_files::Outcome::Reveal(path)) => self.reveal = Some(path),
             None => {}
+        }
+        if self.queue_relink.is_some() {
+            if !self.missing.open
+                && let Some((_, previous)) = self.queue_relink.take()
+            {
+                self.missing = previous;
+            }
+            return;
         }
         if let Some(mut state) = self.project_dialog.take() {
             match project_dialog::show(ui, window, &mut state, &self.project_lists) {
@@ -2937,14 +2956,27 @@ impl App {
         }
         if let Some(mut state) = self.export_dialog.take() {
             self.fill_export_dialog(&mut state);
-            match export_dialog::show_export(ui, window, &mut state) {
+            let empty = suhina_engine::model::Project::default();
+            let project = self.session().map_or(&empty, Session::project);
+            match export_dialog::show_export(ui, window, &mut state, project) {
                 // The dialog stays up while the export runs on its worker (showing its progress),
                 // and a failure keeps it with its settings. Its settings are remembered for the
                 // project so reopening Export shows them again.
                 Some(ExportChoice::Export(job)) => {
+                    state.started = Some(std::time::Instant::now());
+                    state.failure = None;
                     self.remember_new_export_dialog(state.clone());
                     self.export_dialog = Some(state);
                     self.start_export(job);
+                }
+                Some(ExportChoice::Relink(id, files)) => {
+                    let previous = std::mem::replace(&mut self.missing, missing_files::MissingFiles::for_queue(files));
+                    self.queue_relink = Some((id, previous));
+                    self.export_dialog = Some(state);
+                }
+                Some(ExportChoice::BrowseFolder) => {
+                    self.export_dialog = Some(state);
+                    self.ask_pick(PickField::ExportFolder);
                 }
                 Some(ExportChoice::Browse) => {
                     self.export_dialog = Some(state);
@@ -4498,7 +4530,11 @@ impl App {
         // strip and the panels, where the sheets put them (the user-agent sheet's grid unless a
         // theme moves them). Each region draws in its rectangle and takes input only there; a
         // region the grid gives none is not drawn.
-        self.missing.sync(&mut self.projects, self.revision);
+        if self.queue_relink.is_some() {
+            self.missing.sync_queue(&mut self.projects);
+        } else {
+            self.missing.sync(&mut self.projects, self.revision);
+        }
         let prompting = self.open_prompt.is_some() || self.zip_prompt.is_some();
         let missing_bar = !prompting && self.missing.bar_shows();
         // A newer build is offered in a bar over an open project; the start panel has its own

@@ -52,7 +52,7 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   reads it, and the checked file is what both aliases keep, so neither alias can slip past the
   check the other went through.
   A launch script's steps are confined like the tool calls', and the file-writing commands
-  (`project.export`, `project.save`) do not run in one, whatever a caller's permission: the
+  (`project.export`, `project.save` and `queue.*`) do not run in one, whatever a caller's permission: the
   render's own output is the only file a script writes, at the path the render was given.
   Commands that read files take the same paths and are checked the same way before they run:
   `clip.addFiles` (`paths`), `preview.play` (`path`), `device.add` and `track.add` (`preset`),
@@ -680,6 +680,12 @@ suhina-cli mcp --attach
   window's thread while plug-ins load; the person scans from the plug-in manager. `project_render`
   takes its snapshot with the window's projects and renders on a thread of its own, so the window
   keeps drawing.
+- **Render matrix and queue.** For `project.export` with a [matrix](spec/export-matrix.md),
+  give a folder under the write root in `path`. Use `queue.add` with the same parameters to
+  capture a job, `queue.list` to get its number and `queue.run` to run pending jobs.
+  The canonical read and write roots identify the client's queue. Changing those grants
+  selects a different queue. The desktop queue is private. These rules also apply inside
+  `command_batch`. Launch scripts cannot operate the queue.
 - **Export.** `project.export`, including a step in `command_batch`, gathers plug-in states
   across window frames with a deadline, then renders and encodes on a worker. The export stays
   with its original project when the person switches tabs. Closing that project or cancelling
