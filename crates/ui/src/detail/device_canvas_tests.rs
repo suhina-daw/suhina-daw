@@ -2503,7 +2503,7 @@ fn utility_graph() -> crate::detail::detail_view::GraphBox {
 }
 
 #[test]
-fn utility_centers_zero_db_and_sets_its_sliders_in_their_own_units() {
+fn utility_centers_zero_db_and_toggles_bass_mono_listen() {
     let graph = utility_graph();
     let canvas = graph.canvas.as_ref().unwrap();
     let gain = graph.parameters.iter().find(|p| p.id == "gain").unwrap();
@@ -2511,20 +2511,64 @@ fn utility_centers_zero_db_and_sets_its_sliders_in_their_own_units() {
     assert_eq!(value_at_share(gain, 0.25, false), -17.5);
     let pixel = 1.0 / crate::kit::widgets::PARAMETER_DRAG_PIXELS;
     assert!((value_at_share(gain, 0.5 + pixel, false) - 0.175).abs() < 1e-9);
-    for (id, fraction, expected) in [
-        ("balance", 0.75, 0.5),
-        ("midSide", 0.25, -0.5),
-        ("bassMonoFrequency", 0.5, 50.0 * 10_f64.sqrt()),
-        ("bassMonoListen", 0.5, 1.0),
-    ] {
-        let [x, y, w, h] = canvas.controls.iter().find(|c| c.id == id).unwrap().bounds;
-        let actions = click(canvas, &graph.parameters, Pos2::new(x + w * fraction, y + h / 2.0));
-        assert!(
-            actions.iter().any(|a| a.id == "device.setParam"
-                && a.params["param"] == id
-                && a.params["value"].as_f64().is_some_and(|v| (v - expected).abs() < 1e-5)),
-            "{id}: {actions:?}"
-        );
+    let [x, y, w, h] = canvas.controls.iter().find(|c| c.id == "bassMonoListen").unwrap().bounds;
+    let actions = click(canvas, &graph.parameters, Pos2::new(x + w / 2., y + h / 2.));
+    assert!(actions.iter().any(|a| a.params["param"] == "bassMonoListen" && a.params["value"] == 1.), "{actions:?}");
+}
+
+#[test]
+fn utility_sliders_focus_on_click_and_drag_from_the_value() {
+    let graph = utility_graph();
+    let canvas = graph.canvas.as_ref().unwrap();
+    for id in ["balance", "midSide", "bassMonoFrequency"] {
+        let c = canvas.controls.iter().find(|c| c.id == id).unwrap();
+        let [x, y, w, h] = c.bounds;
+        let mut p = graph.parameters.iter().find(|p| p.id == id).unwrap().clone();
+        let log = c.x.as_ref().unwrap().logarithmic;
+        p.value = value_at_share(&p, 0.65, log);
+        let parameters = std::slice::from_ref(&p);
+        let start = Pos2::new(x + w * 0.1, y + h / 2.);
+        let actions = click(canvas, parameters, start);
+        assert!(!actions.iter().any(|a| a.id == "device.setParam"), "{id}: {actions:?}");
+        let mut events = vec![vec![egui::Event::PointerMoved(start)], press(start, true)];
+        events.push(vec![egui::Event::PointerMoved(start + Vec2::new(w * 0.2, 0.))]);
+        let edits = frames(canvas, Vec2::from(canvas.size), parameters, events);
+        let moved = last_value(&edits).unwrap();
+        assert!((normalized_value(&p, moved, log) - 0.85).abs() < 1e-6, "{id}: {edits:?}");
+        let reset = pointer_gesture_with_clicks(canvas, parameters, start, None, 2);
+        assert_eq!(last_value(&reset), Some(p.default), "{id}: {reset:?}");
+    }
+}
+
+#[test]
+fn utility_mid_side_shows_signed_percentages_without_rounding_away_tenths() {
+    let mut graph = utility_graph();
+    let canvas = graph.canvas.as_ref().unwrap();
+    for (stored, expected) in [(-1., "-100%"), (-0.515, "-51.5%"), (0., "0%"), (0.5, "50%"), (1., "100%")] {
+        graph.parameters.iter_mut().find(|p| p.id == "midSide").unwrap().value = stored;
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::from(canvas.size)),
+                canvas,
+                &crate::detail::device_widgets::PanelState::none(),
+                &graph.parameters,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt::at(0),
+                &mut Vec::new(),
+            );
+        });
+        output.textures_delta.clear();
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&expected), "{expected}: {texts:?}");
     }
 }
 
@@ -2539,7 +2583,7 @@ fn utility_drags_stop_at_the_exact_default_and_can_move_past_it() {
         let [x, y, w, h] = control.bounds;
         let mut p = graph.parameters.iter().find(|p| p.id == binding.parameter).unwrap().clone();
         let default = normalized_value(&p, p.default, binding.logarithmic);
-        let slider = control.gesture == UiGesture::Position;
+        let slider = control.gesture == UiGesture::Slide;
         let travel = if slider { f64::from(w) } else { crate::kit::widgets::PARAMETER_DRAG_PIXELS };
         let direction = if slider { Vec2::X } else { -Vec2::Y };
         let center = Pos2::new(x + w * if slider { default as f32 } else { 0.5 }, y + h / 2.);
@@ -2590,7 +2634,12 @@ fn utility_captions_and_readouts_do_not_position_the_sliders() {
     let panel = suhina_device_registry::panel("utility").unwrap();
     let canvas = panel.ui.as_ref().unwrap();
     let parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
-    for (id, y, input, expected) in [("balance", 41., "-30", -0.3), ("midSide", 86., "0.25", 0.25)] {
+    for (id, y, input, expected) in [
+        ("balance", 41., "-30", -0.3),
+        ("midSide", 86., "50", 0.5),
+        ("midSide", 86., "-51.5", -0.515),
+        ("midSide", 86., "-51,5", -0.515),
+    ] {
         for x in [103., 157.] {
             let actions = click(canvas, &parameters, Pos2::new(x, y));
             assert!(!actions.iter().any(|a| a.id == "device.setParam"), "{id} at {x}: {actions:?}");

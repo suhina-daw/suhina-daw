@@ -249,12 +249,17 @@ cover, with UV crop, RGBA tint and optional tile size. Repetition uses texture w
 unbounded loop of drawing operations. Vector icons are paths/lines/circles, raster icons can
 use PNG transparency. Photos and patterns are original assets supplied by the author.
 
-Gestures: drag (relative X/Y), position (Y upward: a click sets the value at the pointer; a drag
-starts at the press and moves the value as far as the pointer moves, Shift for precision, with
-the pointer hidden and held still as a slider's handle does, and back on the value's place on
-release), toggle, momentary.
-Single-axis continuous `drag` and `position` controls share the generated knobs' and sliders'
-[default stop](../design/components.md#default-stops). Shift skips it for fine adjustment.
+The `drag` gesture uses relative X/Y motion. A click on a `position` control sets the value
+at the pointer, and a drag starts at the press. Y increases upward. A `slide` control binds
+one axis and supplies its own drawing. A click focuses it for typing without setting a value,
+and a drag starts from the current value. The control's length covers the full range.
+On a horizontal slider Left and Right work like Down and Up. A slider with no readout of its
+own takes typed numbers in the format of the first visible number field for its parameter.
+
+During a `position` or `slide` drag the host hides the pointer, holds it still and returns it
+to the handle on release. Single-axis continuous `drag`, `slide` and `position` controls share
+the generated knobs' and sliders' [default stop](../design/components.md#default-stops).
+Shift skips it for fine adjustment. Buttons can use `toggle` or `momentary`.
 Bindings map normalized coordinates to parameter units with optional logarithmic mapping.
 For a gain parameter, bindings and normalized drawings always use the parameter's gain scale.
 The first arrow step up from silence reaches at least 0.1 dB above the minimum, even with Shift.
@@ -567,6 +572,9 @@ presentation only and does not add executable code to an SDK device file.
 small heading. An empty label gives a backdrop without a heading. Panel controls
 have no parameter bindings and the host skips input interaction for them, so
 numeric fields, menus and graph handles can be placed above a section surface.
+
+A `percent` readout multiplies the stored value by 100. Its `decimals` sets the maximum
+number of fractional digits (up to three). Whole percentages display without a decimal point.
 
 Vertical/horizontal `drag` controls traverse the normalized parameter range over
 400 logical pixels, independently of their rectangle's height/width. Shift keeps

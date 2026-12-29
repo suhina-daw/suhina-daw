@@ -6,6 +6,36 @@
 use super::*;
 
 #[test]
+fn utility_crossover_takes_all_four_arrows_and_typed_hertz_in_the_docked_panel() {
+    use egui_kittest::kittest::NodeT;
+    let mut app = App::new();
+    app.set_session(Session::new(project_with_a_device()), &[]);
+    let mut h = window(app);
+    h.get_by_label("Track Drums").click();
+    h.run();
+    let label = "Bass Mono Frequency";
+    let frequency = |h: &Harness<'static, App>| h.get_by_label(label).accesskit_node().numeric_value().unwrap();
+    let start = frequency(&h);
+    h.get_by_label(label).click();
+    h.run();
+    assert_eq!(frequency(&h), start);
+    for (key, steps) in [(Key::ArrowRight, 1), (Key::ArrowLeft, 0), (Key::ArrowUp, 1), (Key::ArrowDown, 0)] {
+        h.key_press(key);
+        h.run();
+        let wanted = start * 10_f64.powf(f64::from(steps) * 0.01);
+        assert!((frequency(&h) - wanted).abs() < 1e-6, "{key:?} gave {} instead of {wanted}", frequency(&h));
+    }
+    h.event(egui::Event::Text("185".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(frequency(&h), 185.);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert!((frequency(&h) - start).abs() < 1e-6);
+}
+
+#[test]
 fn a_devices_menu_removes_it_and_undo_brings_it_back() {
     let device_count =
         |h: &Harness<'static, App>| h.state().session().map(|s| s.project().channels[0].devices.len()).unwrap_or(0);

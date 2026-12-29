@@ -61,7 +61,7 @@ fn graphics_need_no_binding_and_a_negative_drag_scale_is_allowed() {
 }
 
 #[test]
-fn draw_and_expand_gestures_need_their_bindings() {
+fn draw_expand_and_slide_gestures_need_their_bindings() {
     let params = [Parameter::new("bar", "Bar", (0., 1.), 0.), Parameter::new("page", "Page", (0., 6.), 0.)];
     let control = |id: &str, widget, gesture, x, y| CustomControl {
         active_when: None,
@@ -80,6 +80,11 @@ fn draw_and_expand_gestures_need_their_bindings() {
     let with = |c| DeviceUi { size: [200., 60.], controls: vec![c], ..DeviceUi::default() };
     let bar = || Some(UiBinding::new("bar"));
     let page = || Some(UiBinding::new("page"));
+    with(control("slider", None, UiGesture::Slide, bar(), None)).validate(&params).unwrap();
+    with(control("slider", None, UiGesture::Slide, None, bar())).validate(&params).unwrap();
+    assert!(with(control("slider", None, UiGesture::Slide, page(), bar())).validate(&params).is_err());
+    assert!(with(control("slider", None, UiGesture::Slide, None, None)).validate(&params).is_err());
+    assert!(with(control("slider", button(), UiGesture::Slide, page(), None)).validate(&params).is_err());
     with(control("a", None, UiGesture::Draw(2), page(), bar())).validate(&params).unwrap();
     with(control("b", button(), UiGesture::Expand(6), page(), None)).validate(&params).unwrap();
     assert!(with(control("c", None, UiGesture::Draw(2), page(), None)).validate(&params).is_err());

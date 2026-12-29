@@ -1205,20 +1205,16 @@ pub fn value_active(ctx: &egui::Context) -> bool {
     let separators = active && ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(SEPARATORS))).unwrap_or(false);
     // Tab only when the control holding the keys hands them on with it ([`value_tab`]); after any
     // other control it still switches views.
-    let tabs = active && takes_tab(ctx);
+    let tabs = active && active_reads(ctx, TABS);
+    let horizontal = active && active_reads(ctx, HORIZONTAL_ARROWS);
     active
         && ctx.input(|i| {
             i.events.iter().any(|event| match event {
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
                     !modifiers.command
-                        && (matches!(
-                            key,
-                            egui::Key::ArrowUp
-                                | egui::Key::ArrowDown
-                                | egui::Key::Enter
-                                | egui::Key::Escape
-                                | egui::Key::Backspace
-                        ) || (tabs && *key == egui::Key::Tab)
+                        && (value_step(*key, horizontal).is_some()
+                            || matches!(key, egui::Key::Enter | egui::Key::Escape | egui::Key::Backspace)
+                            || (tabs && *key == egui::Key::Tab)
                             || (separators && *key == egui::Key::Space))
                 }
                 egui::Event::Text(text) => text.chars().all(|c| {
@@ -1289,11 +1285,24 @@ const SEPARATORS: &str = "active-value-separators";
 /// The last value control that read Tab ([`value_tab`]).
 const TABS: &str = "active-value-tabs";
 
-/// Whether the control holding the keys hands them on with Tab: it called [`value_tab`].
-fn takes_tab(ctx: &egui::Context) -> bool {
+/// The last slider that read Left and Right as well as Up and Down.
+const HORIZONTAL_ARROWS: &str = "active-value-horizontal-arrows";
+
+fn value_step(key: egui::Key, horizontal: bool) -> Option<i32> {
+    match key {
+        egui::Key::ArrowUp => Some(1),
+        egui::Key::ArrowDown => Some(-1),
+        egui::Key::ArrowRight if horizontal => Some(1),
+        egui::Key::ArrowLeft if horizontal => Some(-1),
+        _ => None,
+    }
+}
+
+/// Whether the active control registered for these extra keys.
+fn active_reads(ctx: &egui::Context, keys: &'static str) -> bool {
     ctx.data(|d| {
         let held = d.get_temp::<(egui::Id, u64)>(egui::Id::unique(ACTIVE_VALUE)).map(|(id, _)| id);
-        held.is_some() && d.get_temp::<egui::Id>(egui::Id::unique(TABS)) == held
+        held.is_some() && d.get_temp::<egui::Id>(egui::Id::unique(keys)) == held
     })
 }
 
@@ -1400,7 +1409,7 @@ pub(crate) fn value_keys_accepting(
     response: &Response,
     accept: fn(char) -> bool,
 ) -> (i32, bool, Option<String>) {
-    value_keys_with(ui, response, response.rect, accept)
+    value_keys_with(ui, response, response.rect, accept, false)
 }
 
 /// [`value_keys`] for a control that shows its value in `typed_at`, a part of it (a knob's or a
@@ -1408,7 +1417,12 @@ pub(crate) fn value_keys_accepting(
 /// is typed shows in a box over `typed_at`, as wide as it needs, so the knob or fader stays in
 /// sight.
 pub(crate) fn value_keys_at(ui: &Ui, response: &Response, typed_at: Rect) -> (i32, bool, Option<String>) {
-    value_keys_with(ui, response, typed_at, number_char)
+    value_keys_with(ui, response, typed_at, number_char, false)
+}
+
+/// A horizontal slider also takes Left and Right while active, including in a docked panel.
+pub(crate) fn horizontal_value_keys_at(ui: &Ui, response: &Response, typed_at: Rect) -> (i32, bool, Option<String>) {
+    value_keys_with(ui, response, typed_at, number_char, true)
 }
 
 /// The keys of [`value_keys`], what is typed shown over `typed_at` and made of what `accept` lets in.
@@ -1417,6 +1431,7 @@ fn value_keys_with(
     response: &Response,
     typed_at: Rect,
     accept: fn(char) -> bool,
+    horizontal: bool,
 ) -> (i32, bool, Option<String>) {
     let ctx = ui.ctx();
     // A caller that gives no place of its own takes the one its control's painting keeps.
@@ -1460,21 +1475,16 @@ fn value_keys_with(
         });
         return (0, false, None);
     }
-    ctx.data_mut(|d| d.insert_temp(key, (response.id, pass)));
+    ctx.data_mut(|d| {
+        d.insert_temp(key, (response.id, pass));
+        if horizontal {
+            d.insert_temp(egui::Id::unique(HORIZONTAL_ARROWS), response.id);
+        }
+    });
     let mut typed = ctx.data(|d| d.get_temp::<String>(typed_id)).unwrap_or_default();
     let (mut steps, mut fine, mut enter, mut escape) = (0i32, false, false, false);
     ctx.input_mut(|i| {
         i.events.retain(|event| match event {
-            egui::Event::Key { key: egui::Key::ArrowUp, pressed: true, modifiers, .. } if !modifiers.command => {
-                steps += 1;
-                fine |= modifiers.shift;
-                false
-            }
-            egui::Event::Key { key: egui::Key::ArrowDown, pressed: true, modifiers, .. } if !modifiers.command => {
-                steps -= 1;
-                fine |= modifiers.shift;
-                false
-            }
             egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. } if !modifiers.command => {
                 enter = true;
                 false
@@ -1485,6 +1495,12 @@ fn value_keys_with(
             }
             egui::Event::Key { key: egui::Key::Backspace, pressed: true, modifiers, .. } if !modifiers.command => {
                 typed.pop();
+                false
+            }
+            egui::Event::Key { key, pressed: true, modifiers, .. } if !modifiers.command => {
+                let Some(step) = value_step(*key, horizontal) else { return true };
+                steps += step;
+                fine |= modifiers.shift;
                 false
             }
             egui::Event::Text(text) if text.chars().all(accept) => {

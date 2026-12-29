@@ -47,14 +47,20 @@ Values are plain values in their unit (ADR 0004). Ids are stable.
 
 The compact panel shows all thirteen parameters at once. The top row selects the channels,
 inverts polarity for each side, switches the DC filter and mutes the output. Balance, Mid/Side
-and Mono sit between Width and Gain. Click a Balance or Mid/Side slider to set its value.
-Clicking the label or number leaves the value alone. Drag the number vertically or type a value
-and press Enter. Balance takes −100 to 100 and Mid/Side takes −1 to 1.
-A normal drag snaps to C for Balance, 0 for Mid/Side, 100% for Width and 0 dB for Gain.
-Keep dragging to go past the default, or hold Shift to make a fine adjustment beside it.
-Gain points straight up at 0 dB. The bottom row groups
-Bass Mono and Listen with a logarithmic crossover slider and its frequency readout. Both edit
-the same frequency. The sliders use the active theme's text and accent colors.
+and Mono sit between Width and Gain. Gain points straight up at 0 dB. The bottom row groups
+Bass Mono and Listen with a logarithmic crossover slider and its frequency readout.
+The sliders use the active theme's text and accent colors.
+
+Click a slider or its number to focus it without changing the value. Type a number and press
+Enter to apply it or Escape to cancel. Balance takes −100 to 100 and the crossover takes Hz.
+Mid/Side shows and accepts −100% (mid only) to 100% (side only). Typing `50` sets the stored
+value to 0.5. Both `-51.5` and `-51,5` set it to −0.515.
+
+Drag anywhere on a slider to move from its current value, or drag its number vertically.
+On a focused slider, Left and Down decrease the value and Right and Up increase it.
+Double-click to reset. A normal drag snaps to C for Balance, 0% for Mid/Side, 120 Hz for the
+crossover, 100% for Width and 0 dB for Gain. Keep dragging to go past the default, or hold
+Shift to make a fine adjustment beside it.
 
 The controller's default knob order starts with Width and Gain, followed by Balance, Mid/Side
 and Bass Mono Frequency.

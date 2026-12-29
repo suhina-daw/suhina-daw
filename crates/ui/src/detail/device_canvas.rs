@@ -2500,7 +2500,15 @@ fn paint_scaled(
                                 format!("{text}{} ms", fixed(value * 1000., (*decimals).min(3)))
                             }
                             TextFormat::Seconds => format!("{text}{} s", fixed(value, 2)),
-                            TextFormat::Percent => format!("{text}{}%", fixed(value * 100., 0)),
+                            TextFormat::Percent => {
+                                let number = fixed(value * 100., (*decimals).min(3));
+                                let percent = if number.contains('.') {
+                                    number.trim_end_matches('0').trim_end_matches('.')
+                                } else {
+                                    &number
+                                };
+                                format!("{text}{percent}%")
+                            }
                             TextFormat::Decibels => format!("{text}{} dB", fixed(value, 1)),
                             TextFormat::Ratio => format!("{text}{}:1", fixed(value, *decimals)),
                             TextFormat::Balance if value.abs() < 0.005 => format!("{text}C"),
@@ -2976,8 +2984,14 @@ fn readout_line(control: &CustomControl, drawings: &[Draw], bounds: Rect, values
 }
 
 /// The format a control shows its value in: a number field's own, else that of the readout line
-/// bound to its parameter. A balance slider without its own readout still takes hundredths.
-fn shown_format(control: &CustomControl, drawings: &[Draw], parameter: &GraphParameter) -> TextFormat {
+/// bound to its parameter. A slider can have a separate number field for the same parameter.
+fn shown_format(
+    control: &CustomControl,
+    drawings: &[Draw],
+    parameter: &GraphParameter,
+    canvas: &DeviceUi,
+    values: &Values,
+) -> TextFormat {
     if let Some(Widget::Number { format, .. }) = &control.widget {
         return *format;
     }
@@ -2987,6 +3001,23 @@ fn shown_format(control: &CustomControl, drawings: &[Draw], parameter: &GraphPar
         .find_map(|draw| match draw {
             Draw::Text { parameter: Some(id), format, .. } if bound(id) => Some(*format),
             _ => None,
+        })
+        .or_else(|| {
+            if control.gesture != UiGesture::Slide {
+                return None;
+            }
+            canvas.controls.iter().find_map(|field| {
+                let Widget::Number { format, .. } = field.widget.as_ref()? else { return None };
+                if field.y.as_ref()?.parameter != parameter.id
+                    || field
+                        .visible_when
+                        .as_ref()
+                        .is_some_and(|v| v.evaluate(&|id, norm, log| values.read(id, norm, log)) <= 0.)
+                {
+                    return None;
+                }
+                Some(*format)
+            })
         })
         .unwrap_or(if parameter.unit == "balance" && control.gesture == UiGesture::Position {
             TextFormat::Balance
@@ -4116,7 +4147,10 @@ pub(crate) fn show_scaled(
                 if control.gesture == UiGesture::Menu { egui::Sense::click() } else { egui::Sense::click_and_drag() },
             )
             .on_hover_text(tooltip);
-        let response = if control.gesture == UiGesture::Drag {
+        let horizontal_slider = control.gesture == UiGesture::Slide && control.x.is_some();
+        let response = if horizontal_slider {
+            response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+        } else if matches!(control.gesture, UiGesture::Drag | UiGesture::Slide) {
             response.on_hover_cursor(egui::CursorIcon::ResizeVertical)
         } else {
             response
@@ -4154,8 +4188,13 @@ pub(crate) fn show_scaled(
         );
         // A number typed shows on the control's value text, not over the whole knob.
         let typed_at = readout_line(control, drawings, bounds, &values).unwrap_or(response.rect);
-        let (held_steps, held_shift, typed) =
-            if takes_values { crate::kit::widgets::value_keys_at(ui, &response, typed_at) } else { (0, false, None) };
+        let (held_steps, held_shift, typed) = if horizontal_slider {
+            crate::kit::widgets::horizontal_value_keys_at(ui, &response, typed_at)
+        } else if takes_values {
+            crate::kit::widgets::value_keys_at(ui, &response, typed_at)
+        } else {
+            (0, false, None)
+        };
         if mapped_click {
             // A plain click opens the mapping menu, not a keyboard edit: let the value keys go so
             // arrows and Escape reach the menu and Map mode instead of editing behind it.
@@ -4312,19 +4351,18 @@ pub(crate) fn show_scaled(
                 (control.x.is_none() || control.y.is_none()) && p.drag_at_default(position, default, travel, fine < 1.0)
             };
             match control.gesture {
-                // A position drag starts where it was pressed, then moves as far as the pointer
-                // while the pointer hides and holds still, as a slider's handle does; on release
-                // the pointer comes back on the handle (docs/design/components.md › Knob).
-                UiGesture::Position if response.dragged() => {
+                // Both gestures move the handle by the pointer's travel and bring the
+                // pointer back on the handle on release (docs/design/components.md › Knob).
+                UiGesture::Position | UiGesture::Slide if response.dragged() => {
                     let held_id = response.id.with(("position-held", axis));
                     let back_id = response.id.with("position-back");
                     let held = ui.data(|data| data.get_temp::<f64>(held_id)).filter(|_| !response.drag_started());
                     let from = held.unwrap_or_else(|| {
-                        // A modulated axis starts from its base share and moves by the pointer's
-                        // travel, so pressing the live point never snaps the base to the effective
-                        // value. An unmodulated one starts where it was pressed.
-                        if p.modulation.is_some_and(|m| m.effective.is_finite()) {
-                            normalized(p, binding.logarithmic)
+                        // A slider always starts from its current value. A modulated position
+                        // also starts from the base so pressing the live point keeps the base.
+                        if control.gesture == UiGesture::Slide || p.modulation.is_some_and(|m| m.effective.is_finite())
+                        {
+                            old
                         } else {
                             let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(bounds.center());
                             if axis == 0 {
@@ -4449,7 +4487,7 @@ pub(crate) fn show_scaled(
             let primary = (axis == 1) == control.y.is_some();
             let typed_here = typed_value.filter(|v| primary && v.is_finite());
             if let Some(typed) = typed_here {
-                let shown = shown_format(control, drawings, p);
+                let shown = shown_format(control, drawings, p, canvas, &values);
                 value = typed_in_shown_unit(typed, shown, p.value).clamp(p.min, p.max);
             }
             if mapped_targets.iter().any(|(parameter, _)| parameter.id == p.id) {
@@ -4472,7 +4510,7 @@ pub(crate) fn show_scaled(
                 mapped_click_only = true;
             }
             // Clicking a drag control just focuses it for typing. An actual drag ends below.
-            let released = was_held && !held && control.gesture != UiGesture::Drag;
+            let released = was_held && !held && !matches!(control.gesture, UiGesture::Drag | UiGesture::Slide);
             if (mapped_targets.is_empty() || !mapped_click_only)
                 && ((interacting && changed) || response.drag_stopped() || released)
             {

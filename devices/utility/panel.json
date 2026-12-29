@@ -56,8 +56,8 @@
       },
       {
         "id": "balance", "name": "Balance", "bounds": [83, 51, 94, 14],
-        "gesture": "position", "x": { "parameter": "balance" },
-        "tooltip": "Balance the left and right channels. Double-click to center.",
+        "gesture": "slide", "x": { "parameter": "balance" },
+        "tooltip": "Drag to balance left and right. Click to type a value from -100 to 100. Double-click to center.",
         "drawing": [
           { "kind": "line", "from": [2, 7], "to": [92, 7], "width": 2, "color": [3, 1, 1, 100] },
           { "kind": "line", "from": [23.5, 4], "to": [23.5, 10], "color": [3, 1, 1, 100] },
@@ -81,14 +81,14 @@
       },
       {
         "id": "midSideValue", "name": "Mid/Side value", "bounds": [137, 79, 40, 15],
-        "widget": { "kind": "number", "format": "number", "decimals": 2, "center": true, "color": [3, 1, 1, 255] },
+        "widget": { "kind": "number", "format": "percent", "decimals": 1, "center": true, "color": [3, 1, 1, 255] },
         "y": { "parameter": "midSide" },
-        "tooltip": "Drag vertically or type a value from -1 to 1"
+        "tooltip": "Drag vertically or type a percentage from -100 to 100"
       },
       {
         "id": "midSide", "name": "Mid/Side", "bounds": [83, 94, 94, 14],
-        "gesture": "position", "x": { "parameter": "midSide" },
-        "tooltip": "Drag left for mid only, right for side only. Double-click to center.",
+        "gesture": "slide", "x": { "parameter": "midSide" },
+        "tooltip": "Drag left for mid only, right for side only. Click to type a percentage. Double-click to center.",
         "drawing": [
           { "kind": "line", "from": [2, 6], "to": [92, 6], "width": 2, "color": [3, 1, 1, 100] },
           { "kind": "line", "from": [23.5, 3], "to": [23.5, 9], "color": [3, 1, 1, 100] },
@@ -124,8 +124,8 @@
       },
       {
         "id": "bassMonoFrequency", "name": "Bass Mono Frequency", "bounds": [76, 144, 80, 23],
-        "gesture": "position", "x": { "parameter": "bassMonoFrequency", "logarithmic": true },
-        "tooltip": "Set the crossover for Bass Mono and Listen",
+        "gesture": "slide", "x": { "parameter": "bassMonoFrequency", "logarithmic": true },
+        "tooltip": "Drag or use the arrow keys to set the crossover for Bass Mono and Listen. Click to type a frequency in Hz.",
         "drawing": [
           { "kind": "line", "from": [2, 11], "to": [78, 11], "width": 2, "color": [3, 1, 1, 100] },
           { "kind": "line", "from": [2, 11], "to": [
