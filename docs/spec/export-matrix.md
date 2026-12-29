@@ -28,6 +28,7 @@ in its column. Each checked cell produces one file for each enabled format.
   "path": "Exports",
   "matrix": {
     "pattern": "{range}/{source}",
+    "prefix": "{project} - ", "suffix": " - mix",
     "ranges": [
       {"name":"Song", "sources":["main"]},
       {"name":"Intro", "start":0, "end":16, "sources":[1,2,{"name":"Backing","tracks":[1,2],"routed":true}]}
@@ -68,6 +69,25 @@ Tail mode `cut` ends at the boundary, `extra` continues the arrangement by the g
 beats, `decay` lets existing effects ring without starting new material, and `wrap`
 folds that decay into the start of the selected interval. Mono is a one-channel fold.
 Normalize the resulting peak only if requested. Apply dither only for integer PCM.
+
+## Export presets
+
+**Presets…** saves the selected sources, named mixes, routing, file pattern, prefix,
+suffix, formats and processing under a user name. A preset can open by default on a
+new project. Keep the current destination. Never store audio, the project's path or
+permission to replace files. A preset can follow the active time selection (or whole
+song) for a single column. Multiple columns keep their named bounds. Whole follows
+the project's clip end. Applying a preset only changes the export form.
+
+Bind tracks by kind and name, including the members of custom mixes. A track's number
+in a different project cannot identify it. Ask for explicit replacements if a name
+is missing or ambiguous. A group or bus follows its current inputs. Deleting or
+updating a preset leaves previously queued jobs intact.
+
+The optional `prefix` and `suffix` accept the same fields as the pattern, without
+path separators. They surround the base name inside each subfolder, before the
+extension. Validate expanded names before rendering. For example, `{range}/{source}`
+with prefix `01-` and suffix `-dry` can write `Intro/01-Drums-dry.wav`.
 
 ## Queue
 
@@ -111,6 +131,19 @@ as `suhina-cli queue move move.json` with `{"job":3,"index":0}`. Other operation
 `edit`, `duplicate`, `cancel`, `retry`, `relink` and `remove`. The same commands are
 available through MCP under `queue.*` with [the caller's grants](../mcp.md).
 A run returns the updated list. Check each job's status and error independently.
+
+Use `queue.presets` to list names and the default. `queue.presetSave` takes `name`,
+`matrix` and optional `replace`, `default`, `single` and `followSelection` flags.
+`queue.presetLoad` takes `name`. It returns an ordinary matrix for the current
+project and a list of source bindings. If any binding has no unique match, the
+matrix is withheld. Supply the chosen track IDs in binding order as `tracks`.
+`queue.presetRemove` takes `name`. Agent presets use the same isolation as jobs.
+
+```sh
+suhina-cli queue presetSave --demo preset.json
+suhina-cli queue presets
+suhina-cli queue presetLoad song.suhina load.json
+```
 
 ## Sources
 
