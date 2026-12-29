@@ -205,49 +205,83 @@ pub fn write_audio_file_with_progress(
     progress: &mut dyn FnMut(f32),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), crate::MediaError> {
+    let mut remaining = samples;
+    let input = AudioBlocks {
+        channels: 2,
+        samples: samples.len(),
+        read: &mut |block| {
+            let (part, rest) = remaining.split_at_checked(block.len()).ok_or("short audio input")?;
+            block.copy_from_slice(part);
+            remaining = rest;
+            Ok(())
+        },
+    };
+    stage_audio_file(path, input, spec, mode, progress, cancelled)?.publish()
+}
+
+/// A bounded stream of interleaved mono or stereo samples. Fill the entire requested
+/// slice or return an error. Each encoder pulls only its next block.
+pub struct AudioBlocks<'a> {
+    pub channels: u8,
+    pub samples: usize,
+    pub read: &'a mut dyn FnMut(&mut [f32]) -> Result<(), String>,
+}
+
+/// A complete encode awaiting publication. Dropping it abandons only the temporary file.
+pub struct StagedAudio {
+    path: std::path::PathBuf,
+    stage: std::path::PathBuf,
+    mode: WriteMode,
+}
+impl Drop for StagedAudio {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.stage);
+    }
+}
+impl StagedAudio {
+    pub fn publish(self) -> Result<(), crate::MediaError> {
+        if let Some(why) = self.mode.blocked(&self.path) {
+            return Err(why.into());
+        }
+        let result = if self.mode.replaces() {
+            rename_over(&self.stage, &self.path)
+        } else {
+            link_in_place(&self.stage, &self.path)
+        };
+        result.map_err(|e| format!("{}: {e}", self.path.display()).into())
+    }
+}
+
+/// Encode beside the target, delaying publication until the job's other formats are ready.
+pub fn stage_audio_file(
+    path: &Path,
+    input: AudioBlocks<'_>,
+    spec: &AudioFileSpec,
+    mode: WriteMode,
+    progress: &mut dyn FnMut(f32),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<StagedAudio, crate::MediaError> {
     let mut watch = Watch { progress, cancelled };
-    if spec.sample_rate < 8000 || spec.sample_rate > 384_000 {
+    if !(8000..=384000).contains(&spec.sample_rate) {
         return Err(format!("sample rate {} is not supported", spec.sample_rate).into());
     }
-    if !samples.len().is_multiple_of(2) {
+    if !matches!(input.channels, 1 | 2) || !input.samples.is_multiple_of(usize::from(input.channels)) {
         return Err("the audio is not a whole number of stereo frames".into());
     }
     if let Some(why) = mode.blocked(path) {
         return Err(why.into());
     }
     watch.check()?;
-    // The staged file, beside the destination so the move is a rename on one filesystem.
-    let stage = staged(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let encoded = match spec.format {
-        AudioFormat::Wav => write_wav(&stage, samples, spec, &mut watch),
-        AudioFormat::Flac => write_flac(&stage, samples, spec, &mut watch),
-        AudioFormat::Ogg => write_ogg(&stage, samples, spec, &mut watch),
-        AudioFormat::Mp3 => write_mp3(&stage, samples, spec, &mut watch),
-    };
-    if let Err(e) = encoded {
-        // A failed encode leaves the destination alone: what was there still plays.
-        let _ = std::fs::remove_file(&stage);
-        return Err(e.into());
-    }
-    if let Err(e) = watch.check() {
-        let _ = std::fs::remove_file(&stage);
-        return Err(e.into());
-    }
-    // The finished file is put in place in the one step the rules hold in.
-    let landing = match mode {
-        WriteMode::Replace | WriteMode::Export { overwrite: true } => rename_over(&stage, path),
-        WriteMode::Export { overwrite: false } => link_in_place(&stage, path),
-    };
-    match landing {
-        Ok(()) => {
-            let _ = std::fs::remove_file(&stage);
-            Ok(())
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&stage);
-            Err(format!("{}: {e}", path.display()).into())
-        }
-    }
+    let temp =
+        StagedAudio { path: path.into(), stage: staged(path).map_err(|e| format!("{}: {e}", path.display()))?, mode };
+    match spec.format {
+        AudioFormat::Wav => write_wav(&temp.stage, input, spec, &mut watch),
+        AudioFormat::Flac => write_flac(&temp.stage, input, spec, &mut watch),
+        AudioFormat::Ogg => write_ogg(&temp.stage, input, spec, &mut watch),
+        AudioFormat::Mp3 => write_mp3(&temp.stage, input, spec, &mut watch),
+    }?;
+    watch.check()?;
+    Ok(temp)
 }
 
 /// Writes interleaved stereo `samples` to `path` as `spec` says, under `mode`'s rules for a
@@ -481,7 +515,7 @@ impl Dither {
 
 /// Writes a WAV through hound: `32f` as float samples, `24` and `16` as PCM, dithered when
 /// asked. Hound takes the samples as full-range `i32` and shifts them to the depth itself.
-fn write_wav(path: &Path, samples: &[f32], spec: &AudioFileSpec, watch: &mut Watch<'_>) -> Result<(), String> {
+fn write_wav(path: &Path, input: AudioBlocks<'_>, spec: &AudioFileSpec, watch: &mut Watch<'_>) -> Result<(), String> {
     let fail = |e: hound::Error| format!("{}: {e}", path.display());
     let sample_format = match spec.depth {
         BitDepth::Float32 => hound::SampleFormat::Float,
@@ -492,15 +526,24 @@ fn write_wav(path: &Path, samples: &[f32], spec: &AudioFileSpec, watch: &mut Wat
         BitDepth::Pcm24 => 24,
         BitDepth::Pcm16 => 16,
     };
-    let wav_spec = hound::WavSpec { channels: 2, sample_rate: spec.sample_rate, bits_per_sample: bits, sample_format };
+    let wav_spec = hound::WavSpec {
+        channels: u16::from(input.channels),
+        sample_rate: spec.sample_rate,
+        bits_per_sample: bits,
+        sample_format,
+    };
     let mut writer = hound::WavWriter::create(path, wav_spec).map_err(fail)?;
     // Hound takes the samples in the depth's own range and errors past it.
     let dither = spec.dither && spec.depth.is_reduced();
     let dither_bits = if spec.depth == BitDepth::Pcm16 { 16 } else { 24 };
     let mut noise = Dither::new(spec.seed, dither_bits);
     const CHUNK: usize = 8192;
-    for (chunk, block) in samples.chunks(CHUNK).enumerate() {
+    let mut storage = vec![0.0; CHUNK];
+    for chunk in 0..input.samples.div_ceil(CHUNK) {
         watch.check()?;
+        let block = storage.get_mut(..(input.samples - chunk * CHUNK).min(CHUNK)).ok_or("invalid block")?;
+        (input.read)(block)?;
+        let block = &*block;
         match spec.depth {
             BitDepth::Float32 => {
                 for sample in block {
@@ -513,9 +556,9 @@ fn write_wav(path: &Path, samples: &[f32], spec: &AudioFileSpec, watch: &mut Wat
                 }
             }
         }
-        watch.report_done(chunk.saturating_mul(CHUNK).saturating_add(block.len()), samples.len());
+        watch.report_done(chunk.saturating_mul(CHUNK).saturating_add(block.len()), input.samples);
     }
-    if samples.is_empty() {
+    if input.samples == 0 {
         watch.report_finished();
     }
     watch.check()?;
@@ -546,7 +589,7 @@ fn write_wav(path: &Path, samples: &[f32], spec: &AudioFileSpec, watch: &mut Wat
 /// file), and the frame min/max sizes the recombined stream counts say that impossible subframe
 /// again — a strict decoder (symphonia) reads the file unchanged for a long mix and refuses it.
 /// The independent assignment keeps, and costs some size where the channels correlate.
-fn write_flac(path: &Path, samples: &[f32], spec: &AudioFileSpec, watch: &mut Watch<'_>) -> Result<(), String> {
+fn write_flac(path: &Path, input: AudioBlocks<'_>, spec: &AudioFileSpec, watch: &mut Watch<'_>) -> Result<(), String> {
     if spec.depth == BitDepth::Float32 {
         return Err("flac is written at 24 or 16 bits, not 32f".into());
     }
@@ -583,22 +626,27 @@ fn write_flac(path: &Path, samples: &[f32], spec: &AudioFileSpec, watch: &mut Wa
     let config = config.into_verified().map_err(|(_, e)| format!("{}: {e}", path.display()))?;
     let universal = universal.into_verified().map_err(|(_, e)| format!("{}: {e}", path.display()))?;
     let block_size = config.block_size;
+    let channels = usize::from(input.channels);
+    let mut storage = vec![0.0; block_size * channels];
     // The frame's own facts: the file's rate and depth, the one block size every frame keeps.
     // The frame sizes are left unknown (0), what the fields' own unknown marker is: the sizes
     // are known only to the frames that already went by.
-    let mut stream_info =
-        flacenc::component::StreamInfo::new(usize::try_from(spec.sample_rate).unwrap_or(48_000), 2, bits as usize)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut stream_info = flacenc::component::StreamInfo::new(
+        usize::try_from(spec.sample_rate).unwrap_or(48_000),
+        channels,
+        bits as usize,
+    )
+    .map_err(|e| format!("{}: {e}", path.display()))?;
     stream_info.set_block_sizes(block_size, block_size).map_err(|e| format!("{}: {e}", path.display()))?;
     stream_info.set_frame_sizes(0, 0).map_err(|e| format!("{}: {e}", path.display()))?;
-    stream_info.set_total_samples(samples.len() / 2);
+    stream_info.set_total_samples(input.samples / channels);
 
     // One frame's worth of quantized samples, made and dropped frame by frame: a scratch the
     // size of a frame, not of the file.
-    let mut chunk = Vec::with_capacity(block_size * 2);
-    let mut context = flacenc::source::Context::new(bits as usize, 2);
+    let mut chunk = Vec::with_capacity(block_size * channels);
+    let mut context = flacenc::source::Context::new(bits as usize, channels);
     let mut framebuf =
-        flacenc::source::FrameBuf::with_size(2, block_size).map_err(|e| format!("{}: {e}", path.display()))?;
+        flacenc::source::FrameBuf::with_size(channels, block_size).map_err(|e| format!("{}: {e}", path.display()))?;
 
     let mut write = || -> Result<(), String> {
         use std::io::Seek as _;
@@ -609,18 +657,19 @@ fn write_flac(path: &Path, samples: &[f32], spec: &AudioFileSpec, watch: &mut Wa
         out.write_all(b"fLaC").map_err(|e| format!("{}: {e}", path.display()))?;
         // The one block: last, STREAMINFO (type 0), 34 bytes.
         out.write_all(&[0x80, 0, 0, 34]).map_err(|e| format!("{}: {e}", path.display()))?;
-        let total_frames = samples.len() / 2;
-        let frames = samples.len().div_ceil(block_size * 2);
+        let total_frames = input.samples / channels;
+        let frames = input.samples.div_ceil(block_size * channels);
         {
             let mut sink = FileSink::new(&mut out);
             stream_info.write(&mut sink).map_err(|e| format!("{}: {e}", path.display()))?;
             for frame_number in 0..frames {
                 watch.check()?;
                 chunk.clear();
-                for sample in samples
-                    [frame_number * block_size * 2..((frame_number + 1) * block_size * 2).min(samples.len())]
-                    .iter()
-                {
+                let offset = frame_number * block_size * channels;
+                let block =
+                    storage.get_mut(..(input.samples - offset).min(block_size * channels)).ok_or("invalid block")?;
+                (input.read)(block)?;
+                for sample in block {
                     chunk.push(noise.quantize(*sample, dither));
                 }
                 framebuf.fill_interleaved(&chunk).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -821,14 +870,14 @@ impl<W: std::io::Write> FileSink<W> {
 /// Writes an Ogg Vorbis file through vorbis_rs: libvorbis at quality 5, the whole mix as f32.
 /// The stream's serial is the spec's seed, so the same export is byte-identical (Ogg embeds a
 /// serial number; a random one would break reproducibility).
-fn write_ogg(path: &Path, samples: &[f32], spec: &AudioFileSpec, watch: &mut Watch<'_>) -> Result<(), String> {
+fn write_ogg(path: &Path, input: AudioBlocks<'_>, spec: &AudioFileSpec, watch: &mut Watch<'_>) -> Result<(), String> {
     use std::io::{BufWriter, Write as _};
     use std::num::{NonZeroU8, NonZeroU32};
     use vorbis_rs::{VorbisEncoderBuilder, VorbisError};
     let fail = |e: VorbisError| format!("{}: {e}", path.display());
     watch.check()?;
     let rate = NonZeroU32::new(spec.sample_rate).ok_or("sample rate 0 is not supported")?;
-    let channels = NonZeroU8::new(2).ok_or("stereo is the only export")?;
+    let channels = NonZeroU8::new(input.channels).ok_or("invalid channel count")?;
     let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut encoder = VorbisEncoderBuilder::new_with_serial(rate, channels, BufWriter::new(file), spec.seed as i32)
         .build()
@@ -838,17 +887,26 @@ fn write_ogg(path: &Path, samples: &[f32], spec: &AudioFileSpec, watch: &mut Wat
     // at once, which makes libvorbis far slower) and keeps a long mix out of the encoder whole.
     // The samples are interleaved, so a channel is every other one.
     const BLOCK_FRAMES: usize = 4096;
-    let total_frames = samples.len() / 2;
+    let channels = usize::from(input.channels);
+    let total_frames = input.samples / channels;
     let mut left = Vec::with_capacity(BLOCK_FRAMES);
     let mut right = Vec::with_capacity(BLOCK_FRAMES);
-    for (block_number, block) in samples.chunks(BLOCK_FRAMES * 2).enumerate() {
+    let chunk = BLOCK_FRAMES * channels;
+    let mut storage = vec![0.0; chunk];
+    for block_number in 0..input.samples.div_ceil(chunk) {
         watch.check()?;
+        let block = storage.get_mut(..(input.samples - block_number * chunk).min(chunk)).ok_or("invalid block")?;
+        (input.read)(block)?;
         left.clear();
         right.clear();
-        left.extend(block.iter().step_by(2).copied());
-        right.extend(block.iter().skip(1).step_by(2).copied());
-        encoder.encode_audio_block([left.as_slice(), right.as_slice()]).map_err(fail)?;
-        let done = block_number.saturating_mul(BLOCK_FRAMES).saturating_add(block.len() / 2);
+        left.extend(block.iter().step_by(channels).copied());
+        if channels == 1 {
+            encoder.encode_audio_block([left.as_slice()]).map_err(fail)?;
+        } else {
+            right.extend(block.iter().skip(1).step_by(channels).copied());
+            encoder.encode_audio_block([left.as_slice(), right.as_slice()]).map_err(fail)?;
+        }
+        let done = block_number.saturating_mul(BLOCK_FRAMES).saturating_add(block.len() / channels);
         watch.report_done(done, total_frames);
     }
     if total_frames == 0 {
@@ -866,34 +924,51 @@ fn write_ogg(path: &Path, samples: &[f32], spec: &AudioFileSpec, watch: &mut Wat
 /// blocks, the stream is flushed, and the LAME tag frame replaces the empty frame LAME
 /// leaves at the stream's start, so players get gapless playback and the true length. The
 /// ID3v2 header carries the title when the spec has one.
-fn write_mp3(path: &Path, samples: &[f32], spec: &AudioFileSpec, watch: &mut Watch<'_>) -> Result<(), String> {
+fn write_mp3(path: &Path, input: AudioBlocks<'_>, spec: &AudioFileSpec, watch: &mut Watch<'_>) -> Result<(), String> {
     let fail = |e: suhina_mp3::Mp3Error| format!("{}: {e}", path.display());
     watch.check()?;
     let mut encoder = Mp3Encoder::new(&Mp3Settings {
         rate: spec.mp3_rate,
         sample_rate: spec.sample_rate,
-        channels: 2,
+        channels: input.channels,
         tags: Mp3Tags { title: spec.title.clone() },
     })
     .map_err(fail)?;
+    use std::io::{Seek, Write};
+    let failure = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut output = std::fs::File::create(path).map_err(failure)?;
     let mut stream: Vec<u8> = Vec::new();
+    let mut prefix = Vec::new();
     // The encoder takes one slice per channel; blocks of a second, so a long mix does not
     // hold a giant block at once. The samples are interleaved, so a channel is every other
     // one. The encoder takes only full scale: a sample over it clamps there and a NaN
     // becomes 0, as the PCM depths treat hostile values.
     let full_scale = |sample: &f32| if sample.is_nan() { 0.0 } else { sample.clamp(-1.0, 1.0) };
     let block_frames = spec.sample_rate as usize;
-    let total_frames = samples.len() / 2;
+    let channels = usize::from(input.channels);
+    let total_frames = input.samples / channels;
     let mut left: Vec<f32> = Vec::with_capacity(block_frames);
     let mut right: Vec<f32> = Vec::with_capacity(block_frames);
-    for (block_number, block) in samples.chunks(block_frames * 2).enumerate() {
+    let chunk = block_frames * channels;
+    let mut storage = vec![0.0; chunk];
+    for block_number in 0..input.samples.div_ceil(chunk) {
         watch.check()?;
+        let block = storage.get_mut(..(input.samples - block_number * chunk).min(chunk)).ok_or("invalid block")?;
+        (input.read)(block)?;
         left.clear();
         right.clear();
-        left.extend(block.iter().step_by(2).map(full_scale));
-        right.extend(block.iter().skip(1).step_by(2).map(full_scale));
-        encoder.encode(&left, &right, &mut stream).map_err(fail)?;
-        let done = block_number.saturating_mul(block_frames).saturating_add(block.len() / 2);
+        left.extend(block.iter().step_by(channels).map(full_scale));
+        if channels == 2 {
+            right.extend(block.iter().skip(1).step_by(channels).map(full_scale));
+        }
+        encoder.encode(&left, if channels == 1 { &left } else { &right }, &mut stream).map_err(fail)?;
+        output.write_all(&stream).map_err(failure)?;
+        // Keep only the header and the first complete frame to patch the final LAME tag.
+        if prefix.len() < 8192 {
+            prefix.extend_from_slice(&stream);
+        }
+        stream.clear();
+        let done = block_number.saturating_mul(block_frames).saturating_add(block.len() / channels);
         watch.report_done(done, total_frames);
     }
     if total_frames == 0 {
@@ -901,9 +976,13 @@ fn write_mp3(path: &Path, samples: &[f32], spec: &AudioFileSpec, watch: &mut Wat
     }
     watch.check()?;
     let tag = encoder.finish(&mut stream).map_err(fail)?;
-    let file = assemble_mp3_file(&stream, &tag).map_err(fail)?;
+    output.write_all(&stream).map_err(failure)?;
+    if prefix.len() < 8192 {
+        prefix.extend_from_slice(&stream);
+    }
+    let header = assemble_mp3_file(&prefix, &tag).map_err(fail)?;
     watch.check()?;
-    std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))?;
+    output.rewind().and_then(|()| output.write_all(&header)).and_then(|()| output.flush()).map_err(failure)?;
     watch.report_finished();
     Ok(())
 }

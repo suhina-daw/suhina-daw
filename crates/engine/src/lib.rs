@@ -46,6 +46,8 @@ mod cue;
 #[cfg(test)]
 mod cue_tests;
 mod declick;
+mod export;
+pub use export::ExportMode;
 #[cfg(test)]
 mod envelope_tests;
 #[cfg(test)]
@@ -357,7 +359,7 @@ pub(crate) fn count_groups(devices: &[suhina_model::Device]) -> usize {
 /// silence, no loop. A send that plays neither before an edit nor after it changes nothing the
 /// engine plays.
 pub fn send_heard(project: &Project, source: TrackId, target: TrackId) -> bool {
-    sends::plan(project).iter().any(|p| p.source == source && p.target == target)
+    sends::plan(project, buses::main_runs_chain(project)).iter().any(|p| p.source == source && p.target == target)
 }
 
 /// Whether `track` is heard in `project`: not muted, nor silenced by a solo, along its way to
@@ -425,6 +427,8 @@ pub enum RenderError {
     /// The source of a node render ([`RenderOptions::source`]) is not a track of the
     /// project with a channel.
     UnknownSource(TrackId),
+    /// Simultaneous taps and their compensation delays exceed the offline memory budget.
+    ExportTapLimit,
 }
 
 impl fmt::Display for RenderError {
@@ -459,6 +463,7 @@ impl fmt::Display for RenderError {
                 "track {} is not a track of the project; the source of a node render is one of its tracks or groups",
                 track.0
             ),
+            Self::ExportTapLimit => write!(f, "too many export taps for this latency; export fewer stems at once"),
         }
     }
 }
@@ -693,6 +698,10 @@ pub struct Renderer {
     songs: plugin::SongHistory,
     /// Rendering offline: plug-ins are waited for without a real-time deadline (ADR 0006).
     offline: bool,
+    /// Offline export only. The exclusive arrangement cutoff does not stop devices or
+    /// their delay lines, so sounds can ring past the selection.
+    export_end: u64,
+    export: Option<export::Outputs>,
     /// The last frame written, and the step a new graph made from it, eased away over
     /// [`DECLICK_FRAMES`] frames so an edit while playing (warp turned on, a clip moved) does not
     /// click where the old graph's sound ends and the new one's begins.
@@ -900,9 +909,29 @@ impl Renderer {
         sample_rate: u32,
         options: RenderOptions,
     ) -> Result<Self, RenderError> {
+        Self::build_with_outputs(project, inputs, sample_rate, options, None)
+    }
+
+    fn build_with_outputs(
+        project: &Project,
+        inputs: RenderInputs,
+        sample_rate: u32,
+        options: RenderOptions,
+        mode: Option<ExportMode<'_>>,
+    ) -> Result<Self, RenderError> {
         let RenderInputs { devices, audio, assets, mut plugins, frozen } = inputs;
-        let mut graph =
-            Graph::build(project, &audio, &assets, &*devices, sample_rate, &mut plugins, options.source, &frozen)?;
+        let mut graph = Graph::build(
+            project,
+            &audio,
+            &assets,
+            &*devices,
+            sample_rate,
+            &mut plugins,
+            options.source,
+            &frozen,
+            mode.is_some(),
+        )?;
+        let export = mode.map(|mode| export::Outputs::new(project, &mut graph, mode)).transpose()?;
         if plugins.carried {
             // The old note-off schedule died with its renderer, but the retained
             // instruments did not. Release those voices before chasing notes here.
@@ -958,7 +987,9 @@ impl Renderer {
             output_latency: 0,
             block_frame: 0,
             songs: plugin::SongHistory::new(sample_rate),
-            offline: false,
+            offline: mode.is_some(),
+            export_end: u64::MAX,
+            export,
             declick: Declick::default(),
             render_lead: None,
             last_take: None,
@@ -975,7 +1006,7 @@ impl Renderer {
             recorder: record::Recorder::new(),
             cpu: cpu::CpuMeter::new(),
             meters,
-            pool: pool::process_lane(sample_rate, pool::PoolKind::RealTime),
+            pool: pool::process_lane(sample_rate, if mode.is_some() { PoolKind::Offline } else { PoolKind::RealTime }),
         })
     }
 
@@ -1475,6 +1506,9 @@ impl Renderer {
     }
 
     fn process_parts(&mut self, out: &mut [f32], cue: Option<&mut [f32]>) {
+        if let Some(outputs) = &mut self.export {
+            outputs.begin();
+        }
         if out.len() < 2 {
             return;
         }
@@ -1565,6 +1599,12 @@ impl Renderer {
             let frames = self.frames_to_count_in_end().map_or(frames, |to_end| frames.min(to_end.max(1)));
             // A pending jump lands on its boundary's frame (#657).
             let frames = self.frames_to_jump().map_or(frames, |to_jump| frames.min(to_jump.max(1)));
+            // The first frame of decay starts a fresh song history record. Delayed
+            // devices still receive the last playing frames before the parked ones.
+            let frames = match self.export_end.checked_sub(self.transport.position) {
+                Some(until) if until > 0 && until < frames as u64 => until as usize,
+                _ => frames,
+            };
             // The stretched clips at the loop start are moved there ahead of the wrap.
             if self.transport.running
                 && let Some((start, end)) = self.loop_frames()
@@ -1704,10 +1744,11 @@ impl Renderer {
         // A rewind moves along even while the transport is stopped, so the stretched clips are
         // ready again by the next start.
         self.graph.ahead.service();
+        let decaying = self.transport.position >= self.export_end;
         let context = ProcessContext {
             tempo: self.graph.launcher.tempo_bpm(),
             beat: self.graph.launcher.beat(),
-            playing: self.transport.running,
+            playing: self.transport.running && !decaying,
         };
         // Plug-in parameter events (set values, automation) are planned before any of the
         // block runs: a chain may run part of it early, when notes crowd it.
@@ -1717,8 +1758,8 @@ impl Renderer {
         // straight through it tells the plug-ins of no cycle.
         let cycle = self.graph.loop_beats.filter(|_| self.transport.follow_loop);
         let song = plugin::SongPosition {
-            playing: self.transport.running,
-            position: time,
+            playing: context.playing,
+            position: if decaying { self.export_end.saturating_sub(1) } else { time },
             tempo: context.tempo,
             beat: context.beat,
             bar,
@@ -1782,7 +1823,7 @@ impl Renderer {
                 } else {
                     click
                 };
-            let (launched_left, launched_right) = self.launcher_frame();
+            let (launched_left, launched_right) = if decaying { (0.0, 0.0) } else { self.launcher_frame() };
             let time = self.time();
             if self.transport.running && self.transport.chase {
                 self.transport.chase = false;
@@ -1874,8 +1915,11 @@ impl Renderer {
                     }
                 }
             }
-            let (audio_left, audio_right) =
-                if self.transport.running { self.audio_frame(time, frame) } else { (0.0, 0.0) };
+            let (audio_left, audio_right) = if self.transport.running && time < self.export_end {
+                self.audio_frame(time, frame)
+            } else {
+                (0.0, 0.0)
+            };
             *out_left = left + audio_left + launched_left + click;
             *out_right = right + audio_right + launched_right + click;
             self.transport.position += 1;
@@ -1890,6 +1934,9 @@ impl Renderer {
             if let Some(frozen) = &mut chain.frozen {
                 let heard = |frame: usize| !launcher.overrides_at(column, block_start + frame as u64);
                 frozen.play(running.then_some(time), frames, heard);
+                if self.export_end < time.saturating_add(frames as u64) {
+                    frozen.silence_from(self.export_end.saturating_sub(time) as usize);
+                }
             }
         }
         // What went straight to the output waits for the slowest chain (latency compensation).
@@ -1903,7 +1950,16 @@ impl Renderer {
             keep: &capture.keep,
             buffer: &mut capture.buffer,
         });
-        sends::run(&mut self.graph.chains, out, &mut self.cue.bus, frames, &context, capture, self.pool.as_mut());
+        sends::run(
+            &mut self.graph.chains,
+            out,
+            &mut self.cue.bus,
+            frames,
+            &context,
+            capture,
+            self.pool.as_mut(),
+            self.export.as_mut(),
+        );
         self.collect_midi_out(block_start, frames);
         // The main fader's move since the graph was built.
         if main_moving && let Some((_, fader)) = self.graph.main_fader.as_ref() {
@@ -2005,7 +2061,7 @@ impl Renderer {
             let block_source_start = i128::from(time_start) - i128::from(latency);
             let block_source_end = i128::from(time_end) - i128::from(latency);
             let from = i128::from(clip.start).max(block_source_start).max(0);
-            let to = i128::from(clip.end).min(block_source_end);
+            let to = i128::from(clip.end.min(self.export_end)).min(block_source_end);
             if to <= from {
                 continue;
             }
@@ -2035,7 +2091,7 @@ impl Renderer {
     fn mix_stretched(&mut self, out: &mut [f32], block_start: u64) {
         // Arrangement time of the block's first frame.
         let time_start = block_start - self.transport.origin + self.transport.time_at_origin;
-        let time_end = time_start + (out.len() / 2) as u64;
+        let time_end = (time_start + (out.len() / 2) as u64).min(self.export_end);
         let scratch = &mut self.stretch_scratch;
         let launcher = &self.graph.launcher;
         let ahead = &mut self.graph.ahead;
@@ -2444,6 +2500,11 @@ pub(crate) fn note_velocity(velocity: f32) -> f32 {
 }
 
 pub(crate) fn track_gains(project: &Project, track: TrackId) -> Option<(f32, f32)> {
+    track_gains_for_mix(project, track, buses::main_runs_chain(project))
+}
+
+/// A separate Main strip keeps its own fader and mute after sends and keys.
+fn track_gains_for_mix(project: &Project, track: TrackId, main_chain: bool) -> Option<(f32, f32)> {
     let channel_id = project.track(track)?.channel?;
     let channel = project.channel(channel_id)?;
     let pan = if channel.pan.is_finite() { channel.pan.clamp(-1.0, 1.0) } else { 0.0 };
@@ -2454,7 +2515,6 @@ pub(crate) fn track_gains(project: &Project, track: TrackId) -> Option<(f32, f32
     let mut next = Some(channel);
     // A main channel with a chain of its own applies its volume and mute after it (#687), also
     // for a track routed to it by name.
-    let main_chain = buses::main_runs_chain(project);
     // Bounded, so a routing cycle in a malformed project cannot loop forever.
     while let Some(c) = next.take() {
         if main_chain && c.role == ChannelRole::Master {
@@ -2472,7 +2532,7 @@ pub(crate) fn track_gains(project: &Project, track: TrackId) -> Option<(f32, f32
         return None;
     }
     // The main channel's volume and mute apply after its chain when it has one (#687).
-    if !buses::main_runs_chain(project)
+    if !main_chain
         && let Some(master) =
             project.channels.iter().find(|c| c.role == ChannelRole::Master && !visited.contains(&c.id))
     {

@@ -1025,6 +1025,7 @@ impl Controller {
             &mut plugins,
             None,
             &updater.frozen,
+            false,
         )
         .map_err(crate::ControlError::Build)?;
         crate::build_report::add(&format!("old graphs dropped {:.1} ms", collect_took.as_secs_f64() * 1000.0));

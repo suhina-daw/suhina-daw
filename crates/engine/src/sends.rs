@@ -19,7 +19,7 @@ use suhina_model::{ChannelId, ChannelRole, Project, TrackId};
 use crate::chain::{Chain, LiveVolume, MAX_BLOCK};
 use crate::plugin::Delay;
 use crate::pool::{Lane, PARALLEL_MIN};
-use crate::track_gains;
+use crate::track_gains_for_mix;
 
 /// The most channels a loop check follows, so a malformed project cannot make it run long.
 const MAX_HOPS: usize = 256;
@@ -159,7 +159,7 @@ impl SendOut {
 /// heard return track, at a level above silence, without closing a loop through channel
 /// outputs and the sends before it. A send to a channel that is not a return's, or to its own
 /// channel, is left out.
-pub(crate) fn plan(project: &Project) -> Vec<Planned> {
+pub(crate) fn plan(project: &Project, main_chain: bool) -> Vec<Planned> {
     let track_of = |channel: ChannelId| project.tracks.iter().find(|t| t.channel == Some(channel)).map(|t| t.id);
     // Edges between channels: outputs, then each accepted send.
     let mut edges: Vec<(ChannelId, ChannelId)> =
@@ -167,7 +167,7 @@ pub(crate) fn plan(project: &Project) -> Vec<Planned> {
     let mut planned = Vec::new();
     for channel in &project.channels {
         let Some(source) = track_of(channel.id) else { continue };
-        if track_gains(project, source).is_none() {
+        if track_gains_for_mix(project, source, main_chain).is_none() {
             continue;
         }
         for send in &channel.sends {
@@ -179,7 +179,7 @@ pub(crate) fn plan(project: &Project) -> Vec<Planned> {
                 continue;
             }
             let Some(target) = track_of(send.target) else { continue };
-            if track_gains(project, target).is_none() || reaches(&edges, send.target, channel.id) {
+            if track_gains_for_mix(project, target, main_chain).is_none() || reaches(&edges, send.target, channel.id) {
                 continue;
             }
             if planned.iter().any(|p: &Planned| p.source == source && p.target == target) {
@@ -323,7 +323,7 @@ impl Turn {
 
 /// What a done chain adds where it plays, before it is added (see [`Chain::stage`]).
 pub(crate) struct Staged {
-    post: Vec<f32>,
+    pub(crate) post: Vec<f32>,
     cue: Vec<f32>,
 }
 
@@ -410,6 +410,7 @@ pub(crate) fn plan_turns(chains: &mut [Chain]) {
 /// their deadlines: what they stage is added exactly as above, so the output is the same, bit
 /// for bit, whichever thread ran a chain. The render thread waits for a chain at a worker as
 /// long as it takes, as it would take to run it itself.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     chains: &mut [Chain],
     out: &mut [f32],
@@ -418,6 +419,7 @@ pub(crate) fn run(
     context: &ProcessContext,
     mut capture: Option<Capture>,
     mut pool: Option<&mut Lane>,
+    mut export: Option<&mut crate::export::Outputs>,
 ) {
     // Waking workers costs more than it saves below a few chains (ADR 0038 › 1).
     if chains.iter().filter(|c| c.turn.parallel).count() < PARALLEL_MIN {
@@ -484,6 +486,14 @@ pub(crate) fn run(
             match main.and_then(|m| chains.get(m).map(|c| (m, c.turn))) {
                 Some((m, turn)) if !turn.started => {
                     to_output(chains, out, cue, Some(m), false, capture.as_mut());
+                    if let Some(outputs) = export.as_deref_mut().filter(|e| e.isolated()) {
+                        outputs.read(chains, out);
+                        // Bypassing Main still keeps its latency in the taps. No
+                        // plug-in on Main needs a block for that pass.
+                        if outputs.bypass_main() {
+                            return;
+                        }
+                    }
                     // What reached the output so far is Main's input, and its output is the
                     // main output (#687).
                     if let Some(chain) = chains.get_mut(m) {
@@ -525,6 +535,9 @@ pub(crate) fn run(
     match main {
         Some(m) => to_output(chains, out, cue, Some(m), true, capture.as_mut()),
         None => to_output(chains, out, cue, None, false, capture.as_mut()),
+    }
+    if let Some(outputs) = export.filter(|e| main.is_none() || !e.isolated()) {
+        outputs.read(chains, out);
     }
 }
 
