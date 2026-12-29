@@ -351,8 +351,8 @@ measure its Grain Size: it is taken as milliseconds like Texture's **(hypothesis
 The importer reads the settings of the clip's own mode only, so a clip keeps Suhina's defaults for
 the others; a Tones clip's grain comes from `GranularityTones`, a Texture clip's from
 `GranularityTexture`. Each number is held within Suhina's range (`WarpSettings::held`). A Complex
-Pro clip's `ComplexProFormants` fills High quality's **Formants**. Its Envelope differs from 128
-only as a warning: Suhina's High quality mode has no envelope control yet.
+Pro clip's `ComplexProFormants` fills High quality's **Formants**. Suhina ignores Envelope and
+warns when it differs from 128.
 
 Adding the first clip to an empty track renamed the track after the clip (`4-Audio` →
 `4-loopwerk-demo`), stored in `Name/EffectiveName` and `Name/MemorizedFirstClipName`.

@@ -394,6 +394,10 @@ fn a_clip_keeps_its_own_warp_mode_settings() {
     assert_eq!(audio.warp.formants, 60.0, "so is High quality's Formants");
     run(&mut session, "edit.undo", json!({})).unwrap();
     assert_eq!(clips(&session)[0].audio.warp.slice, SliceAt::Transients);
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(clips(&session)[0].audio.warp.formants, 100.0);
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(clips(&session)[0].audio.warp.formants, 60.0);
     for bad in [
         json!({ "clip": id, "slice": "1/7" }),
         json!({ "clip": id, "tail": 3 }),
@@ -401,6 +405,8 @@ fn a_clip_keeps_its_own_warp_mode_settings() {
         json!({ "clip": id, "grain": 5.0 }),
         json!({ "clip": id, "scatter": "lots" }),
         json!({ "clip": id, "formants": 101.0 }),
+        json!({ "clip": id, "formants": -1.0 }),
+        json!({ "clip": id, "formants": "all" }),
         json!({ "clip": id }),
     ] {
         assert!(run(&mut session, "clip.setAudio", bad.clone()).is_err(), "{bad}");

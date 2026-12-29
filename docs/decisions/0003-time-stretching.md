@@ -215,30 +215,23 @@ reader (rule 4), and a test checks that voices rendered on several threads give 
 as on one. Tests that run the threads wait on every thread's acknowledgement
 (`StretchThread::sync`).
 
-## Amendment (2026-12-27): formants kept in High quality
+## Amendment: keeping formants in High quality (2026-12-27)
 
-Formant handling belongs to the stretch mode, not to every clip (#1739). `Smooth` stays as it is;
-`HighQuality` gains a **Formants** setting, 0 to 100 %, stored with the clip's other warp settings
-([clip panel](../spec/clip-panel.md) › Warp mode settings, `formants`; [format](../spec/suhina-format.md)
-version 35). At 100 % a transposed clip keeps its original formants; at 0 % they move with the pitch
-as they did. A new clip's setting is 100 %; a project saved before version 35 reads it as 0 %, so it
-sounds as it did. Importing a `.als` clip fills it from Live's `ComplexProFormants` (its default
-100 keeps the formants); the envelope value is still not imported. There is no separate formant
-shift in semitones for now.
+Decision 4 and its mode table now give `HighQuality` a **Formants** control (#1739).
+At 100 % a transposed clip keeps its original formants. At 0 % they move with the pitch.
+`Smooth` stays unchanged. There is no separate shift in semitones.
+[Warp mode settings](../spec/clip-panel.md#warp-mode-settings) describe the defaults.
 
-The handling is the part of Signalsmith Stretch 1.3.2 that was left out of the port: its formant
-analysis and pitch compensation (`set_formant_factor` in `crates/stretch`, used by
-`crates/engine/src/stretch.rs`). At 0 % the stretcher is not asked to compensate for the transpose;
-between 0 and 100 % the formant factor moves between following the pitch and staying put.
+The port uses Signalsmith Stretch 1.3.2's pitch compensation. At 0 % the engine bypasses
+compensation. At intermediate settings it moves the envelope by the fraction of the
+transposition left after compensation.
 
-The original automatic fundamental estimate and max/min envelope smoothing mis-level harmonics
-([Signalsmith Stretch issue 34](https://github.com/Signalsmith-Audio/signalsmith-stretch/issues/34),
-open). This port estimates the fundamental from a time-domain autocorrelation of the recent input
-between 70 and 700 Hz, taking the shortest peak within 97 % of the strongest so that a steady
-vowel's equal peaks at multiples of its period resolve to the fundamental. It holds the previous
-estimate through low-confidence frames, and draws the formant envelope through the harmonic peaks
-as that report proposes; the original smoothing remains only when no estimate is found. Tests
-compare harmonic levels with the intended envelope at ±7 semitones and 80–440 Hz fundamentals.
+The original fundamental estimate and envelope smoothing can distort harmonic levels
+([Signalsmith Stretch issue 34](https://github.com/Signalsmith-Audio/signalsmith-stretch/issues/34)).
+This port estimates the fundamental from the recent input's autocorrelation between 70 and
+700 Hz. It takes the shortest lag within 97 % of the strongest peak to distinguish a steady
+vowel's period from its multiples. It holds the previous estimate through low-confidence
+frames and draws the envelope through harmonic peaks.
 
 ## Measurements (2026-10-11, the warped-vocal project: 80 s, 58 warped clips, 25 files)
 

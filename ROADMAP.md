@@ -808,9 +808,9 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   against unstretched ones.
 - Arrangement clips are stretched 0.5 s ahead on a worker thread; the audio thread only copies
   their frames (3 % of one core on the same set, 99 % of blocks within 1.3 ms of their 10.7 ms).
-- Later, not needed for M5: launched clips stretched ahead too; formant shifting for transposed
-  vocals. Warp modes other than re-pitch share one stretcher today; separate algorithms per mode,
-  and Rubber Band for a high-quality mode if a listening test shows it is worth it.
+- Each warp mode has its own sound. In High quality, the clip's
+  [Formants](docs/spec/clip-panel.md#warp-mode-settings) control sets how much of a voice's
+  vowel character to keep when changing its pitch.
 
 - Reverse an audio clip from its menu in the Arrangement or the clip panel's Reverse switch, and
   again to play it forwards.

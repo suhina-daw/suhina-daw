@@ -33,8 +33,8 @@ playback: both run the same `Renderer::process` (AGENTS.md › One render path).
   harmonics shaped by resonances near 600 Hz and 1.5 kHz) at High quality, transposed +7
   semitones, with Formants at 100 % and 50 % respectively; one second at 48 kHz. The test also
   checks that the 100 % render's spectral centroid stays within 12 % of the untransposed vowel's
-  (0 % moves it about 1.5× with the pitch). They are compared within 1e-4, as the stretcher's
-  floating-point maths differs in the last digits between platforms. Regenerate only when the
+  (0 % moves it about 1.5× with the pitch). The sample tolerance is 0.05 because FFT rounding
+  can select an adjacent bin for near-tied harmonic peaks across platforms. Regenerate only when the
   stretcher's formant handling changes:
   `SUHINA_BLESS=1 cargo test -p suhina-engine high_quality_formant_renders_match_their_golden_files`.
 

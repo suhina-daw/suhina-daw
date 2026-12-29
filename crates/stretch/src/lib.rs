@@ -130,7 +130,7 @@ pub struct Stretch {
     /// The spectral envelope the formant handling works from, one entry per bin and two spare
     /// for interpolating at the top. Allocated when the stretch is built.
     formant_metric: Vec<f32>,
-    /// The recent input block, four samples averaged into one, for the fundamental estimate.
+    /// The recent input block, two samples summed into one, for the fundamental estimate.
     formant_samples: Vec<f32>,
     /// The time-domain autocorrelation at each lag of `formant_samples`.
     formant_correlation: Vec<f32>,
@@ -141,7 +141,7 @@ pub struct Stretch {
     formant_multiplier: f32,
     inv_formant_multiplier: f32,
     formant_compensation: bool,
-    /// Cycles per sample; 0 detects the pitch from the spectrum.
+    /// Cycles per sample; 0 detects the pitch from the input signal.
     formant_base_freq: f32,
     sample_rate: f32,
     freq_estimate: f32,
@@ -278,7 +278,7 @@ impl Stretch {
     }
 
     /// A rough fundamental in cycles per sample for the formant analysis; 0 (the default)
-    /// estimates it from the spectrum.
+    /// estimates it from the input signal.
     pub fn set_formant_base(&mut self, base_freq: f32) {
         self.formant_base_freq = if base_freq.is_finite() && base_freq > 0.0 { base_freq } else { 0.0 };
     }
@@ -773,7 +773,7 @@ impl Stretch {
         let low_rate = rate / FACTOR as f32;
         let min_lag = ((low_rate / 700.0).floor() as usize).max(2);
         let max_lag = ((low_rate / 70.0).ceil() as usize).min(n.saturating_sub(2));
-        if min_lag + 2 >= max_lag {
+        if min_lag.saturating_add(2) >= max_lag {
             return 0.0;
         }
         let samples = &self.formant_samples;
@@ -830,7 +830,7 @@ impl Stretch {
     /// Draws the envelope through the raw harmonic peaks of `formant_metric`, in place, for a known
     /// fundamental. Following Signalsmith Stretch issue 34: a band is a peak when no strictly
     /// larger band lies within half a harmonic spacing on either side and it is strictly larger
-    /// than its left neighbour; consecutive peaks are joined straight in log energy and the ends
+    /// than its left neighbor; consecutive peaks are joined straight in log energy and the ends
     /// held flat. The original max/min smoothing sags between harmonics and hides weak ones.
     fn formant_envelope_through_peaks(&mut self, bands: usize) {
         // Round rather than truncate: an exact half spacing (110 Hz at 48 kHz) must not flip
