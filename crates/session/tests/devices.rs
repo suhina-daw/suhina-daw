@@ -1886,7 +1886,7 @@ fn a_device_is_renamed_and_a_renamed_plug_in_is_still_found() {
     catalog.insert(verb.path.clone(), vec![verb]);
     let mut project = project();
     let keys = project.tracks[0].channel.unwrap();
-    project.channel_mut(keys).unwrap().devices.push(Device::new("Verb", DeviceKind::Vst2 { id: 7 }));
+    project.channel_mut(keys).unwrap().devices.push(Device::new("Verb", DeviceKind::Vst2 { id: 7, inputs: None }));
     let mut session = Session::new(project);
     for name in ["Long tail", "Hall"] {
         run(&mut session, "device.rename", json!({ "track": "Keys", "device": 0, "name": name })).unwrap();

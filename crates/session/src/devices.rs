@@ -667,7 +667,7 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
         DeviceKind::Faust { path } => ("faust", Some(path.clone())),
         DeviceKind::Clap { id } => ("clap", Some(id.clone())),
         DeviceKind::Vst3 { id } => ("vst3", Some(id.clone())),
-        DeviceKind::Vst2 { id } => ("vst2", Some(id.to_string())),
+        DeviceKind::Vst2 { id, .. } => ("vst2", Some(id.to_string())),
         DeviceKind::Au { id } => ("au", Some(id.clone())),
         DeviceKind::Au3 { id } => ("au3", Some(id.clone())),
         DeviceKind::Group(_) => ("group", None),
@@ -4537,8 +4537,7 @@ fn add_plugin_with(
     let env = session.plugins.env().ok_or("no plug-in catalog is open; plugin.scan looks for installed ones")?;
     let plugin = env
         .catalog
-        .find(name)
-        .or_else(|| env.catalog.plugins().find(|p| p.spec() == name))
+        .for_insert(name)
         .ok_or_else(|| format!("no plug-in {name:?} in the catalog; plugin.list lists them"))?
         .clone();
     if params["clip_host"] == true && !env.catalog.ara_enabled(&plugin.spec()) {

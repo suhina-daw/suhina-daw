@@ -86,7 +86,10 @@ fn everything() -> Project {
             ..Device::new("Community Gain", DeviceKind::Sd)
         },
         Device { ..Device::new("Faust Gain", DeviceKind::Faust { path: "/home/me/faust/gain.dsp".into() }) },
-        Device { state: Some(Vec::new().into()), ..Device::new("Old", DeviceKind::Vst2 { id: 1_234_567 }) },
+        Device {
+            state: Some(Vec::new().into()),
+            ..Device::new("Old", DeviceKind::Vst2 { id: 1_234_567, inputs: None })
+        },
         Device {
             state: Some(vec![1, 2, 3].into()),
             ..Device::new("Lower", DeviceKind::Au { id: "aufx/lpas/appl".into() })
@@ -2024,6 +2027,9 @@ fn every_feature() -> Project {
     // The channel's second device is its VST3 "Verb", not the device group on channel 1.
     project.channels[1].devices[1].hidden_params = vec![2, 94];
     project.channels[1].devices[1].knob_params = vec![3];
+    // Version 34: the selected VST2 build.
+    let DeviceKind::Vst2 { inputs, .. } = &mut project.channels[1].devices[4].kind else { panic!() };
+    *inputs = Some(Vst2Inputs::Mono);
     let source = project.channels[1].devices.iter().find(|d| d.name == "LFO").unwrap().id;
     let target = project.channels[1].devices.iter().find(|d| d.name == "FM").unwrap().id;
     project.modulations =
@@ -2216,10 +2222,29 @@ fn a_file_of_every_version_reads() {
                 channel.devices.retain(|d| d.name != "LFO");
             }
         }
+        if version < 34 {
+            // The selected VST2 build came with version 34 (docs/spec/plugin-hosting.md).
+            for device in expected.channels.iter_mut().flat_map(|c| &mut c.devices) {
+                if let DeviceKind::Vst2 { inputs, .. } = &mut device.kind {
+                    *inputs = None;
+                }
+            }
+        }
         // Devices get their ids in document order when a file before version 6 is read.
         assert_eq!(from_json(&text).map(renumbered), Ok(renumbered(expected)), "version {version}");
     }
     assert!(!version_file(VERSION + 1).exists(), "a file for a version this Suhina does not write");
+}
+
+#[test]
+fn a_vst2_build_requires_one_or_two_inputs_when_specified() {
+    let mut device = device_value(&Device::new("Comp", DeviceKind::Vst2 { id: 7, inputs: Some(Vst2Inputs::Stereo) }));
+    assert_eq!(device["kind"]["inputs"], json!(2));
+    assert!(read_device(&device, "device").is_ok());
+    for bad in [json!(0), json!(3), json!(-1), json!(1.5), json!("1"), Value::Null] {
+        device["kind"]["inputs"] = bad;
+        assert!(read_device(&device, "device").unwrap_err().to_string().contains("kind.inputs"));
+    }
 }
 
 /// What a file holds is pinned to its version: a change to what is written fails here until
@@ -2647,7 +2672,7 @@ fn a_version_14_folder_and_instrument_role_become_fields() {
     let mut folder = Track::new(TrackId(900), "Folder");
     folder.extensions.0.push(Extension { format: "suhina".into(), key: "folder".into(), data: vec![1] });
     project.tracks.push(folder);
-    let mut hosted = Device::new("Synth", DeviceKind::Vst2 { id: 1_234 });
+    let mut hosted = Device::new("Synth", DeviceKind::Vst2 { id: 1_234, inputs: None });
     hosted.extensions.0.push(Extension { format: "suhina".into(), key: "instrument".into(), data: Vec::new() });
     let mut lost = Device::new("Lost", DeviceKind::Foreign { format: "flp".into(), id: "Lost".into() });
     lost.extensions.0.push(Extension { format: "suhina".into(), key: "missing-instrument".into(), data: Vec::new() });
@@ -2847,10 +2872,13 @@ fn a_project_without_curves_writes_what_version_24_wrote() {
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         note.expression = Some(Shared::new(NoteExpression::default()));
     }
-    // Its hidden and knob parameters came after version 24 and are written only when set.
+    // Parameter display settings and the VST2 build came after version 24.
     for device in project.channels.iter_mut().flat_map(|c| &mut c.devices) {
         device.hidden_params.clear();
         device.knob_params.clear();
+        if let DeviceKind::Vst2 { inputs, .. } = &mut device.kind {
+            *inputs = None;
+        }
     }
     project.channels[0].devices[0].clear_parameter_map();
     let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 24", 1);
@@ -3006,7 +3034,7 @@ fn a_device_lanes_fingerprint_survives_a_round_trip() {
         value: 0.25,
         curve: suhina_model::automation::Curve { x1: 0.125, y1: 0.125, x2: 0.875, y2: 0.875 },
     });
-    let mut device = suhina_model::Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1 });
+    let mut device = suhina_model::Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1, inputs: None });
     device.automation.push(lane.clone());
     let mut project = suhina_model::Project::default();
     project.channels.push(suhina_model::Channel {

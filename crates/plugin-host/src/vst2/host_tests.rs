@@ -229,6 +229,20 @@ fn declared_channel_counts_over_the_cap_are_refused() {
     assert!(what.contains("outputs"), "{what}");
 }
 
+/// The scan records an effect's channels from its input count, so a vendor's mono library
+/// that reports its stereo twin's name is told apart in the lists (#1816); an instrument, or
+/// an effect of another width, gets no channel word.
+#[test]
+fn the_scan_records_an_effects_channels_from_its_inputs() {
+    assert_eq!(super::scan_features(false, (1, 1)), ["audio-effect", "mono"]);
+    assert_eq!(super::scan_features(false, (1, 2)), ["audio-effect", "mono"], "mono in, stereo out");
+    assert_eq!(super::scan_features(false, (2, 2)), ["audio-effect", "stereo"]);
+    assert_eq!(super::scan_features(false, (6, 6)), ["audio-effect"], "a surround effect");
+    assert_eq!(super::scan_features(false, (0, 0)), ["audio-effect"], "counts left blank");
+    assert_eq!(super::scan_features(true, (1, 2)), ["instrument"]);
+    assert_eq!(super::scan_features(true, (0, 1)), ["instrument"], "a mono instrument is no mono effect");
+}
+
 /// The arrangement's loop in seconds is no fact of a VST2's cycle fields: the beat cycle's
 /// positions are what the fields hold, so a seconds-only block leaves the cycle validity off
 /// and the positions as they were.

@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 use suhina_model::Project;
 use suhina_plugins::library::Library;
+use suhina_plugins::scan::{Catalog, PluginInfo};
 use suhina_session::{ProjectId, Projects, Session, plugin_commands};
 
 use crate::support::run;
@@ -254,9 +255,9 @@ fn a_projects_plugins_are_matched_to_the_installed_ones() {
     let mut project = Project::default();
     project.channels.push(Channel {
         devices: vec![
-            device("Gain_x64", DeviceKind::Vst2 { id: 0x4761_696E }),
+            device("Gain_x64", DeviceKind::Vst2 { id: 0x4761_696E, inputs: None }),
             device("Gain 2", DeviceKind::Vst3 { id: "00000000000000000000000000000001".into() }),
-            device("Missing", DeviceKind::Vst2 { id: 7 }),
+            device("Missing", DeviceKind::Vst2 { id: 7, inputs: None }),
             device("Utility", DeviceKind::Builtin("utility".into())),
         ],
         ..Channel::new(ChannelId(1), "Lead")
@@ -286,9 +287,131 @@ fn a_projects_plugins_are_matched_to_the_installed_ones() {
     assert_eq!(run(&mut p, "plugin.check", json!({})).unwrap(), checked);
 }
 
+fn install_vst2_pair(dir: &std::path::Path) -> (Catalog, PluginInfo, PluginInfo) {
+    let settings = dir.join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    let extension = if cfg!(target_os = "macos") {
+        "vst"
+    } else if cfg!(windows) {
+        "dll"
+    } else {
+        "so"
+    };
+    let build = |width: &str| PluginInfo {
+        path: dir.join(format!("Comp-{width}.{extension}")),
+        id: "53685447".into(),
+        name: "Comp".into(),
+        vendor: "Maker".into(),
+        version: "1".into(),
+        features: vec!["audio-effect".into(), width.into()],
+        replaces: Vec::new(),
+        ara: false,
+    };
+    let (mono, stereo) = (build("mono"), build("stereo"));
+    let mut catalog = Catalog::new();
+    catalog.insert(mono.path.clone(), vec![mono.clone()]);
+    catalog.insert(stereo.path.clone(), vec![stereo.clone()]);
+    std::fs::write(settings.join("plugin-catalog.json"), catalog.to_json()).unwrap();
+    (catalog, mono, stereo)
+}
+
+#[test]
+fn vst2_presets_prefer_stereo_unless_mono_is_chosen() {
+    use suhina_plugins::vst2;
+    use suhina_session::device_plugin;
+
+    let (mut projects, dir) = projects("vst2-preset-builds");
+    let (catalog, mono, stereo) = install_vst2_pair(&dir);
+    let header = vst2::Preset {
+        kind: vst2::PROGRAM_BANK,
+        id: 0x5368_5447,
+        version: 1,
+        programs: 1,
+        current: 0,
+        parameters: 1,
+        little_endian: false,
+    };
+    let bank = vst2::bank(&header, &[0; 32]).unwrap();
+    let fxp = dir.join("Comp.fxp");
+    let fxb = dir.join("Comp.fxb");
+    // The single program starts after the VST2 bank header.
+    std::fs::write(&fxp, &bank[156..]).unwrap();
+    std::fs::write(&fxb, bank).unwrap();
+    let check = |projects: &mut Projects, expected: &PluginInfo| {
+        let list = run(projects, "plugin.list", json!({})).unwrap();
+        assert_eq!(list["plugins"][0]["presets"][0]["plugin"], expected.spec());
+        let mut session = Session::new(suhina_test_support::ProjectBuilder::new().audio_track(1, "Vox").build());
+        session.rack_mut().set_env(projects.plugin_env());
+        for file in [&fxp, &fxb] {
+            run(&mut session, "device.add", json!({"track": 1, "preset": file})).unwrap();
+            let added = session.project().channels[0].devices.last().unwrap();
+            assert_eq!(device_plugin(&catalog, added).unwrap().0.plugin, expected);
+        }
+    };
+    check(&mut projects, &stereo);
+    let kind = "vst2:53685447";
+    run(&mut projects, "plugin.setPresetPlugin", json!({"type": kind, "plugin": mono.spec()})).unwrap();
+    check(&mut projects, &mono);
+    run(&mut projects, "plugin.setPresetPlugin", json!({"type": kind})).unwrap();
+    check(&mut projects, &stereo);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_vst2_choice_survives_a_rescan_and_a_missing_build_keeps_its_state() {
+    use suhina_session::device_plugin;
+
+    let (mut projects, dir) = projects("vst2-builds");
+    let (mut catalog, mono, stereo) = install_vst2_pair(&dir);
+    let list = run(&mut projects, "plugin.list", json!({})).unwrap();
+    let rows = list["plugins"].as_array().unwrap();
+    for (plugin, label) in [(&mono, "Comp (Mono)"), (&stereo, "Comp (Stereo)")] {
+        let row = rows.iter().find(|row| row["spec"] == plugin.spec()).unwrap();
+        assert_eq!(row["name"], "Comp");
+        assert_eq!(row["shown_name"], label);
+    }
+
+    let mut session = Session::new(suhina_test_support::ProjectBuilder::new().audio_track(1, "Vox").build());
+    session.rack_mut().set_env(projects.plugin_env());
+    for query in [mono.spec(), stereo.spec(), "comp".into()] {
+        run(&mut session, "device.addPlugin", json!({ "plugin": query, "track": 1 })).unwrap();
+    }
+    let mut project = session.project().clone();
+    project.channels[0].devices[0].state = Some(vec![1, 2, 3].into());
+    let saved = suhina_project_file::to_json(&project);
+    let reopened = suhina_project_file::from_json(&saved).unwrap();
+    let devices = &reopened.channels[0].devices;
+    assert_eq!(devices.len(), 3);
+    for _ in 0..2 {
+        for (device, expected) in devices.iter().zip([&mono, &stereo, &stereo]) {
+            assert_eq!(device.name, "Comp");
+            assert_eq!(device_plugin(&catalog, device).unwrap().0.plugin, expected);
+        }
+        // Reinstalling mono puts it after stereo in catalog order.
+        catalog.insert(mono.path.clone(), vec![mono.clone()]);
+    }
+
+    run(&mut projects, "plugin.setEnabled", json!({"plugin": mono.spec(), "enabled": false})).unwrap();
+    let env = projects.plugin_env();
+    assert!(device_plugin(&env.catalog, &devices[0]).is_none());
+    assert_eq!(device_plugin(&env.catalog, &devices[1]).unwrap().0.plugin, &stereo);
+    let mut mono_only = reopened.clone();
+    mono_only.channels[0].devices.truncate(1);
+    let render = suhina_session::start_offline(&mono_only, session.audio(), &env, 48_000);
+    assert_eq!(render.notices, ["not installed, passed through: Comp (Mono)"]);
+    projects.add(Session::new(reopened), None).unwrap();
+    let report = run(&mut projects, "plugin.check", json!({})).unwrap();
+    assert_eq!(report["missing"], 1);
+    assert_eq!(report["devices"][0]["inputs"], 1);
+    assert_eq!(report["devices"][0]["has_state"], true);
+    assert_eq!(report["devices"][1]["found"]["plugin"], stereo.spec());
+    let restored = device_plugin(&catalog, &mono_only.channels[0].devices[0]).unwrap();
+    assert_eq!(restored.1.unwrap().data, [1, 2, 3]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn hosting_is_chosen_per_plug_in_and_reaches_the_sessions() {
-    use suhina_plugins::scan::{Catalog, PluginInfo};
     let (_, dir) = projects("hosting");
     let settings = dir.join("settings");
     std::fs::create_dir_all(&settings).unwrap();
@@ -324,7 +447,6 @@ fn hosting_is_chosen_per_plug_in_and_reaches_the_sessions() {
 
 #[test]
 fn an_ara_plug_in_is_listed_as_such_and_never_hosted_alone() {
-    use suhina_plugins::scan::{Catalog, PluginInfo};
     let (_, dir) = projects("ara-hosting");
     let settings = dir.join("settings");
     std::fs::create_dir_all(&settings).unwrap();
@@ -368,7 +490,6 @@ fn an_ara_plug_in_is_listed_as_such_and_never_hosted_alone() {
 
 #[test]
 fn a_search_finds_an_installed_plug_in_by_any_part_of_its_name_or_its_file() {
-    use suhina_plugins::scan::{Catalog, PluginInfo};
     use suhina_session::{Category, search_items};
     let (_, dir) = projects("search");
     let settings = dir.join("settings");
@@ -466,7 +587,6 @@ fn an_audio_unit_lists_its_bundle_and_spec() {
 
 #[test]
 fn ara_plugin_labels_keep_same_name_editors_apart() {
-    use suhina_plugins::scan::{Catalog, PluginInfo};
     let (_, dir) = projects("ara-labels");
     let settings = dir.join("settings");
     std::fs::create_dir_all(&settings).unwrap();
@@ -507,7 +627,6 @@ fn ara_plugin_labels_keep_same_name_editors_apart() {
 /// labels: the spec is the final discriminator.
 #[test]
 fn ara_plugin_labels_resolve_identical_names_and_files() {
-    use suhina_plugins::scan::{Catalog, PluginInfo};
     let (_, dir) = projects("ara-label-collision");
     let settings = dir.join("settings");
     std::fs::create_dir_all(&settings).unwrap();
@@ -539,7 +658,6 @@ fn ara_plugin_labels_resolve_identical_names_and_files() {
 
 #[test]
 fn disabling_one_shell_editor_keeps_its_insert_and_the_other_editor() {
-    use suhina_plugins::scan::{Catalog, PluginInfo};
     let (mut p, dir) = projects("ara-shell");
     let settings = dir.join("settings");
     std::fs::create_dir_all(&settings).unwrap();
@@ -577,7 +695,6 @@ fn disabling_one_shell_editor_keeps_its_insert_and_the_other_editor() {
 /// says which one does, and a preset file added to a track follows it.
 #[test]
 fn the_plug_in_a_preset_opens_in_is_chosen_and_a_vst3_is_the_default() {
-    use suhina_plugins::scan::{Catalog, PluginInfo};
     let (_, dir) = projects("preset-plugin");
     let file = if cfg!(target_os = "macos") {
         "/p/Synth.vst"

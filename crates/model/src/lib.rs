@@ -482,6 +482,13 @@ pub struct Send {
     pub pre_fader: bool,
 }
 
+/// The input count distinguishing two builds of a VST2 effect with the same id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vst2Inputs {
+    Mono = 1,
+    Stereo = 2,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeviceKind {
     /// A Suhina device, by its stable id.
@@ -503,6 +510,8 @@ pub enum DeviceKind {
     /// `id` is the plug-in's 32-bit unique id.
     Vst2 {
         id: u32,
+        /// Absent on imports, older projects and plug-ins without a known mono or stereo build.
+        inputs: Option<Vst2Inputs>,
     },
     /// An Audio Unit (AUv2), by its component triple (`aufx/lpas/appl`): the type, subtype and
     /// manufacturer codes.

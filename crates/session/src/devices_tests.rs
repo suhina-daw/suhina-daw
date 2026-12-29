@@ -831,7 +831,7 @@ fn a_preset_file_is_read_by_the_devices_format_and_the_files_first_bytes() {
     use suhina_plugins::{vst2, vstpreset};
     const ID: &str = "0123456789ABCDEF0123456789ABCDEF";
     let vst3 = DeviceKind::Vst3 { id: ID.to_ascii_lowercase() };
-    let vst2_device = DeviceKind::Vst2 { id: 7 };
+    let vst2_device = DeviceKind::Vst2 { id: 7, inputs: None };
     let own = vstpreset::write(ID, b"component", Some(b"controller")).unwrap();
     let other = vstpreset::write("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", b"component", None).unwrap();
     let header = vst2::Preset {

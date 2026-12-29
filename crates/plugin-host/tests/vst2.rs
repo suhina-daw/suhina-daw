@@ -171,7 +171,7 @@ fn vst2_env() -> Arc<PluginEnv> {
         name: "Suhina Test Gain".into(),
         vendor: "Suhina".into(),
         version: "1".into(),
-        features: vec!["audio-effect".into()],
+        features: vec!["audio-effect".into(), "stereo".into()],
         replaces: Vec::new(),
         ara: false,
     };
@@ -219,7 +219,7 @@ fn project() -> Project {
                 inputs: Vec::new(),
                 id: Default::default(),
                 name: "Suhina Test Gain".into(),
-                kind: DeviceKind::Vst2 { id: 0x5368_5447 },
+                kind: DeviceKind::Vst2 { id: 0x5368_5447, inputs: None },
                 enabled: true,
                 state: Some(state.into()),
                 params: Vec::new(),
@@ -260,6 +260,39 @@ fn saved_gain(project: &Project) -> Option<f32> {
     let state = project.channels[0].devices[0].state.as_deref()?;
     let bytes: [u8; 4] = suhina_plugins::vst2::chunk(state)?.try_into().ok()?;
     Some(f32::from_le_bytes(bytes))
+}
+
+/// Only the stereo entry runs. Resolving by id alone would try the missing mono library first.
+#[test]
+fn playback_and_rendering_use_the_selected_vst2_build() {
+    let mut env = vst2_env();
+    let catalog = &mut Arc::get_mut(&mut env).unwrap().catalog;
+    let stereo = catalog.plugins().next().unwrap().clone();
+    let mut mono = stereo.clone();
+    mono.path = "missing-mono".into();
+    mono.path.set_extension(if cfg!(target_os = "macos") {
+        "vst"
+    } else if cfg!(windows) {
+        "dll"
+    } else {
+        "so"
+    });
+    mono.features = vec!["audio-effect".into(), "mono".into()];
+    catalog.insert(mono.path.clone(), vec![mono]);
+    catalog.insert(stereo.path.clone(), vec![stereo]);
+
+    let mut project = project();
+    project.channels[0].devices[0].kind = DeviceKind::Vst2 { id: 0x5368_5447, inputs: Some(Vst2Inputs::Stereo) };
+    project.assign_ids().unwrap();
+    let mut renderer = Renderer::stopped(&project, &AudioPool::new(), SR, suhina_session::devices()).unwrap();
+    let mut session = Session::new(project);
+    session.attach_player(Player::new(renderer.controller(), None));
+    session.rack_mut().set_env(env.clone());
+    session.wait_for_plugins();
+    let heard = session.execute("device.plugin", &json!({ "track": 1, "device": 0 })).unwrap();
+    assert_eq!(heard["status"], "running", "{heard}");
+    let rendered = start_offline(session.project(), session.audio(), &env, SR);
+    assert_eq!(rendered.running(), 1, "{:?}", rendered.notices);
 }
 
 /// The central test of #1066: a project naming a VST2 plug-in that only exists as VST2 opens,

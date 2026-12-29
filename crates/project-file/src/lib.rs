@@ -31,8 +31,8 @@ use suhina_model::{
     MAX_MAPPINGS, MAX_TEMPO_CHANGES, MAX_TIME_SIGNATURE_CHANGES, Macro, MacroMapping, MappedDevice, MappingSource,
     MappingTarget, Marker, MidiInput, MidiOutput, MidiPort, MidiTarget, ModulationMapping, Monitor, Note, Project, Rgb,
     SWING_RANGE, Scale, ScaleMode, Scene, SceneId, Send, SignalPoint, Slot, StretchMode, TakeLane, TapPoint,
-    TempoPoint, TempoSource, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, WarpMarker, automation,
-    max_clip_gain, valid_bpm,
+    TempoPoint, TempoSource, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, Vst2Inputs, WarpMarker,
+    automation, max_clip_gain, valid_bpm,
 };
 use suhina_model::{ENVELOPE_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail, WarpSettings};
 use suhina_model::{
@@ -49,7 +49,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 33;
+pub const VERSION: u64 = 34;
 /// The same encoded size limit applies to opening, saving and backing up a project.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -659,7 +659,14 @@ fn device_value(d: &Device) -> Value {
         DeviceKind::Faust { path } => json!({ "type": "faust", "path": path }),
         DeviceKind::Clap { id } => json!({ "type": "clap", "id": id }),
         DeviceKind::Vst3 { id } => json!({ "type": "vst3", "id": id }),
-        DeviceKind::Vst2 { id } => json!({ "type": "vst2", "id": id }),
+        // From version 34: `inputs`, the selected build, left out when it is not known.
+        DeviceKind::Vst2 { id, inputs } => {
+            let mut kind = json!({ "type": "vst2", "id": id });
+            if let Some(inputs) = inputs {
+                kind["inputs"] = json!(*inputs as u8);
+            }
+            kind
+        }
         DeviceKind::Au { id } => json!({ "type": "au", "id": id }),
         DeviceKind::Au3 { id } => json!({ "type": "au3", "id": id }),
         DeviceKind::Foreign { format, id } => json!({ "type": "foreign", "format": format, "id": id }),
@@ -2395,7 +2402,17 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
         Some("faust") => DeviceKind::Faust { path: required_text(k, "path", &kind_at)? },
         Some("clap") => DeviceKind::Clap { id: required_text(k, "id", &kind_at)? },
         Some("vst3") => DeviceKind::Vst3 { id: required_text(k, "id", &kind_at)? },
-        Some("vst2") => DeviceKind::Vst2 { id: whole(k, "id", &kind_at)? },
+        Some("vst2") => DeviceKind::Vst2 {
+            id: whole(k, "id", &kind_at)?,
+            inputs: match k.get("inputs") {
+                None => None,
+                Some(value) => Some(match value.as_u64() {
+                    Some(1) => Vst2Inputs::Mono,
+                    Some(2) => Vst2Inputs::Stereo,
+                    _ => return Err(format!("{kind_at}.inputs: expected 1 or 2").into()),
+                }),
+            },
+        },
         Some("au") => DeviceKind::Au { id: required_text(k, "id", &kind_at)? },
         Some("au3") => DeviceKind::Au3 { id: required_text(k, "id", &kind_at)? },
         Some("foreign") => {
