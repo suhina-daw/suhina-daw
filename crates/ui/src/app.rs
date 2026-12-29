@@ -617,7 +617,6 @@ pub struct App {
     waveforms: std::sync::Arc<crate::kit::waveform::Waveforms>,
     /// The plug-in library as Settings shows it, and a scan running in the background.
     plugins: PluginsView,
-    plugins_read: bool,
     scan: Option<RunningScan>,
     rendering_ara: Option<RenderingAra>,
     ara_cache: ara_cache::Cache,
@@ -1023,7 +1022,6 @@ impl App {
             touched_lanes: Vec::new(),
             waveforms: std::sync::Arc::default(),
             plugins: PluginsView::default(),
-            plugins_read: false,
             scan: None,
             rendering_ara: None,
             ara_cache: ara_cache::Cache::default(),

@@ -228,28 +228,60 @@ fn opens_own(plugin: &PluginInfo, own: &OwnPreset) -> bool {
     name == wanted && version >= oldest
 }
 
+/// Keep the same format, architecture and build preferences for opening a single
+/// preset and listing every choice. Partition preserves catalog order within each format.
+fn ordered_openers<'a>(kind: PresetType, candidates: impl Iterator<Item = &'a PluginInfo>) -> Vec<&'a PluginInfo> {
+    let (vst3, others): (Vec<_>, Vec<_>) = candidates.partition(|p| p.format() == "vst3");
+    let mut list = natives(vst3.into_iter());
+    if let PresetType::Own(own) = kind {
+        list.sort_by_key(|p| !p.id.eq_ignore_ascii_case(own.vst3));
+    }
+    let mut others = natives(others.into_iter());
+    // A VST2 id can belong to unrelated products. Only prefer the stereo
+    // build of the product that would otherwise open this preset.
+    if matches!(kind, PresetType::Vst2(_))
+        && let Some(first) = others.first()
+        && first.build_inputs() == Some(1)
+        && let Some(index) = others.iter().position(|p| p.is_stereo_build_of(first))
+    {
+        others.swap(0, index);
+    }
+    list.extend(others);
+    list
+}
+
 impl Catalog {
     /// The installed plug-ins that may open presets of `kind`, the one that does by default first:
     /// a VST3 before the other formats. A VST3 stands in for a VST2 plug-in when it says so or its
     /// class id is derived from that plug-in's id.
     pub fn preset_openers(&self, kind: PresetType) -> Vec<&PluginInfo> {
-        let opens = |p: &&PluginInfo| preset_types(p).contains(&kind);
-        let mut list = natives(self.vst3_plugins().filter(opens));
-        if let PresetType::Own(own) = kind {
-            list.sort_by_key(|p| !p.id.eq_ignore_ascii_case(own.vst3));
+        let candidates = self.plugins().filter(|p| preset_types(p).contains(&kind));
+        ordered_openers(kind, candidates)
+    }
+
+    /// The choices for the manager, in preset key order. Classify each plug-in once even
+    /// when many products each have two builds. A single opener needs no selector.
+    pub fn shared_preset_openers(&self) -> impl Iterator<Item = (PresetType, Vec<&PluginInfo>)> {
+        self.shared_openers_by(preset_types)
+    }
+
+    fn shared_openers_by(
+        &self,
+        mut types: impl FnMut(&PluginInfo) -> Vec<PresetType>,
+    ) -> impl Iterator<Item = (PresetType, Vec<&PluginInfo>)> {
+        let mut groups = std::collections::BTreeMap::new();
+        for plugin in self.plugins() {
+            for kind in types(plugin) {
+                groups.entry(kind.key()).or_insert_with(|| (kind, Vec::new())).1.push(plugin);
+            }
         }
-        let mut others = natives(self.plugins().filter(|p| p.format() != "vst3").filter(opens));
-        // A VST2 id can belong to unrelated products. Only prefer the stereo
-        // build of the product that would otherwise open this preset.
-        if matches!(kind, PresetType::Vst2(_))
-            && let Some(first) = others.first()
-            && first.build_inputs() == Some(1)
-            && let Some(index) = others.iter().position(|p| p.is_stereo_build_of(first))
-        {
-            others.swap(0, index);
-        }
-        list.extend(others);
-        list
+        groups.into_values().filter_map(|(kind, candidates)| {
+            if candidates.len() < 2 {
+                return None;
+            }
+            let openers = ordered_openers(kind, candidates.into_iter());
+            (openers.len() > 1).then_some((kind, openers))
+        })
     }
 
     fn vst3_plugins(&self) -> impl Iterator<Item = &PluginInfo> {

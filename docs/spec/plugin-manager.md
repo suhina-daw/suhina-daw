@@ -23,6 +23,11 @@ takes the Settings dialog's place, larger than it where the window has room, unt
 agent and `suhina-cli plugins` do the same. Every color, font and surface in it comes from the
 current theme: switching the theme changes the manager with the rest of the app.
 
+Settings reads the scan counts and folders when their sections appear, including in search
+results and in a separate Settings window. Only the manager requests the full list and its
+preset choices. After a scan, the next view of each section shows the current folders, counts
+or rows. Switching a plug-in off or on refreshes both the count and the manager's choices.
+
 ## Layout
 
 - **Top bar:** the title and how many plug-ins were found on the left; **Scan for new** (drawn
