@@ -453,6 +453,7 @@ impl Store<'_> {
             drop(lock);
 
             let mut missing = Vec::new();
+            progress.preparing();
             let result = self.render(context, &running, progress, &mut missing);
 
             let (_lock, mut index) = self.read()?;

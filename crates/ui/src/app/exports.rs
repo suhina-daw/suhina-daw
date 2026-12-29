@@ -113,6 +113,7 @@ impl App {
     pub(super) fn fill_export_dialog(&self, dialog: &mut ExportDialog) {
         dialog.busy = self.export.is_some() || self.export_gather.is_some();
         dialog.gathering = self.export_gather.is_some();
+        dialog.stage_clock = self.export_progress.as_ref().and_then(|progress| progress.stage_clock());
         dialog.current_file = self.export_progress.as_ref().and_then(|progress| progress.current_file());
         dialog.progress = if dialog.busy {
             self.export_progress

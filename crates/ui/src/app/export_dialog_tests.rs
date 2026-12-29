@@ -100,6 +100,10 @@ fn six_cells_with_two_formats_preview_twelve_files_and_keep_the_same_selection()
     let params = dialog.request().unwrap();
     let names = suhina_session::export_preview(&p, "Song", Path::new("mixes"), &params["matrix"]).unwrap();
     assert_eq!(names.len(), 12);
+    dialog.refresh(&p, &egui::Context::default());
+    let timeline = 2.0 * dialog.ranges[0].seconds(&dialog.clock, 0.0);
+    assert_eq!(dialog.preview.seconds, timeline, "stems stay aligned across all codecs");
+    assert_eq!(dialog.preview.bytes, timeline * 3.0 * dialog.output.bytes_per_second(true));
     assert!(names.contains(&PathBuf::from("mixes/Selection/Main.wav")));
     assert!(names.contains(&PathBuf::from("mixes/Chorus/Main.mp3")));
     dialog.switch();

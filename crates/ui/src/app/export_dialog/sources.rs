@@ -174,7 +174,7 @@ impl Sources {
         let mut remove = false;
         ui.horizontal_wrapped(|ui| {
             controls::text(ui, "Range name");
-            let width = (ui.available_width() - 124.0).max(85.0);
+            let width = (ui.available_size_before_wrap().x - 118.0).clamp(85.0, 320.0);
             field(ui, "Range name", &mut range.name, width);
             remove = controls::button_if(ui, "Remove range", can_remove).clicked();
         });

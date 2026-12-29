@@ -118,7 +118,7 @@ impl Queue {
                 ui.horizontal_wrapped(|ui| {
                     controls::text(ui, &format!("{}  ·  {title}", i + 1));
                     controls::words(ui, label, color);
-                    controls::note(ui, &format!("{} files", files.len()));
+                    controls::note(ui, &format!("{} file{}", files.len(), if files.len() == 1 { "" } else { "s" }));
                     if files.len() > 1
                         && controls::button(ui, if self.expanded.contains(&id) { "Collapse" } else { "Show files" })
                             .clicked()

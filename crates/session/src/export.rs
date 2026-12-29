@@ -107,6 +107,7 @@ pub struct ExportProgress {
     total: AtomicU64,
     cancelled: AtomicBool,
     file: std::sync::Mutex<Option<String>>,
+    clock: std::sync::Mutex<Option<(std::time::Instant, u32)>>,
 }
 
 impl ExportProgress {
@@ -143,24 +144,33 @@ impl ExportProgress {
         self.cancelled.load(Ordering::Acquire)
     }
 
-    /// The render knows its length: frames remaining are reported against `total`.
-    fn begin_rendering(&self, total: u64) {
+    /// Each pass may use a different sample rate. Time only the work the
+    /// current counters represent, including when a queue advances to a new job.
+    pub fn stage_clock(&self) -> Option<(std::time::Instant, u32)> {
+        *self.clock.try_lock().ok()?
+    }
+
+    pub(crate) fn preparing(&self) {
+        if let Ok(mut file) = self.file.lock() {
+            *file = None;
+        }
+        self.begin(ExportStage::Preparing, 0, 0);
+    }
+
+    fn begin(&self, stage: ExportStage, total: u64, rate: u32) {
+        let mut clock = self.clock.lock().ok();
+        if let Some(value) = clock.as_deref_mut() {
+            *value = (rate != 0).then(|| (std::time::Instant::now(), rate));
+        }
         self.done.store(0, Ordering::Relaxed);
         self.total.store(total, Ordering::Relaxed);
-        self.stage.store(ExportStage::Rendering.byte(), Ordering::Release);
+        self.stage.store(stage.byte(), Ordering::Release);
     }
 
     /// `done` frames of the render have been processed.
     fn rendered(&self, done: u64) {
         let total = self.total.load(Ordering::Relaxed);
         self.done.store(done.min(total), Ordering::Relaxed);
-    }
-
-    /// The render is done and the file's encode begins, over `total` frames.
-    fn begin_encoding(&self, total: u64) {
-        self.done.store(0, Ordering::Relaxed);
-        self.total.store(total, Ordering::Relaxed);
-        self.stage.store(ExportStage::Encoding.byte(), Ordering::Release);
     }
 
     /// The writer has encoded `fraction` of the frames.
@@ -386,7 +396,7 @@ pub fn export_from_with_progress(
     let mut written = Vec::with_capacity(kept * 2);
     let mut buffer = [0.0; BLOCK_FRAMES * 2];
     progress.writing(&path);
-    progress.begin_rendering(render_frames as u64);
+    progress.begin(ExportStage::Rendering, render_frames as u64, sample_rate);
     let mut rendered = 0usize;
     while rendered < render_frames {
         if progress.cancelled() {
@@ -420,7 +430,7 @@ pub fn export_from_with_progress(
         return Err(EXPORT_CANCELLED.into());
     }
     let encoding_frames = (written.len() / 2) as u64;
-    progress.begin_encoding(encoding_frames);
+    progress.begin(ExportStage::Encoding, encoding_frames, sample_rate);
     let mut on_written = |fraction: f32| progress.encoded(fraction);
     let cancelled = || progress.cancelled();
     write::write_audio_file_with_progress(

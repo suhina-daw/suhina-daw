@@ -88,7 +88,7 @@ impl Preview {
                 let count = f.paths.len();
                 let action = if self.replace { "Replace · " } else { "" };
                 if self.seconds == 0.0 {
-                    return format!("{action}{count} files");
+                    return format!("{action}{count} file{}", if count == 1 { "" } else { "s" });
                 }
                 format!(
                     "{action}{count} file{} · {} · ≈ {:.2} MB",
@@ -105,7 +105,7 @@ impl Preview {
         };
         controls::separator(ui);
         ui.horizontal(|ui| {
-            controls::heading(ui, &format!("Files · {}", files.paths.len()));
+            controls::words(ui, &format!("Files · {}", files.paths.len()), inks.secondary);
             if files.paths.len() > 3 && controls::button(ui, if *open { "Show fewer" } else { "Show all" }).clicked() {
                 *open = !*open;
             }
@@ -141,6 +141,7 @@ impl ExportDialog {
         } else {
             let mut columns = Vec::new();
             let mut cells = 0;
+            let formats = output.count(matrix);
             let single = BTreeSet::from([self.single]);
             for (i, column) in self.ranges.iter().enumerate() {
                 if !matrix && self.active != i {
@@ -154,7 +155,7 @@ impl ExportDialog {
                     return Err(format!("Check the start and end of {}.", column.name));
                 }
                 cells += keys.len();
-                if cells > 4096 {
+                if cells * formats > 4096 {
                     return Err("Choose at most 4096 files.".into());
                 }
                 let sources = keys
@@ -183,25 +184,27 @@ impl ExportDialog {
         if self.preview.request == request {
             return;
         }
-        let seconds = if self.queue.edit.is_some() {
-            0.0
-        } else {
-            self.ranges
-                .iter()
-                .enumerate()
-                .map(|(i, r)| {
-                    let copies = if self.matrix { r.cells.len() } else { usize::from(i == self.active) };
-                    r.seconds(&self.clock, self.output.extra()) * copies as f64
-                })
-                .sum::<f64>()
-        };
+        // A set of aligned stems has one duration. Only the space estimate
+        // multiplies that duration by the number of sources and formats.
+        let mut seconds = 0.0;
+        let mut source_seconds = 0.0;
+        if self.queue.edit.is_none() {
+            for (i, range) in self.ranges.iter().enumerate() {
+                let copies = if self.matrix { range.cells.len() } else { usize::from(i == self.active) };
+                if copies > 0 {
+                    let span = range.seconds(&self.clock, self.output.extra());
+                    seconds += span;
+                    source_seconds += span * copies as f64;
+                }
+            }
+        }
         if !self.preview.request.is_null() {
             self.failure = None;
         }
         self.preview = Preview {
             request: request.clone(),
-            seconds: seconds * self.output.count(self.matrix) as f64,
-            bytes: seconds * self.output.bytes_per_second(self.matrix),
+            seconds,
+            bytes: source_seconds * self.output.bytes_per_second(self.matrix),
             ..Default::default()
         };
         let root = PathBuf::from(request["path"].as_str().unwrap_or_default());
@@ -260,7 +263,8 @@ impl ExportDialog {
 }
 
 pub(super) fn path_row(ui: &mut Ui, path: &str, inks: &Inks) {
-    let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW), Sense::hover());
+    let width = ui.available_width().min(ui.clip_rect().width()).max(0.0);
+    let (row, response) = ui.allocate_exact_size(vec2(width, theme::ROW), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, path));
     table::path_cell(
         ui,

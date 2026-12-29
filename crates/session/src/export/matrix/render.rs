@@ -176,6 +176,7 @@ impl Pass {
         if progress.cancelled() {
             return Err(EXPORT_CANCELLED.into());
         }
+        progress.preparing();
         if let Some((_, file)) = outputs.first() {
             progress.writing(&file.path);
         }
@@ -279,7 +280,7 @@ impl Pass {
             return Err(format!("insufficient disk space: need at least {needed} bytes, {free} available").into());
         }
         let mut store = Scratch::new(root, count).map_err(io_error)?;
-        progress.begin_rendering(last);
+        progress.begin(ExportStage::Rendering, last, self.rate);
         let mut buffer = [0.0; BLOCK_FRAMES * 2];
         let mut first = 0;
         while first < last {
@@ -314,7 +315,7 @@ impl Pass {
                 }
             }
         }
-        progress.begin_encoding(work);
+        progress.begin(ExportStage::Encoding, work, self.rate);
         let encode = Encode { store: &store, channels: channels as u8, overwrite, normalize: job.normalize, progress };
         let done = AtomicU64::new(0);
         let workers = std::thread::available_parallelism().map_or(1, usize::from).min(4);

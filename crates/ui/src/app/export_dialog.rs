@@ -53,6 +53,7 @@ pub struct ExportDialog {
     queue: Queue,
     pub(super) failure: Option<String>,
     pub(super) started: Option<Instant>,
+    pub(super) stage_clock: Option<(Instant, u32)>,
     pub(super) current_file: Option<String>,
     pub busy: bool,
     pub gathering: bool,
@@ -82,6 +83,7 @@ impl ExportDialog {
             queue: Queue::default(),
             failure: None,
             started: None,
+            stage_clock: None,
             current_file: None,
             busy: false,
             gathering: false,
@@ -115,6 +117,10 @@ impl ExportDialog {
         if fresh || !self.matrix {
             self.ranges = vec![Range::first(&self.clock)];
             self.active = 0;
+        } else {
+            for range in &mut self.ranges {
+                range.refresh_whole(&self.clock);
+            }
         }
         if fresh {
             // Reserve nothing. A late conflict is checked again by the worker.
@@ -440,7 +446,11 @@ impl ExportDialog {
             self.progress_row(ui, note, inks);
         } else {
             let mut status = note;
-            let mut text = if queue { format!("{} jobs", self.queue.jobs.len()) } else { self.preview.message() };
+            let mut text = if queue {
+                format!("{} job{}", self.queue.jobs.len(), if self.queue.jobs.len() == 1 { "" } else { "s" })
+            } else {
+                self.preview.message()
+            };
             let mut color = inks.primary;
             if queue {
                 buttons.push(Action::new("Refresh", "Refresh queue").wide(74.0));
@@ -515,12 +525,12 @@ impl ExportDialog {
             let child = widgets::cell(ui, rect, i == 0 || enabled);
             widgets::button_with_id(
                 &child,
-                &painter,
+                child.painter(),
                 rect,
                 Id::unique(("export-action", action.label)),
                 action.text,
                 action.label,
-                i + 1 == buttons.len(),
+                enabled && i + 1 == buttons.len(),
             )
             .clicked()
         });
@@ -561,10 +571,15 @@ impl ExportDialog {
         let label = ui.interact(note, Id::unique("export-note"), Sense::hover());
         label.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
         let elapsed = self.started.map_or(0.0, |s| s.elapsed().as_secs_f64());
-        let timing = if elapsed > 0.0 && fraction > 0.0 {
-            let eta = elapsed * (1.0 / f64::from(fraction) - 1.0);
-            let speed = self.progress.done as f64 / f64::from(self.clock.rate) / elapsed;
-            format!("  ·  {} elapsed  ·  {} left  ·  {speed:.2}×", duration(elapsed), duration(eta))
+        let phase = self.stage_clock.map(|(start, rate)| (start.elapsed().as_secs_f64(), rate));
+        let timing = if let Some((seconds, rate)) = phase
+            && seconds > 0.0
+            && fraction > 0.0
+            && fraction < 1.0
+        {
+            let eta = seconds * (1.0 / f64::from(fraction) - 1.0);
+            let speed = self.progress.done as f64 / f64::from(rate) / seconds;
+            format!("  ·  {} elapsed  ·  {} left in stage  ·  {speed:.2}×", duration(elapsed), duration(eta))
         } else {
             format!("  ·  {} elapsed", duration(elapsed))
         };

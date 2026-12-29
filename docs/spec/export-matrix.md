@@ -43,7 +43,10 @@ in its column. Each checked cell produces one file for each enabled format.
 ```
 
 Bounds are beats unless the range has `frameRate` (positive Hz), in which case both
-are integer sample frames on that clock. No bounds means the whole arrangement. The end
+are integer sample frames on that clock. Without bounds the default render uses the
+engine's natural length, including release tails. The dialog sends explicit bounds for
+**Whole** so a hard cut ends exactly at the last enabled clip, including any silence
+after the last note. Reopening the dialog updates that end for arrangement edits. The end
 is exclusive. A positive duration must resolve to at least one frame at every output
 rate. A source is `"main"`, a track ID or a named mix of track IDs. Mixes default to
 direct summing. Routed mixes take their common downstream buses once. Keep key inputs

@@ -135,7 +135,24 @@ impl Range {
         }
         r
     }
+    /// A remembered whole-song column follows edits made while the window
+    /// was closed. User-defined regions stay at their chosen positions.
+    pub fn refresh_whole(&mut self, clock: &Clock) {
+        if self.origin == Origin::Whole {
+            self.set(Origin::Whole, [0.0, clock.whole]);
+        }
+    }
+
+    fn mark_custom(&mut self) {
+        if matches!(self.name.as_str(), "Whole" | "Selection" | "Loop") {
+            self.name = "Custom".into();
+        }
+        self.origin = Origin::Custom;
+    }
     fn set(&mut self, origin: Origin, bounds: [f64; 2]) {
+        if origin == Origin::Custom {
+            self.mark_custom();
+        }
         self.origin = origin;
         self.bounds = bounds;
         self.frames = false;
@@ -153,7 +170,9 @@ impl Range {
             v["frameRate"] = json!(clock.rate);
             v["start"] = json!(clock.frame(self.bounds[0]));
             v["end"] = json!(clock.frame(self.bounds[1]));
-        } else if self.origin != Origin::Whole {
+        } else {
+            // Hard cut means the displayed end, even when the last note
+            // releases before the clip ends or a device rings beyond it.
             v["start"] = json!(self.bounds[0]);
             v["end"] = json!(self.bounds[1]);
         }
@@ -195,7 +214,7 @@ impl Range {
                 let r = field(ui, &format!("Export {key}"), &mut text, width);
                 if r.changed() {
                     self.draft[i] = Some(text.clone());
-                    self.origin = Origin::Custom;
+                    self.mark_custom();
                     self.frames = *unit == Unit::Frames;
                     if let Some(value) = clock.parse(&text, *unit) {
                         self.bounds[i] = value;
@@ -277,21 +296,31 @@ impl Range {
             && let Some(ptr) = response.interact_pointer_pos()
         {
             let start = ui.input(|i| i.pointer.press_origin()).unwrap_or(ptr);
-            let edge = usize::from((start.x - a).abs() > (start.x - b).abs());
-            let edge = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(response.id.with("edge"), || edge));
-            let beat = (f64::from((ptr.x - rect.left()) / rect.width()) * extent).clamp(0.0, extent);
-            let mut bounds = self.bounds;
-            bounds[edge] = beat;
+            // Near a handle, adjust that edge. A drag in the body draws a new
+            // selection in either direction. Keep the gesture fixed across frames.
+            let distances = [(start.x - a).abs(), (start.x - b).abs()];
+            let near = usize::from(distances[0] > distances[1]);
+            let gesture = if !response.clicked() && distances[near] > 7.0 { 2 } else { near };
+            let key = response.id.with("edge");
+            let (gesture, span) = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(key, || (gesture, extent)));
+            let at = |x: f32| (f64::from((x - rect.left()) / rect.width()) * span).clamp(0.0, span);
+            let beat = at(ptr.x);
+            let anchor = at(start.x);
+            let bounds = match gesture {
+                0 => [beat, self.bounds[1]],
+                1 => [self.bounds[0], beat],
+                _ => [beat.min(anchor), beat.max(anchor)],
+            };
             if bounds[1] > bounds[0] {
                 self.set(Origin::Custom, bounds);
             }
         }
         if response.drag_stopped() || response.clicked() {
-            ui.data_mut(|d| d.remove::<usize>(response.id.with("edge")));
+            ui.data_mut(|d| d.remove::<(usize, f64)>(response.id.with("edge")));
         }
         response
             .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-            .on_hover_text("Drag the nearer boundary to change the export range.");
+            .on_hover_text("Drag to select a range. Drag a handle to move one boundary.");
     }
 
     pub fn markers(&mut self, ui: &mut Ui, p: &Project) {
@@ -317,6 +346,21 @@ impl Range {
 mod tests {
     use super::*;
     use suhina_engine::model::{TempoPoint, TimeSignature, TimeSignatureChange};
+    #[test]
+    fn whole_sends_the_displayed_clip_end_and_follows_arrangement_edits() {
+        let project = crate::demo::demo_project();
+        let mut clock = Clock::new(&project, 48_000, None);
+        let mut whole = Range::first(&clock);
+        let mut custom = whole.clone();
+        custom.set(Origin::Custom, [1.0, 4.0]);
+        assert_eq!(whole.params(&clock, vec![])["end"], clock.whole);
+        clock.whole += 8.0;
+        whole.refresh_whole(&clock);
+        custom.refresh_whole(&clock);
+        assert_eq!(whole.params(&clock, vec![])["end"], clock.whole);
+        assert_eq!(custom.bounds, [1.0, 4.0]);
+    }
+
     #[test]
     fn one_frame_survives_unit_switches_through_a_ramp_and_meter_change() {
         let mut p = Project::default();
