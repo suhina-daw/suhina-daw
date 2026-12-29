@@ -406,9 +406,13 @@ fn the_shelves_count_what_the_other_filters_leave() {
 #[test]
 fn the_sidebar_keeps_its_place_when_filters_hide_the_files_that_need_attention() {
     use egui_kittest::{Harness, kittest::Queryable};
-    let open = |plugins: PluginsView| {
-        let mut harness =
-            Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1600.0, 800.0)).build_ui_state(
+    let open = |plugins: PluginsView, height: f32| {
+        // Steps enough for a turn of the wheel to come to rest.
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(1600.0, height))
+            .with_max_steps(20)
+            .build_ui_state(
                 |ui, plugins: &mut PluginsView| {
                     crate::kit::theme::install(ui.ctx());
                     let area = ui.max_rect();
@@ -419,14 +423,48 @@ fn the_sidebar_keeps_its_place_when_filters_hide_the_files_that_need_attention()
         harness.run();
         harness
     };
-    let mut harness = open(view());
+    // In a short window too: the two buttons at the bottom stay in reach.
+    for height in [800.0, 632.0] {
+        let mut harness = open(view(), height);
+        let bottom = |h: &Harness<'_, PluginsView>| {
+            ["Scan locations: the folders scans look in", "Reset filters"].map(|name| h.get_by_label(name).rect())
+        };
+        let buttons = bottom(&harness);
+        let before = harness.get_by_label("Show All types").rect();
+        harness.get_by_label("Show Instruments").click();
+        harness.run();
+        assert_eq!(harness.get_by_label("Show All types").rect(), before, "{height}: nothing below moves");
+        assert_eq!(bottom(&harness), buttons, "{height}: nor do the buttons");
+        assert!(harness.query_by_label("Show Failed (0)").is_some());
+        harness.get_by_label("Reset filters").click();
+        harness.run();
+        assert!(harness.query_by_label("Show Failed (1)").is_some(), "{height}: every row is back");
+    }
+    // Where the lines have no room, they scroll above the buttons and never lie over them.
+    let mut harness = open(view(), 420.0);
+    let scan = harness.get_by_label("Scan locations: the folders scans look in").rect();
+    let vendor = |h: &Harness<'_, PluginsView>| h.query_by_label("Vendor: All vendors").map(|v| v.rect());
+    assert!(vendor(&harness).is_none_or(|v| v.top() >= scan.top() - 8.0), "the last line has no room yet");
+    harness.hover_at(harness.get_by_label("Show Plug-ins (3)").rect().center());
+    harness.run();
+    harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    harness.run();
+    let vendor = vendor(&harness).expect("the wheel brings the last line into view");
+    assert!(vendor.bottom() <= scan.top(), "above the buttons: {vendor:?} {scan:?}");
+    let mut harness = open(view(), 800.0);
     let before = harness.get_by_label("Show All types").rect();
     harness.get_by_label("Show Instruments").click();
     harness.run();
     assert_eq!(harness.get_by_label("Show All types").rect(), before, "nothing below moves");
     assert!(harness.query_by_label("Show Failed (0)").is_some());
     assert!(harness.query_by_label("Show Other processor (0)").is_some());
-    let clean = open(PluginsView { failed: Vec::new(), incompatible: Vec::new(), ..view() });
+    let clean = open(PluginsView { failed: Vec::new(), incompatible: Vec::new(), ..view() }, 800.0);
     assert!(clean.query_by_label("Show Failed (0)").is_none(), "no such file: no line");
 }
 

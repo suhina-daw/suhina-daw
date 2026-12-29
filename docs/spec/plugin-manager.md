@@ -39,7 +39,8 @@ current theme: switching the theme changes the manager with the rest of the app.
   found). A type or a vendor leaves the files out, since they have neither. At the bottom
   **Scan locations**, which
   shows the folders scans look in in the table's place (below), and **Reset filters**, which
-  shows every row again (the search too). The
+  shows every row again (the search too); both keep their place, and the lines above them scroll
+  where the window is too short for all. The
   counts beside the shelves follow the type, format and vendor filters and the search, so a
   shelf never says more rows than it shows.
 - **In the middle:** the search field; under it, when files failed or are built for another
