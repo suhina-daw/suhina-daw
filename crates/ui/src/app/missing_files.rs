@@ -16,6 +16,7 @@ use egui::{Align2, Color32, FontId, Id, Key, Pos2, Rect, Sense, Ui, Vec2};
 use suhina_library::find::{Found, Walked, rank_candidates, walk_for_names};
 use suhina_session::{ProjectId, Projects};
 
+use crate::kit::panel::{Inks, Parts};
 use crate::kit::theme::{self, PAD};
 use crate::kit::{table, widgets};
 
@@ -120,7 +121,7 @@ impl Row {
         if self.samplers > 0 {
             parts.push(count(self.samplers, "sampler"));
         }
-        if parts.is_empty() { "Nothing".into() } else { parts.join(", ") }
+        if parts.is_empty() { "Project audio".into() } else { parts.join(", ") }
     }
 
     /// Takes in candidates from a search, unless the user chose one by hand.
@@ -254,6 +255,33 @@ pub struct MissingFiles {
 }
 
 impl MissingFiles {
+    /// A separate Missing files session for a render queue capture. Its Apply action goes
+    /// only to the queue worker. Preserve the active project's search while this is open.
+    pub(super) fn for_queue(files: Vec<String>) -> Self {
+        let selected = files.first().cloned();
+        let rows = files
+            .into_iter()
+            .map(|file| Row {
+                last_path: PathBuf::from(&file),
+                file,
+                clips: 0,
+                samplers: 0,
+                candidates: vec![],
+                chosen: None,
+                by_hand: false,
+                picks: 0,
+            })
+            .collect();
+        Self { rows, selected, open: true, bar_hidden: true, search_again: true, ..Self::default() }
+    }
+
+    pub(super) fn sync_queue(&mut self, projects: &mut Projects) {
+        if std::mem::take(&mut self.search_again) {
+            let found = projects.file_library_mut().find_by_names(&self.names());
+            self.start_recheck(found);
+        }
+    }
+
     /// Lists the active project's missing files again when the project or its revision
     /// changed, and searches the browser's index for them at once (a list in memory). A new
     /// project shows the bar again.
@@ -720,21 +748,11 @@ impl MissingFiles {
         // What the dialog holds goes in its content box, inside its border and padding (#1336).
         let inner = crate::kit::floating::dialog(&painter, dialog, rect);
         let painter = painter.with_clip_rect(inner);
-        let inks = Inks::read();
+        let inks = Inks::read("missing-file");
         let mut outcome = None;
-
-        let top = Rect::from_min_size(inner.min, Vec2::new(inner.width(), TOP));
-        let status = Rect::from_min_max(Pos2::new(inner.left(), inner.bottom() - STATUS), inner.max);
-        let body = Rect::from_min_max(Pos2::new(inner.left(), top.bottom()), Pos2::new(inner.right(), status.top()));
-        let detail = (body.width() >= DETAIL + TABLE_MIN)
-            .then(|| Rect::from_min_max(Pos2::new(body.right() - DETAIL, body.top()), body.max));
-        let middle = Rect::from_min_max(body.min, Pos2::new(detail.map_or(body.right(), |d| d.left()), body.bottom()));
-        let line = theme::hairline(inks.line);
-        painter.hline(status.x_range(), status.top() + 0.5, line);
-        if let Some(detail) = detail {
-            painter.vline(detail.left() + 0.5, detail.y_range(), line);
-        }
-
+        let parts = Parts::new(inner, TOP, STATUS, TABLE_MIN).inspector(DETAIL);
+        parts.lines(&painter, inks.line);
+        let Parts { top, status, middle, detail, .. } = parts;
         self.top_bar(ui, &painter, top, project, &inks);
         let table_rect = self.tools(ui, &painter, middle.shrink(PAD * 1.5), &inks, &mut outcome);
         self.table(ui, &painter, table_rect, &inks, &mut outcome);
@@ -1063,7 +1081,7 @@ impl MissingFiles {
         let rule = |y: f32| painter.hline(rect.x_range(), y, theme::hairline(inks.line));
         let line_at = |y: f32, h: f32| Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), h));
         let mut y = rect.top();
-        heading(painter, line_at(y, 18.0), "Selected file", inks);
+        inks.heading(painter, line_at(y, 18.0), "Selected file");
         y += 18.0;
         let name = row.name();
         y = wrapped(
@@ -1179,7 +1197,7 @@ impl MissingFiles {
         if row.candidates.len() > 1 || row.chosen.is_some() {
             rule(y);
             y += 10.0;
-            heading(painter, line_at(y, 18.0), "Files with its name", inks);
+            inks.heading(painter, line_at(y, 18.0), "Files with its name");
             y += 20.0;
             let mut choice: Option<Option<PathBuf>> = None;
             let options = row.candidates.iter().map(Some).chain(std::iter::once(None));
@@ -1452,47 +1470,6 @@ fn row_view(
     if widgets::button_with_id(ui, painter, button, id, "Locate…", &format!("Locate {name}"), false).clicked() {
         asked.locate = Some(row.file.clone());
     }
-}
-
-/// The panel's colors, read once a frame.
-struct Inks {
-    primary: Color32,
-    secondary: Color32,
-    hint: Color32,
-    accent: Color32,
-    error: Color32,
-    ok: Color32,
-    warning: Color32,
-    line: Color32,
-    strong_line: Color32,
-    picked: Color32,
-    hovered: Color32,
-}
-
-impl Inks {
-    fn read() -> Self {
-        use crate::kit::element::{self as el, BUTTON, LABEL, LIST_ROW, Selected};
-        let row = || LIST_ROW.attribute("kind", "missing-file");
-        Self {
-            primary: el::name_ink(),
-            secondary: el::caption_ink(),
-            hint: el::hint_ink(),
-            accent: el::accent_ink(),
-            error: el::error_ink(),
-            ok: LABEL.attribute("kind", "ok").look().color(),
-            warning: LABEL.attribute("kind", "warning").look().color(),
-            line: el::row_line(),
-            strong_line: BUTTON.look().border(),
-            picked: row().attr(Selected, true).look().background(),
-            hovered: row().pointer(true, false, false).look().background(),
-        }
-    }
-}
-
-/// A section heading of the panel at the right: small, in capitals, quiet.
-fn heading(painter: &egui::Painter, rect: Rect, text: &str, inks: &Inks) {
-    let tiny = theme::ui_font(theme::TEXT_TINY);
-    widgets::text_in(painter, rect, Align2::LEFT_CENTER, &text.to_uppercase(), tiny, inks.hint);
 }
 
 /// `text` wrapped to `width` from (`left`, `top`); returns the bottom of what it drew.

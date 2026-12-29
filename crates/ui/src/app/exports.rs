@@ -16,7 +16,7 @@ pub(super) struct RememberedExport {
 }
 
 impl App {
-    /// File › Export…: the dialog filled with the project's own name and folder, a .wav beside
+    /// File › Export audio…: the dialog filled with the project's own name and folder, a .wav beside
     /// its .suhina file.
     pub(super) fn open_export(&mut self) {
         let Some(id) = self.projects.active() else { return };
@@ -53,15 +53,29 @@ impl App {
         {
             self.export_form = None;
         }
+        let fresh = saved.is_none();
         let mut export = match saved {
             Some(mut form) => {
                 form.focus = false;
                 form
             }
-            None => ExportDialog::new(folder.join(format!("{name}.wav"))),
+            None => {
+                let name = name.replace(['/', '\\', '{', '}'], "_");
+                ExportDialog::new(folder.join(format!("{name}.wav")))
+            }
         };
         // A restarted dialog over an export the worker is still running shows its settings and
         // progress; over one still gathering its states it shows Preparing… with a working Cancel.
+        if !running && let Some(session) = self.session() {
+            let rate = session.player().map_or(self.settings.audio_sample_rate, |p| p.sample_rate());
+            let selection = self.arrangement.time_selection().map(|s| [s.start, s.end]);
+            let tracks = if self.shown == View::Arrangement {
+                self.arrangement.selected_tracks.clone()
+            } else {
+                self.view.header_tracks()
+            };
+            export.opened(session.project(), rate, selection, &tracks, self.own_file(id).is_none(), fresh);
+        }
         self.fill_export_dialog(&mut export);
         self.export_dialog = Some(export);
     }
@@ -74,7 +88,7 @@ impl App {
     }
 
     /// Hides the dialog for an export continuing in the background, keeping its settings with
-    /// the project that owns the job so File › Export… remembers them while it runs and after it
+    /// the project that owns the job so File › Export audio… remembers them while it runs and after it
     /// finishes. A form another project already marked non-restorable stays that way.
     pub(super) fn remember_export_dialog(&mut self, state: ExportDialog) {
         let project = self
@@ -99,6 +113,8 @@ impl App {
     pub(super) fn fill_export_dialog(&self, dialog: &mut ExportDialog) {
         dialog.busy = self.export.is_some() || self.export_gather.is_some();
         dialog.gathering = self.export_gather.is_some();
+        dialog.stage_clock = self.export_progress.as_ref().and_then(|progress| progress.stage_clock());
+        dialog.current_file = self.export_progress.as_ref().and_then(|progress| progress.current_file());
         dialog.progress = if dialog.busy {
             self.export_progress
                 .as_ref()
@@ -136,9 +152,17 @@ impl App {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         let Some(session) = self.projects.get_mut(id) else { return };
         self.export_progress = Some(std::sync::Arc::new(suhina_session::ExportProgress::default()));
+        if !matches!(job.command, "project.export" | "queue.add") {
+            let context = session.queue_context();
+            self.launch_export(id, "Render queue".into(), job, context);
+            return;
+        }
         match session.begin_export_gather(deadline) {
             Err(e) => {
                 self.export_progress = None;
+                if let Some(dialog) = self.export_dialog.as_mut() {
+                    dialog.failure = Some(e.message().to_owned());
+                }
                 self.status = Status::Error(e.message().to_owned());
             }
             Ok(ExportGather::Ready(data)) => {
@@ -223,7 +247,7 @@ impl App {
         job: ExportJob,
         data: suhina_session::ExportData,
     ) {
-        let params = job.params();
+        let params = job.params;
         let progress = self
             .export_progress
             .get_or_insert_with(|| std::sync::Arc::new(suhina_session::ExportProgress::default()))
@@ -231,9 +255,12 @@ impl App {
         let worker_progress = progress.clone();
         let (done, receive) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new().name("suhina-export".into()).spawn(move || {
-            let _unheard = done.send(
-                suhina_session::export_from_with_progress(&data, &params, &worker_progress).map_err(String::from),
-            );
+            let result = match job.command {
+                "project.export" => suhina_session::export_from_with_progress(&data, &params, &worker_progress),
+                "queue.relink" => relink_queued_files(&data, &params, &worker_progress),
+                command => suhina_session::export_queue::execute(&data, command, &params, &worker_progress),
+            };
+            let _unheard = done.send(result.map_err(String::from));
         });
         match spawned {
             Ok(_) => {
@@ -272,6 +299,22 @@ impl App {
                 self.export_progress = None;
                 self.export_project = None;
                 self.status = match result {
+                    Ok(summary) if summary["jobs"].is_array() => {
+                        let jobs = summary["jobs"].as_array().into_iter().flatten();
+                        let attention = jobs.filter(|j| j["status"] == "attention").count();
+                        if let Some(dialog) = self.export_dialog.as_mut() {
+                            dialog.busy = false;
+                            dialog.gathering = false;
+                            dialog.queue_result(summary);
+                        }
+                        if attention > 0 {
+                            Status::Hint(format!("Render queue · {attention} need attention"))
+                        } else if cancelled {
+                            Status::Hint("Render queue paused".into())
+                        } else {
+                            Status::Done("Render queue updated".into())
+                        }
+                    }
                     Ok(summary) => {
                         self.export_dialog = None;
                         let where_to = summary["path"].as_str().unwrap_or("the file").to_string();
@@ -296,6 +339,8 @@ impl App {
                     // A failed export keeps the dialog open with its settings.
                     Err(e) => {
                         if let Some(dialog) = self.export_dialog.as_mut() {
+                            dialog.invalidate();
+                            dialog.failure = Some(e.clone());
                             dialog.busy = false;
                             dialog.gathering = false;
                             dialog.progress = suhina_session::ExportProgressSnapshot::default();
@@ -323,4 +368,22 @@ impl App {
             }
         }
     }
+}
+
+/// Keep each command's authority and identity checks. One Apply in Missing files can
+/// resolve multiple dependencies, and never invokes the open project's relink command.
+fn relink_queued_files(
+    data: &suhina_session::ExportData,
+    params: &serde_json::Value,
+    progress: &suhina_session::ExportProgress,
+) -> Result<serde_json::Value, suhina_session::CommandError> {
+    let mut result = None;
+    for pair in params["files"].as_array().into_iter().flatten() {
+        if progress.cancelled() {
+            return Err(suhina_session::EXPORT_CANCELLED.into());
+        }
+        let request = json!({"job":params["job"],"source":pair[0],"path":pair[1]});
+        result = Some(suhina_session::export_queue::execute(data, "queue.relink", &request, progress)?);
+    }
+    result.ok_or_else(|| "Choose a replacement file.".into())
 }

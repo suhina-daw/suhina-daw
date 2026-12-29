@@ -146,6 +146,8 @@ fn a_source_render_writes_the_nodes_sum_alone() {
         output: Some(output.to_path_buf()),
         cue: None,
         node: node.map(str::to_string),
+        matrix: None,
+        overwrite: false,
         scene: None,
         extract_to: None,
         launcher: false,
@@ -403,4 +405,17 @@ fn a_named_project_renders_the_audio_it_uses_from_outside_its_folder() {
         assert!(from_share.audio().files.is_empty(), "a network share is not read");
         assert!(share_warnings.iter().any(|w| w.contains("not found")), "{share_warnings:?}");
     }
+}
+
+#[test]
+fn a_matrix_uses_its_own_sources_rates_ranges_and_overwrite_consent() {
+    let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let input = args(&["--demo", "--matrix", "job.json", "-o", "exports"]);
+    let parsed = parse_args(&input, Command::Render).unwrap();
+    assert_eq!(parsed.matrix.as_deref(), Some(std::path::Path::new("job.json")));
+    assert!(!parsed.overwrite);
+    for other in [["--cue", "cue.wav"], ["--source", "Bass"], ["--sample-rate", "44100"], ["--scene", "0"]] {
+        assert!(parse_args(&[input.clone(), args(&other)].concat(), Command::Render).is_err());
+    }
+    assert!(parse_args(&[input, args(&["--overwrite"])].concat(), Command::Render).unwrap().overwrite);
 }

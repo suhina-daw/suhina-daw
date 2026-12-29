@@ -7,6 +7,10 @@
 //! with the same offline render playback uses, changes no project state (no undo step), and
 //! encodes through the one writer `media::write` is.
 
+mod matrix;
+mod scratch;
+pub use matrix::export_preview;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -94,7 +98,7 @@ impl ExportProgressSnapshot {
 }
 
 /// Shared by an export's worker and the window: the worker records how far the render and the
-/// encode got, and the window reads snapshots and may ask the worker to cancel. Atomics only, so
+/// encode got, and the window reads snapshots and may ask the worker to cancel. Atomic counters and a nonblocking file read, so
 /// the worker never waits on the window and painting never waits on the worker.
 #[derive(Debug, Default)]
 pub struct ExportProgress {
@@ -102,9 +106,20 @@ pub struct ExportProgress {
     done: AtomicU64,
     total: AtomicU64,
     cancelled: AtomicBool,
+    file: std::sync::Mutex<Option<String>>,
+    clock: std::sync::Mutex<Option<(std::time::Instant, u32)>>,
 }
 
 impl ExportProgress {
+    /// A representative output when several files advance in parallel.
+    pub fn current_file(&self) -> Option<String> {
+        self.file.try_lock().ok()?.clone()
+    }
+    fn writing(&self, path: &Path) {
+        if let Ok(mut file) = self.file.lock() {
+            *file = Some(path.display().to_string());
+        }
+    }
     /// The progress as it stands now, with the stage and counters from one state: a stage change
     /// resets the counters, so a reader rereads them when the stage moved between loads.
     pub fn snapshot(&self) -> ExportProgressSnapshot {
@@ -129,24 +144,33 @@ impl ExportProgress {
         self.cancelled.load(Ordering::Acquire)
     }
 
-    /// The render knows its length: frames remaining are reported against `total`.
-    fn begin_rendering(&self, total: u64) {
+    /// Each pass may use a different sample rate. Time only the work the
+    /// current counters represent, including when a queue advances to a new job.
+    pub fn stage_clock(&self) -> Option<(std::time::Instant, u32)> {
+        *self.clock.try_lock().ok()?
+    }
+
+    pub(crate) fn preparing(&self) {
+        if let Ok(mut file) = self.file.lock() {
+            *file = None;
+        }
+        self.begin(ExportStage::Preparing, 0, 0);
+    }
+
+    fn begin(&self, stage: ExportStage, total: u64, rate: u32) {
+        let mut clock = self.clock.lock().ok();
+        if let Some(value) = clock.as_deref_mut() {
+            *value = (rate != 0).then(|| (std::time::Instant::now(), rate));
+        }
         self.done.store(0, Ordering::Relaxed);
         self.total.store(total, Ordering::Relaxed);
-        self.stage.store(ExportStage::Rendering.byte(), Ordering::Release);
+        self.stage.store(stage.byte(), Ordering::Release);
     }
 
     /// `done` frames of the render have been processed.
     fn rendered(&self, done: u64) {
         let total = self.total.load(Ordering::Relaxed);
         self.done.store(done.min(total), Ordering::Relaxed);
-    }
-
-    /// The render is done and the file's encode begins, over `total` frames.
-    fn begin_encoding(&self, total: u64) {
-        self.done.store(0, Ordering::Relaxed);
-        self.total.store(total, Ordering::Relaxed);
-        self.stage.store(ExportStage::Encoding.byte(), Ordering::Release);
     }
 
     /// The writer has encoded `fraction` of the frames.
@@ -177,6 +201,9 @@ pub(crate) fn export(session: &mut Session, params: &Value) -> Result<Value, Com
 /// export runs while playback keeps playing). The pool's and the device assets' samples are
 /// shared through their `Arc`s, and the project is pure data, so the clone is cheap.
 pub struct ExportData {
+    /// Resolved source files and session-owned temporary imports for durable snapshots.
+    pub origins: std::collections::HashMap<String, PathBuf>,
+    pub imported_media: Vec<PathBuf>,
     /// State preparation warnings, retained with this job across project switches.
     pub warnings: Vec<String>,
     pub project: Project,
@@ -226,6 +253,15 @@ pub fn export_from_with_progress(
         .filter(|text| !text.is_empty())
         .ok_or("pass the file to write as path")?;
     let path = PathBuf::from(path_text);
+    if let Some(matrix) = params.get("matrix").filter(|v| !v.is_null()) {
+        if let Some(name) = params.as_object().and_then(|obj| {
+            obj.keys()
+                .find(|k| !matches!(k.as_str(), "matrix" | "path" | "output" | "overwrite") && !params[*k].is_null())
+        }) {
+            return Err(format!("put {name} inside the matrix or omit it").into());
+        }
+        return matrix::run(data, &path, matrix, Args::new(params).flag("overwrite")?, progress);
+    }
 
     // The format: the parameter's, else the file name's extension's; they agree when both name
     // one. A format the command does not know is refused, never passed over for the extension.
@@ -247,50 +283,8 @@ pub fn export_from_with_progress(
         }
     };
 
-    let sample_rate = match Args::new(params).value("sampleRate") {
-        None => 48_000u64,
-        Some(n) => {
-            n.as_u64().filter(|rate| (8_000..=384_000).contains(rate)).ok_or("sampleRate must be 8000 to 384000")?
-        }
-    } as u32;
-
-    let depth = match Args::new(params).value("bitDepth").filter(|value| !value.is_null()).and_then(Value::as_str) {
-        Some(name) => BitDepth::from_name(name).ok_or_else(|| format!("{name} is not a bit depth; 32f, 24 or 16"))?,
-        None => match format {
-            AudioFormat::Wav => BitDepth::Float32,
-            AudioFormat::Flac => BitDepth::Pcm24,
-            AudioFormat::Ogg | AudioFormat::Mp3 => BitDepth::Float32,
-        },
-    };
-    if !format.has_depth() && Args::new(params).value("bitDepth").filter(|value| !value.is_null()).is_some() {
-        return Err(format!("bitDepth does not apply to {}", format.name()).into());
-    }
-    if format == AudioFormat::Flac && depth == BitDepth::Float32 {
-        return Err("flac is written at 24 or 16 bits, not 32f".into());
-    }
-
-    // The MP3 rate, the constant kbps or the variable quality; asked for only with mp3.
-    let mp3_rate = match Args::new(params).value("mp3Rate").filter(|value| !value.is_null()).and_then(Value::as_str) {
-        Some(name) => {
-            if format != AudioFormat::Mp3 {
-                return Err("mp3Rate goes with mp3".into());
-            }
-            Mp3Rate::from_name(name)
-                .ok_or_else(|| format!("{name} is not an mp3 rate; 128, 192, 256, 320, v0 or v2"))?
-        }
-        None => Mp3Rate::default(),
-    };
-
+    let AudioFileSpec { depth, sample_rate, mp3_rate, dither, .. } = encoder(params, format, &data.title)?;
     let overwrite = Args::new(params).flag("overwrite")?;
-    // Dither: on for a reduced depth unless the job says otherwise; not a thing at 32f.
-    let dither = match Args::new(params).value("dither") {
-        Some(Value::Bool(d)) => *d,
-        None => depth.is_reduced(),
-        Some(_) => return Err("dither must be a bool".into()),
-    };
-    if !depth.is_reduced() && dither {
-        return Err("dither does not apply at 32f".into());
-    }
     let normalize = Args::new(params).flag("normalize")?;
 
     // The tail, in beats: extra rendered after the range's end. It goes with a range, which
@@ -311,8 +305,11 @@ pub fn export_from_with_progress(
             if start < 0.0 || end > suhina_engine::MAX_START_BEAT {
                 return Err(format!("start and end must be from 0 to {}", suhina_engine::MAX_START_BEAT).into());
             }
-            if end - start < 1.0 {
-                return Err("end must be at least one beat after start".into());
+            if end <= start
+                || suhina_engine::frame_of_beat(&data.project, end, sample_rate)
+                    <= suhina_engine::frame_of_beat(&data.project, start, sample_rate)
+            {
+                return Err("the range must include at least one sample frame".into());
             }
             let beats_to_frames = |beat: f64| suhina_engine::frame_of_beat(&data.project, beat, sample_rate) as usize;
             let seconds = (beats_to_frames(end) - beats_to_frames(start)) as f64 / f64::from(sample_rate);
@@ -376,7 +373,10 @@ pub fn export_from_with_progress(
     // The samples are two f32 channels per frame, capped by bytes so a valid-looking ask at a
     // high sample rate cannot exhaust memory.
     const MAX_RENDER_BYTES: usize = 2 * 1024 * 1024 * 1024;
-    let bytes = total.saturating_mul(2).saturating_mul(size_of::<f32>());
+    let start_frame =
+        range.map_or(0, |(start, _)| suhina_engine::frame_of_beat(&data.project, start, sample_rate) as usize);
+    let kept = total.saturating_sub(start_frame);
+    let bytes = kept.saturating_mul(2).saturating_mul(size_of::<f32>());
     if bytes > MAX_RENDER_BYTES {
         return Err(format!(
             "the export would be {:.1} GiB of samples; the cap is 2.0 GiB",
@@ -393,25 +393,25 @@ pub fn export_from_with_progress(
         return Err(EXPORT_CANCELLED.into());
     }
     let render_frames = total.saturating_add(latency);
-    let mut out = vec![0.0f32; render_frames * 2];
-    progress.begin_rendering(render_frames as u64);
-    let mut rendered = 0u64;
-    for block in out.chunks_mut(BLOCK_FRAMES * 2) {
+    let mut written = Vec::with_capacity(kept * 2);
+    let mut buffer = [0.0; BLOCK_FRAMES * 2];
+    progress.writing(&path);
+    progress.begin(ExportStage::Rendering, render_frames as u64, sample_rate);
+    let mut rendered = 0usize;
+    while rendered < render_frames {
         if progress.cancelled() {
             return Err(EXPORT_CANCELLED.into());
         }
+        let count = (render_frames - rendered).min(BLOCK_FRAMES);
+        let block = buffer.get_mut(..count * 2).ok_or("invalid render block")?;
         renderer.process(block);
-        rendered = rendered.saturating_add((block.len() / 2) as u64);
-        progress.rendered(rendered);
+        let skip = (start_frame + latency).saturating_sub(rendered).min(count);
+        if let Some(kept) = block.get(skip * 2..) {
+            written.extend_from_slice(kept);
+        }
+        rendered += count;
+        progress.rendered(rendered as u64);
     }
-
-    // The job's share of the render: the whole of it, or the samples from its start beat,
-    // dropped in place so no second buffer of the render's size is ever made.
-    let start_frame =
-        range.map_or(0, |(start, _)| suhina_engine::frame_of_beat(&data.project, start, sample_rate) as usize);
-    let skip = start_frame.saturating_add(latency).saturating_mul(2).min(out.len());
-    out.drain(..skip);
-    let mut written = out;
     if written.is_empty() {
         return Err("the range holds no audio between its beats".into());
     }
@@ -430,7 +430,7 @@ pub fn export_from_with_progress(
         return Err(EXPORT_CANCELLED.into());
     }
     let encoding_frames = (written.len() / 2) as u64;
-    progress.begin_encoding(encoding_frames);
+    progress.begin(ExportStage::Encoding, encoding_frames, sample_rate);
     let mut on_written = |fraction: f32| progress.encoded(fraction);
     let cancelled = || progress.cancelled();
     write::write_audio_file_with_progress(
@@ -467,6 +467,61 @@ pub fn export_from_with_progress(
         "misses": renderer.plugin_misses(),
         "warnings": warnings,
     }))
+}
+
+fn encoder(params: &Value, format: AudioFormat, title: &str) -> Result<AudioFileSpec, CommandError> {
+    let sample_rate = match Args::new(params).value("sampleRate") {
+        None => 48_000u64,
+        Some(n) => {
+            n.as_u64().filter(|rate| (8_000..=384_000).contains(rate)).ok_or("sampleRate must be 8000 to 384000")?
+        }
+    } as u32;
+
+    let depth = match Args::new(params).value("bitDepth").filter(|value| !value.is_null()).and_then(Value::as_str) {
+        Some(name) => BitDepth::from_name(name).ok_or_else(|| format!("{name} is not a bit depth; 32f, 24 or 16"))?,
+        None => match format {
+            AudioFormat::Wav => BitDepth::Float32,
+            AudioFormat::Flac => BitDepth::Pcm24,
+            AudioFormat::Ogg | AudioFormat::Mp3 => BitDepth::Float32,
+        },
+    };
+    if !format.has_depth() && Args::new(params).value("bitDepth").filter(|value| !value.is_null()).is_some() {
+        return Err(format!("bitDepth does not apply to {}", format.name()).into());
+    }
+    if format == AudioFormat::Flac && depth == BitDepth::Float32 {
+        return Err("flac is written at 24 or 16 bits, not 32f".into());
+    }
+
+    // The MP3 rate, the constant kbps or the variable quality; asked for only with mp3.
+    let mp3_rate = match Args::new(params).value("mp3Rate").filter(|value| !value.is_null()).and_then(Value::as_str) {
+        Some(name) => {
+            if format != AudioFormat::Mp3 {
+                return Err("mp3Rate goes with mp3".into());
+            }
+            Mp3Rate::from_name(name)
+                .ok_or_else(|| format!("{name} is not an mp3 rate; 128, 192, 256, 320, v0 or v2"))?
+        }
+        None => Mp3Rate::default(),
+    };
+
+    // Dither: on for a reduced depth unless the job says otherwise; not a thing at 32f.
+    let dither = match Args::new(params).value("dither") {
+        Some(Value::Bool(d)) => *d,
+        None => depth.is_reduced(),
+        Some(_) => return Err("dither must be a bool".into()),
+    };
+    if !depth.is_reduced() && dither {
+        return Err("dither does not apply at 32f".into());
+    }
+    Ok(AudioFileSpec {
+        format,
+        depth,
+        sample_rate,
+        dither,
+        seed: export_seed(params),
+        mp3_rate,
+        title: title.to_owned(),
+    })
 }
 
 /// The seed the dither's noise is made from: the export's `seed` parameter, or one hashed
@@ -591,6 +646,8 @@ impl Session {
     /// by the read, and no undo step is recorded.
     pub fn export_data(&mut self) -> ExportData {
         ExportData {
+            origins: self.queue_origins(),
+            imported_media: self.imported_media.clone(),
             implicit_tones: self.live.implicit_tones,
             project: self.project_as_heard(),
             warnings: self.plugins.take_export_notices(),
@@ -631,6 +688,8 @@ impl Session {
     fn export_data_as_known(&mut self) -> ExportData {
         let states = self.plugins.known_states();
         ExportData {
+            origins: self.queue_origins(),
+            imported_media: self.imported_media.clone(),
             implicit_tones: self.live.implicit_tones,
             project: self.with_states(&states),
             warnings: self.plugins.take_export_notices(),

@@ -1,581 +1,661 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! File › Export…: renders the mix to the audio file the user chose — the basic dialog of
-//! [`docs/spec/export.md`](../../docs/spec/export.md) › In the app: the file (typed or
-//! browsed), the format, the sample rate, the depth, normalize, dither and overwrite. The
-//! export itself is the shared `project.export` command, so the dialog only gathers its
-//! params; the source and range of the render matrix are the slices after this one.
+//! File › Export audio. Both sizes and the persistent queue use the same job, with a
+//! private selection of tracks, named mixes and ranges that never edits the arrangement.
 
-use std::path::Path;
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
-use egui::{Align2, Id, Key, Pos2, Rect, Sense, Ui, Vec2};
+use egui::{Align2, Id, Key, Rect, Sense, Ui, pos2, vec2};
 use serde_json::{Value, json};
+use suhina_engine::model::{Project, TrackId};
 use suhina_session::{ExportProgressSnapshot, ExportStage};
 
-use crate::app::project_dialog::{BUTTON, CloseChoice, LINE, SAVE_WIDTH, panel};
-use crate::kit::dialog;
-use crate::kit::theme::{self, PAD};
-use crate::kit::widgets::{self, button};
+use crate::app::project_dialog::{CloseChoice, panel};
+use crate::kit::{
+    controls, dialog, menu,
+    panel::{self as panels, Inks, Parts},
+    table, theme, widgets,
+};
 
-/// The formats the dialog offers, in its order; `From the file name` leaves `format` out, so
-/// the file name's extension decides, as the command does.
-const FORMATS: [(&str, Option<&str>); 5] = [
-    ("From the file name", None),
-    ("WAV", Some("wav")),
-    ("FLAC", Some("flac")),
-    ("Ogg Vorbis", Some("ogg")),
-    ("MP3", Some("mp3")),
-];
+mod output;
+mod presets;
+mod preview;
+mod queue;
+mod ranges;
+mod sources;
 
-/// The sample rates the dialog offers, in hertz.
-const SAMPLE_RATES: [u64; 4] = [44_100, 48_000, 88_200, 96_000];
+use output::Output;
+use preview::Preview;
+use queue::Queue;
+use ranges::{Clock, Range, Unit};
+use sources::{Source, Sources};
 
-/// The rates the MP3 encoder writes: MPEG 1's 32, 44.1 and 48 kHz.
-const MP3_SAMPLE_RATES: [u64; 3] = [32_000, 44_100, 48_000];
-
-/// The depths the dialog offers, with the words the command knows.
-const DEPTHS: [(&str, &str); 3] = [("32-bit float", "32f"), ("24-bit PCM", "24"), ("16-bit PCM", "16")];
-
-/// The MP3 rates the dialog offers, with the words the command knows: the constant ones in
-/// kbps and the two variable qualities, V0 the best and V2 the well-used middle.
-const MP3_RATES: [(&str, &str); 6] = [
-    ("320 kbps", "320"),
-    ("256 kbps", "256"),
-    ("192 kbps", "192"),
-    ("128 kbps", "128"),
-    ("VBR V0", "v0"),
-    ("VBR V2", "v2"),
-];
-
-/// How tall the progress bar is, and the room its row adds to the dialog while an export runs.
-const PROGRESS_BAR: f32 = 4.0;
-const PROGRESS_ROW: f32 = PROGRESS_BAR + 6.0;
-
-/// What the export dialog keeps between frames.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ExportDialog {
-    /// The file to write, as text; Browse… fills it from the system's dialog.
-    pub path: String,
-    /// An index into [`FORMATS`].
-    pub format: usize,
-    /// The sample rate chosen, in hertz. Kept as the rate, not as a place in a list, so a
-    /// format whose list is another (mp3's) keeps it where it can and comes back to it after.
-    pub rate: u64,
-    /// An index into [`MP3_RATES`].
-    pub mp3_rate: usize,
-    /// An index into [`DEPTHS`].
-    pub depth: usize,
-    pub normalize: bool,
-    pub dither: bool,
-    pub overwrite: bool,
-    /// The export is running on its worker: the dialog shows its progress, with Cancel and
-    /// Continue in background.
+    output: Output,
+    title: String,
+    date: String,
+    unsaved: bool,
+    matrix: bool,
+    inspector: bool,
+    unit: Unit,
+    clock: Clock,
+    sources: Sources,
+    ranges: Vec<Range>,
+    single: Source,
+    active: usize,
+    preview: Preview,
+    more_files: bool,
+    queue: Queue,
+    presets: presets::Presets,
+    pub(super) failure: Option<String>,
+    pub(super) started: Option<Instant>,
+    pub(super) stage_clock: Option<(Instant, u32)>,
+    pub(super) current_file: Option<String>,
     pub busy: bool,
-    /// The export's state reads are being gathered over the frames before its worker starts:
-    /// the progress shows Preparing, Continue in background hides the dialog while the gather
-    /// goes on, and Cancel (or the close button) cancels the gather.
     pub gathering: bool,
-    /// How far the running export got; only meaningful while `busy`.
     pub progress: ExportProgressSnapshot,
-    /// The file field takes the keys when the dialog appears.
     pub focus: bool,
 }
 
 impl ExportDialog {
-    /// A dialog for `path`, whose extension decides the format until the user picks one.
-    pub fn new(path: std::path::PathBuf) -> Self {
+    pub fn new(path: PathBuf) -> Self {
+        let clock = Clock::new(&Project::default(), 48000, None);
+        let title = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
         Self {
-            path: path.display().to_string(),
-            format: 0,
-            rate: 48_000,
-            mp3_rate: 0,
-            depth: 0,
-            normalize: false,
-            // The command's and the spec's default: dither is on for a reduced depth, and the
-            // checkbox only shows where it applies.
-            dither: true,
-            overwrite: false,
+            output: Output::new(&path, clock.rate),
+            title,
+            date: today(),
+            unsaved: false,
+            matrix: false,
+            inspector: false,
+            unit: Unit::Bars,
+            ranges: vec![Range::first(&clock)],
+            clock,
+            sources: Sources::default(),
+            single: Source::Main,
+            active: 0,
+            preview: Preview::default(),
+            more_files: false,
+            queue: Queue::default(),
+            presets: presets::Presets::default(),
+            failure: None,
+            started: None,
+            stage_clock: None,
+            current_file: None,
             busy: false,
             gathering: false,
             progress: ExportProgressSnapshot::default(),
             focus: true,
         }
     }
-
-    /// The format the export will run as: the one chosen, else the file name's extension's;
-    /// none when neither names one the command knows.
-    fn resolved_format(&self) -> Option<&'static str> {
-        if let Some((_, Some(name))) = FORMATS.get(self.format) {
-            return Some(name);
+    pub(super) fn opened(
+        &mut self,
+        project: &Project,
+        rate: u32,
+        selection: Option<[f64; 2]>,
+        tracks: &[TrackId],
+        unsaved: bool,
+        fresh: bool,
+    ) {
+        self.clock = Clock::new(project, rate, selection);
+        self.unsaved = unsaved;
+        self.sources.capture(project, tracks);
+        self.date = today();
+        self.queue.load();
+        self.queue.open = false;
+        self.queue.edit = None;
+        self.failure = None;
+        self.preview = Preview::default();
+        self.started = None;
+        if fresh {
+            let folder = PathBuf::from(&self.output.folder);
+            self.output = Output::new(&folder.join(&self.output.file), self.clock.rate);
         }
-        let ext = Path::new(self.path.trim()).extension()?.to_str()?.to_ascii_lowercase();
-        ["wav", "flac", "ogg", "mp3"].into_iter().find(|known| *known == ext.as_str())
-    }
-
-    /// The sample rates offered for the format: MP3 takes the rates its encoder writes, the
-    /// others the dialog's own list.
-    fn rates(&self) -> &'static [u64] {
-        if self.resolved_format() == Some("mp3") { &MP3_SAMPLE_RATES } else { &SAMPLE_RATES }
-    }
-
-    /// The rate the export runs at: the one chosen when the format's list has it, else the
-    /// list's nearest (the lower on a tie), so 96 000 becomes mp3's 48 000.
-    fn sample_rate(&self) -> u64 {
-        let rates = self.rates();
-        if rates.contains(&self.rate) {
-            return self.rate;
+        if fresh || !self.matrix {
+            self.ranges = vec![Range::first(&self.clock)];
+            self.active = 0;
+        } else {
+            for range in &mut self.ranges {
+                range.refresh_whole(&self.clock);
+            }
         }
-        rates.iter().copied().min_by_key(|hz| hz.abs_diff(self.rate)).unwrap_or(48_000)
-    }
-
-    /// The depth the export will run at, when the format takes one: ogg and mp3 do not.
-    fn resolved_depth(&self) -> Option<&'static str> {
-        match self.resolved_format() {
-            Some("ogg") | Some("mp3") => None,
-            _ => Some(DEPTHS[self.depth].1),
+        if fresh {
+            // Reserve nothing. A late conflict is checked again by the worker.
+            let folder = Path::new(&self.output.folder);
+            let reserved = self.queue.reserved(None);
+            let free = |name: &str| {
+                let p = folder.join(name);
+                !reserved.contains(&p.to_string_lossy().to_lowercase()) && matches!(p.try_exists(), Ok(false))
+            };
+            if !free(&self.output.file)
+                && let Some(name) = (2..=1024).map(|i| format!("{} ({i}).wav", self.title)).find(|n| free(n))
+            {
+                self.output.file = name;
+            }
+            self.open_default_preset(project);
         }
     }
-
-    /// Whether the depth reduces the mix to PCM, so dither applies and is asked for.
-    fn dither_applies(&self) -> bool {
-        self.resolved_depth().is_some_and(|depth| depth != "32f")
+    #[cfg(test)]
+    pub(super) fn format(&self) -> String {
+        self.output
+            .settings(false)
+            .ok()
+            .and_then(|v| v["formats"][0]["format"].as_str().map(str::to_owned))
+            .unwrap_or_default()
     }
 
-    /// A file picked from the system's dialog: the file field takes it, and the format and the
-    /// depth follow the picked file's extension, the way the Format row's own choice would —
-    /// the picked file names the format, and a flac cannot take the float depth (the command's
-    /// own default for it is 24). An extension neither the format row nor the command knows
-    /// leaves both as they stand, for the command to refuse in its own words.
+    #[cfg(test)]
+    pub(super) fn file_path(&self) -> String {
+        Path::new(&self.output.folder).join(&self.output.file).display().to_string().replace('\\', "/")
+    }
     pub fn accept_pick(&mut self, path: &Path) {
-        self.path = path.display().to_string();
-        let Some(ext) = Path::new(&self.path).extension().and_then(|ext| ext.to_str()) else { return };
-        let ext = ext.to_ascii_lowercase();
-        let Some((index, _)) = FORMATS.iter().enumerate().find(|(_, (_, known))| *known == Some(ext.as_str())) else {
-            return;
-        };
-        self.format = index;
-        if ext == "flac" && self.depth == 0 {
-            self.depth = 1;
-        }
+        self.output.pick(path, self.matrix);
+    }
+    pub(super) fn folder(&self) -> &str {
+        self.queue.edit.as_ref().map_or(&self.output, |e| &e.output).folder.as_str()
+    }
+    pub(super) fn pick_folder(&mut self, path: &Path) {
+        self.queue.edit.as_mut().map_or(&mut self.output, |e| &mut e.output).folder = path.display().to_string();
+    }
+    pub(super) fn queue_result(&mut self, result: Value) {
+        self.queue.receive(result);
+        self.queue.open = true;
+        self.preview = Preview::default();
+        self.failure = None;
+    }
+    pub(super) fn invalidate(&mut self) {
+        self.preview = Preview::default();
     }
 
-    /// Why the export would be refused as the settings stand, shown in the dialog's note
-    /// before the click; the command refuses with its own texts.
-    fn refusal(&self) -> Option<&'static str> {
-        if self.resolved_format() == Some("flac") && self.depth == 0 {
-            return Some("flac is written at 24 or 16 bits, not 32f");
+    fn switch(&mut self) {
+        if self.matrix {
+            if let Some(column) = self.ranges.get(self.active)
+                && let Some(source) = column.cells.first()
+            {
+                self.single = *source;
+            }
+            self.output.compact();
+        } else {
+            if self.ranges.len() == 1
+                && let Some(column) = self.ranges.first_mut()
+                && column.cells.len() <= 1
+            {
+                column.cells = BTreeSet::from([self.single]);
+            }
+            self.output.enter_matrix();
         }
-        None
-    }
-
-    /// The job the dialog's settings make, when the file is named at all.
-    fn job(&self) -> Option<ExportJob> {
-        let path = Path::new(self.path.trim());
-        (!path.as_os_str().is_empty()).then(|| ExportJob {
-            path: path.to_path_buf(),
-            format: FORMATS[self.format].1,
-            sample_rate: self.sample_rate(),
-            bit_depth: self.resolved_depth(),
-            mp3_rate: (self.resolved_format() == Some("mp3")).then(|| MP3_RATES[self.mp3_rate].1),
-            normalize: self.normalize,
-            // Asked for only when the depth takes it; left out, the command's default is the
-            // same: on for a reduced depth, off at 32f.
-            dither: self.dither_applies().then_some(self.dither),
-            overwrite: self.overwrite,
-        })
+        self.matrix = !self.matrix;
+        self.inspector = false;
+        self.invalidate();
     }
 }
 
-/// The export the dialog gathered: the pieces `project.export` takes, with the ones its own
-/// defaults already carry left out.
+fn today() -> String {
+    suhina_session::backup::file_stamp_now().chars().take(10).collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportJob {
-    pub path: std::path::PathBuf,
-    pub format: Option<&'static str>,
-    pub sample_rate: u64,
-    pub bit_depth: Option<&'static str>,
-    /// The MP3 rate, asked for only with mp3.
-    pub mp3_rate: Option<&'static str>,
-    pub normalize: bool,
-    /// `Some(checked)` when the depth takes dither, `None` where the command takes no `dither`.
-    pub dither: Option<bool>,
-    pub overwrite: bool,
+    pub command: &'static str,
+    pub params: Value,
 }
-
-impl ExportJob {
-    /// The command's params.
-    pub fn params(&self) -> Value {
-        let mut params = json!({
-            "path": self.path.display().to_string(),
-            "sampleRate": self.sample_rate,
-        });
-        if let Some(format) = self.format {
-            params["format"] = json!(format);
-        }
-        if let Some(rate) = self.mp3_rate {
-            params["mp3Rate"] = json!(rate);
-        }
-        if let Some(depth) = self.bit_depth {
-            params["bitDepth"] = json!(depth);
-        }
-        if let Some(dither) = self.dither {
-            params["dither"] = json!(dither);
-        }
-        if self.normalize {
-            params["normalize"] = json!(true);
-        }
-        if self.overwrite {
-            params["overwrite"] = json!(true);
-        }
-        params
-    }
-}
-
-/// What the user did with the export dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExportChoice {
-    /// Export with the settings the dialog shows.
     Export(ExportJob),
-    /// Browse… beside the file: the system's dialog for it; the dialog stays.
     Browse,
-    /// Cancel the running export (or close an idle dialog).
+    BrowseFolder,
+    Relink(u64, Vec<String>),
     Cancel,
-    /// Continue the running export in the background: the dialog closes and the worker goes on.
     Background,
 }
-
 impl CloseChoice for ExportChoice {
     fn close() -> Self {
-        ExportChoice::Cancel
+        Self::Cancel
     }
 }
 
-/// Draws the export dialog over `area`. Returns what was chosen, or `None` while it stays open.
-pub fn show_export(ui: &Ui, area: Rect, state: &mut ExportDialog) -> Option<ExportChoice> {
-    let style_class = dialog::enter("export");
+fn field(ui: &mut Ui, label: &str, value: &mut String, width: f32) -> egui::Response {
+    let id = ui.scope_id().with(("export-field", label));
+    let r = widgets::text_input(
+        ui,
+        egui::TextEdit::singleline(value).id(id).desired_width(width).font(theme::ui_font(theme::TEXT_SMALL)),
+    );
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), label));
+    r
+}
+
+fn item(ui: &mut Ui, text: &str, on: bool) -> bool {
+    let clicked = menu::item(ui, text, on).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
+fn combo<T>(
+    ui: &mut Ui,
+    label: &str,
+    shown: &str,
+    width: f32,
+    contents: impl FnOnce(&mut Ui) -> Option<T>,
+) -> Option<T> {
+    let text = egui::RichText::new(shown).font(theme::ui_font(theme::TEXT_SMALL));
+    let response = widgets::combo_box(
+        ui,
+        egui::ComboBox::from_id_salt(label).selected_text(text).width(width).truncate(),
+        contents,
+    );
+    response
+        .response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), format!("{label} {shown}")));
+    response.inner.flatten()
+}
+
+fn duration(seconds: f64) -> String {
+    if seconds > 0.0 && seconds < 0.001 {
+        return "<1 ms".into();
+    }
+    let millis = (seconds * 1000.0).round() as u64;
+    format!("{}:{:02}.{:03}", millis / 60000, millis / 1000 % 60, millis % 1000)
+}
+
+pub fn show_export(ui: &Ui, area: Rect, state: &mut ExportDialog, project: &Project) -> Option<ExportChoice> {
+    let style = dialog::enter("export");
     crate::kit::floating::area(ui.ctx(), Id::unique("export-dialog"), crate::kit::floating::Kind::Own)
         .order(egui::Order::Foreground)
         .fixed_pos(area.min)
         .show(ui.ctx(), |ui| {
-            // The sheet's generic `button` and `text-input` rules reach the dialog's own widgets.
-            let mut styled_ui = style_class.ui(ui);
-            let ui = &mut *styled_ui;
-            ui.set_min_size(area.size());
-            draw_export(ui, &style_class, area, state)
+            let mut styled = style.ui(ui);
+            styled.set_min_size(area.size());
+            state.draw(&mut styled, &style, area, project)
         })
         .inner
 }
 
-fn draw_export(
-    ui: &mut Ui,
-    dialog: &crate::kit::element::Entered,
-    area: Rect,
-    state: &mut ExportDialog,
-) -> Option<ExportChoice> {
-    let mut closed: Option<ExportChoice> = None;
-    // Title row, then file, format, rate, depth, the mp3 rate when the format is mp3, the
-    // checkboxes, the note (and the progress bar while an export runs), and the buttons.
-    let mp3 = state.resolved_format() == Some("mp3");
-    let busy = state.busy;
-    let enabled = !busy;
-    let mut rows = if mp3 { 7.0 * LINE + LINE + 4.0 } else { 7.0 * LINE };
-    if busy {
-        rows += PROGRESS_ROW;
-    }
-    let size = Vec2::new(SAVE_WIDTH, rows + PAD + dialog::BUTTON_HEIGHT);
-    let panel = panel(ui, dialog, area, size, "Export audio", &mut closed);
-    let painter = ui.painter_at(area);
-    let small = theme::ui_font(theme::TEXT_SMALL);
-    let label_width = 76.0;
-    let mut y = panel.top();
-    let mut entered = false;
-    let (caption, hint, fault) =
-        (crate::kit::element::caption_ink(), crate::kit::element::hint_ink(), crate::kit::element::error_ink());
-
-    // The file, with Browse… beside it.
-    let file_row = Rect::from_min_size(Pos2::new(panel.left(), y), Vec2::new(panel.width(), LINE));
-    widgets::text_in(&painter, file_row, Align2::LEFT_CENTER, "File", small.clone(), caption);
-    let browse =
-        Rect::from_min_size(Pos2::new(file_row.right() - 64.0, file_row.top() + 1.0), Vec2::new(64.0, BUTTON.y));
-    let browse_cell = widgets::cell(ui, browse, enabled);
-    let browse_clicked = button(&browse_cell, &painter, browse, "Browse…", "Browse for the file to export to");
-    let input = Rect::from_min_max(
-        Pos2::new(file_row.left() + label_width, file_row.top()),
-        Pos2::new(browse.left() - 4.0, file_row.bottom()),
-    );
-    let focus = std::mem::take(&mut state.focus);
-    let mut file_cell = widgets::cell(ui, input, enabled);
-    let edit = file_cell.put(input, egui::TextEdit::singleline(&mut state.path).font(small.clone()));
-    edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, "File to export to"));
-    if focus && enabled {
-        edit.request_focus();
-    }
-    entered |= enabled && edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-    y += LINE + 4.0;
-
-    // A label on the left; the widget goes over the rest of the row, in a scoped `Ui`.
-    let label_row = |y: &mut f32, label: &str| {
-        let whole = Rect::from_min_size(Pos2::new(panel.left(), *y), Vec2::new(panel.width(), LINE));
-        widgets::text_in(&painter, whole, Align2::LEFT_CENTER, label, small.clone(), caption);
-        let widget = Rect::from_min_max(
-            Pos2::new(whole.left() + label_width, whole.top() + 1.0),
-            Pos2::new(whole.left() + label_width + 170.0, whole.bottom() - 1.0),
-        );
-        *y += LINE + 4.0;
-        widget
-    };
-
-    // The format, whose choice decides the depth's and dither's rows.
-    let format_at = label_row(&mut y, "Format");
-    let shown = FORMATS[state.format].0;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(format_at), |ui| {
-        if !enabled {
-            ui.disable();
-        }
-        let response = widgets::combo_box(
-            ui,
-            egui::ComboBox::from_id_salt("export-format")
-                .selected_text(egui::RichText::new(shown).font(small.clone()))
-                .width(170.0),
-            |ui| {
-                for (index, (name, ext)) in FORMATS.iter().enumerate() {
-                    if enabled && crate::kit::menu::item(ui, name, state.format == index).clicked() {
-                        ui.close();
-                        state.format = index;
-                        // The file name follows the choice, as the spec's dialog does; from
-                        // the file name it does not touch it. And flac cannot take the float
-                        // depth: the command's own default for it is 24.
-                        if let Some(ext) = ext.as_deref() {
-                            state.path = with_extension(&state.path, ext);
-                            if ext == "flac" && state.depth == 0 {
-                                state.depth = 1;
-                            }
-                        }
-                    }
-                }
-            },
-        )
-        .response;
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, format!("Format {shown}")));
-    });
-
-    // The sample rate; mp3 offers the rates its encoder writes.
-    let rate_at = label_row(&mut y, "Sample rate");
-    let rates = state.rates();
-    let rate = state.sample_rate();
-    let rate_shown = format!("{rate} Hz");
-    let mut chosen_rate = state.rate;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rate_at), |ui| {
-        if !enabled {
-            ui.disable();
-        }
-        let response = widgets::combo_box(
-            ui,
-            egui::ComboBox::from_id_salt("export-rate")
-                .selected_text(egui::RichText::new(&rate_shown).font(small.clone()))
-                .width(170.0),
-            |ui| {
-                for hz in rates {
-                    if enabled && crate::kit::menu::item(ui, &format!("{hz} Hz"), rate == *hz).clicked() {
-                        chosen_rate = *hz;
-                        ui.close();
-                    }
-                }
-            },
-        )
-        .response;
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, format!("Sample rate {rate_shown}"))
-        });
-    });
-    state.rate = chosen_rate;
-
-    // The depth; ogg and mp3 take none, so their row says why and holds nothing.
-    let depth_at = label_row(&mut y, "Bit depth");
-    let depth = DEPTHS[state.depth];
-    if let Some(format) = state.resolved_format()
-        && matches!(format, "ogg" | "mp3")
-    {
-        let why = if format == "mp3" { "mp3 takes no bit depth" } else { "ogg takes no bit depth" };
-        widgets::text_in(&painter, depth_at, Align2::LEFT_CENTER, why, small.clone(), hint);
-    } else {
-        let depth_shown = depth.0;
-        let mut chosen_depth = state.depth;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(depth_at), |ui| {
-            if !enabled {
-                ui.disable();
-            }
-            let response = widgets::combo_box(
-                ui,
-                egui::ComboBox::from_id_salt("export-depth")
-                    .selected_text(egui::RichText::new(depth_shown).font(small.clone()))
-                    .width(170.0),
-                |ui| {
-                    for (index, (name, _)) in DEPTHS.iter().enumerate() {
-                        if enabled && crate::kit::menu::item(ui, name, state.depth == index).clicked() {
-                            chosen_depth = index;
-                            ui.close();
-                        }
-                    }
-                },
-            )
-            .response;
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, format!("Bit depth {depth_shown}"))
-            });
-        });
-        state.depth = chosen_depth;
-    }
-
-    // The mp3 rate: the constant bitrates and the two variable qualities, only with mp3.
-    if mp3 {
-        let mp3_at = label_row(&mut y, "MP3 rate");
-        let mp3_shown = MP3_RATES[state.mp3_rate.min(MP3_RATES.len() - 1)].0;
-        let mut chosen_mp3 = state.mp3_rate;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(mp3_at), |ui| {
-            if !enabled {
-                ui.disable();
-            }
-            let response = widgets::combo_box(
-                ui,
-                egui::ComboBox::from_id_salt("export-mp3-rate")
-                    .selected_text(egui::RichText::new(mp3_shown).font(small.clone()))
-                    .width(170.0),
-                |ui| {
-                    for (index, (name, _)) in MP3_RATES.iter().enumerate() {
-                        if enabled && crate::kit::menu::item(ui, name, state.mp3_rate == index).clicked() {
-                            chosen_mp3 = index;
-                            ui.close();
-                        }
-                    }
-                },
-            )
-            .response;
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, format!("MP3 rate {mp3_shown}"))
-            });
-        });
-        state.mp3_rate = chosen_mp3;
-    }
-
-    // Normalize, dither and overwrite on one row; dither grays out where the depth takes none.
-    let checks = Rect::from_min_size(Pos2::new(panel.left(), y), Vec2::new(panel.width(), LINE));
-    let at = |left: f32, width: f32| {
-        Rect::from_min_size(Pos2::new(checks.left() + left, checks.top() + 1.0), Vec2::new(width, LINE - 2.0))
-    };
-    let check = |ui: &mut Ui, rect: Rect, label: (&str, &str), on: bool, enabled: bool| {
-        let cell = widgets::cell(ui, rect, enabled);
-        crate::kit::widgets::check_box_named(
-            &cell,
-            &painter,
-            rect,
-            egui::Id::unique(("export-check", label.0)),
-            label,
-            on,
-        )
-        .clicked()
-    };
-    if check(ui, at(0.0, 96.0), ("Normalize", "Normalize"), state.normalize, enabled) {
-        state.normalize = !state.normalize;
-    }
-    let dither_applies = state.dither_applies();
-    let dither_label = if dither_applies { "Dither" } else { "Dither does not apply" };
-    if check(ui, at(100.0, 84.0), ("Dither", dither_label), dither_applies && state.dither, dither_applies && enabled) {
-        state.dither = !state.dither;
-    }
-    if check(ui, at(188.0, 120.0), ("Overwrite", "Overwrite"), state.overwrite, enabled) {
-        state.overwrite = !state.overwrite;
-    }
-    y += LINE + 8.0;
-
-    // What the export will run as, or why it will not; while it runs, how far it got.
-    let note = Rect::from_min_size(Pos2::new(panel.left(), y), Vec2::new(panel.width(), LINE));
-    let path = Path::new(state.path.trim());
-    let empty = path.as_os_str().is_empty();
-    let (text, color, fraction) = if state.busy {
-        let (text, fraction) = busy_text(state);
-        (text, hint, Some(fraction))
-    } else if let Some(said) = state.refusal().filter(|_| !empty) {
-        (said.to_string(), fault, None)
-    } else if empty {
-        ("Name the file to write".to_string(), hint, None)
-    } else if state.resolved_format().is_none() {
-        ("The file name decides: .wav, .flac, .ogg or .mp3".to_string(), hint, None)
-    } else if path.exists() && !state.overwrite {
-        (format!("{} is there already; overwrite replaces it", path.display()), fault, None)
-    } else {
-        let format = state.resolved_format().unwrap_or_default();
-        let rate = state.sample_rate();
-        let what = if state.resolved_depth().is_some() {
-            format!(", {}", DEPTHS[state.depth].0)
-        } else if format == "mp3" {
-            format!(", {}", MP3_RATES[state.mp3_rate].0)
+impl ExportDialog {
+    fn draw(
+        &mut self,
+        ui: &mut Ui,
+        style: &crate::kit::element::Entered,
+        area: Rect,
+        p: &Project,
+    ) -> Option<ExportChoice> {
+        let mut closed: Option<ExportChoice> = None;
+        let size = if self.presets.open {
+            vec2(464.0, 378.0)
+        } else if self.matrix || self.queue.open {
+            vec2(1070.0, 688.0)
         } else {
-            String::new()
+            vec2(708.0, 450.0)
         };
-        (format!("{} at {} Hz{}", format.to_uppercase(), rate, what), hint, None)
-    };
-    widgets::text_in(&painter, note, Align2::LEFT_CENTER, &text, small, color);
-    let note_response = ui.interact(note, Id::unique("export-note"), Sense::hover());
-    note_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
-    if let Some(fraction) = fraction {
-        let fraction = fraction.clamp(0.0, 1.0);
-        let bar =
-            Rect::from_min_size(Pos2::new(panel.left(), note.bottom() + 2.0), Vec2::new(panel.width(), PROGRESS_BAR));
-        let percent = (fraction * 100.0).floor() as u32;
-        let response = ui.interact(bar, Id::unique("export-progress"), Sense::hover());
-        response.widget_info(|| {
+        let inside = panel(ui, style, area, size, "Export audio", &mut closed);
+        if !inside.is_positive() {
+            return None;
+        }
+        let escaped = ui.input(|i| i.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(ui.ctx());
+        if escaped || closed.is_some() {
+            if self.busy && !self.gathering {
+                return Some(ExportChoice::Background);
+            }
+            if escaped && self.presets.open {
+                self.presets.open = false;
+                return None;
+            }
+            if escaped && !self.busy && self.queue.open {
+                if self.queue.edit.take().is_none() {
+                    self.queue.open = false;
+                }
+                return None;
+            }
+            return Some(ExportChoice::Cancel);
+        }
+        if self.queue.poll(ui.ctx(), self.busy) {
+            self.invalidate();
+        }
+        let editing = self.queue.edit.is_some();
+        let queue = self.queue.open && !editing;
+        let inks = Inks::read("export");
+        let mut parts = Parts::new(inside, 32.0, if self.busy { 72.0 } else { 58.0 }, 356.0);
+        if !queue && !self.presets.open {
+            parts = parts.inspector(if self.matrix || editing { 310.0 } else { 292.0 });
+        }
+        let painter = ui.painter_at(inside);
+        parts.lines(&painter, inks.line);
+        let mut choice = None;
+        let mut body = widgets::cell(ui, inside, !self.busy);
+        body.set_clip_rect(inside.intersect(ui.clip_rect()));
+        let before = (self.queue.open, self.queue.edit.is_some(), self.matrix, self.presets.open);
+        self.toolbar(&mut body, &parts, &inks);
+        if before != (self.queue.open, self.queue.edit.is_some(), self.matrix, self.presets.open) {
+            ui.ctx().request_repaint();
+            return None;
+        }
+        if self.presets.open {
+            self.preset_panel(&mut body, &parts, &inks, p);
+            return None;
+        }
+        if queue {
+            panels::pane(&mut body, parts.middle.shrink(6.0), "queue", 285.0, |ui| {
+                choice = self.queue.rows(ui, &inks);
+            });
+        } else {
+            let settings_only = parts.detail.is_none() && self.inspector;
+            if !settings_only {
+                panels::pane(&mut body, parts.middle.shrink(6.0), "export-ranges", 342.0, |ui| {
+                    if let Some(edit) = self.queue.edit.as_ref() {
+                        controls::heading(ui, &format!("Job {} · Captured audio", edit.id));
+                        controls::note(ui, "Changing output settings keeps the captured project and sources.");
+                        self.preview.show(ui, &mut self.more_files, &inks);
+                        return;
+                    }
+                    if !self.matrix {
+                        self.sources.compact(ui, &mut self.single);
+                        controls::separator(ui);
+                    }
+                    if let Some(range) = self.ranges.get_mut(self.active) {
+                        range.editor(ui, p, &self.clock, &mut self.unit, &inks);
+                        if self.matrix {
+                            range.markers(ui, p);
+                        }
+                    }
+                    if self.matrix {
+                        self.sources.matrix(ui, &self.clock, &mut self.ranges, &mut self.active, &inks);
+                    } else {
+                        self.output.processing(ui, self.single != Source::Main);
+                    }
+                });
+            }
+            if let Some(pane) = parts.detail.or_else(|| settings_only.then_some(parts.middle)) {
+                panels::pane(&mut body, pane.shrink(6.0), "export-inspector", 249.0, |ui| {
+                    let output = self.queue.edit.as_mut().map_or(&mut self.output, |e| &mut e.output);
+                    choice = output.inspector(ui, self.matrix || editing, &mut self.focus);
+                    if self.matrix || editing {
+                        output.processing(ui, true);
+                    }
+                    if !editing || settings_only {
+                        self.preview.show(ui, &mut self.more_files, &inks);
+                    }
+                });
+            }
+            if !self.busy {
+                self.refresh(p, ui.ctx());
+            }
+        }
+        if editing != self.queue.edit.is_some() {
+            self.invalidate();
+            ui.ctx().request_repaint();
+            return None;
+        }
+        self.footer(ui, parts.status, &inks).or(choice)
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui, parts: &Parts, inks: &Inks) {
+        let mut top = ui.new_child(widgets::centered_row(parts.top));
+        let ui = &mut top;
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if self.presets.open {
+                if controls::button(ui, "Back to export").clicked() {
+                    self.presets.open = false;
+                }
+            } else if self.queue.open {
+                if self.queue.edit.is_some() {
+                    if controls::button(ui, "Back to queue").clicked() {
+                        self.queue.edit = None;
+                        self.invalidate();
+                    }
+                } else if controls::button(ui, "Back to export").clicked() {
+                    self.queue.open = false;
+                    self.invalidate();
+                }
+            } else {
+                let text = if self.matrix { "Single file" } else { "Render matrix…" };
+                if controls::button(ui, text).clicked() {
+                    self.switch();
+                }
+                if controls::button_named(ui, &format!("Queue · {}", self.queue.jobs.len()), "Render queue").clicked()
+                {
+                    self.queue.open = true;
+                    self.queue.load();
+                }
+                if controls::button(ui, "Presets…").clicked() {
+                    self.presets.open = true;
+                    self.presets.error.clear();
+                    self.presets.removing = false;
+                }
+            }
+            if !self.presets.open
+                && parts.detail.is_none()
+                && (!self.queue.open || self.queue.edit.is_some())
+                && controls::button(ui, if self.inspector { "Sources" } else { "Settings" }).clicked()
+            {
+                self.inspector = !self.inspector;
+            }
+            let mut label = if self.presets.open {
+                "Export presets".into()
+            } else if self.queue.open {
+                "Render queue".into()
+            } else if self.unsaved {
+                format!("{} · Unsaved", self.title)
+            } else {
+                self.title.clone()
+            };
+            if !self.presets.open
+                && !self.queue.open
+                && let Some(name) = &self.presets.applied
+            {
+                label.push_str(" · ");
+                label.push_str(name);
+            }
+            let rect = ui.available_rect_before_wrap();
+            widgets::text_in(
+                ui.painter(),
+                rect,
+                Align2::LEFT_CENTER,
+                &label,
+                theme::ui_font(theme::TEXT),
+                inks.primary,
+            );
+        });
+    }
+
+    fn footer(&mut self, ui: &mut Ui, area: Rect, inks: &Inks) -> Option<ExportChoice> {
+        use dialog::Action;
+        let area = area.shrink2(vec2(2.0, 4.0));
+        let note = Rect::from_min_size(area.min, vec2(area.width(), 21.0));
+        let painter = ui.painter_at(area);
+        let queue = self.queue.open && self.queue.edit.is_none();
+        let compact = area.width() < 315.0;
+        let mut buttons = vec![Action::new("Cancel", "Cancel exporting").wide(if compact { 54.0 } else { 64.0 })];
+        let count = self.preview.files().map_or(0, |f| f.paths.len());
+        let title = if self.queue.edit.is_some() {
+            "Save changes".into()
+        } else if self.matrix {
+            format!("Export {count} file{}", if count == 1 { "" } else { "s" })
+        } else {
+            "Export".into()
+        };
+        let mut enabled = true;
+        if self.busy {
+            buttons.push(Action::new("Continue in background", "Continue in background").wide(150.0));
+            self.progress_row(ui, note, inks);
+        } else {
+            let mut status = note;
+            let mut text = if queue {
+                format!("{} job{}", self.queue.jobs.len(), if self.queue.jobs.len() == 1 { "" } else { "s" })
+            } else {
+                self.preview.message()
+            };
+            let mut color = inks.primary;
+            if queue {
+                buttons.push(Action::new("Refresh", "Refresh queue").wide(74.0));
+                buttons.push(Action::new("Render queue", "Render queued jobs"));
+            } else {
+                enabled = self.preview.ready();
+                if !enabled {
+                    color = inks.warning;
+                }
+                if let Some(files) = self.preview.files()
+                    && (files.exists > 0 || files.reserved > 0)
+                {
+                    let suffix = files.free_suffix;
+                    let conflict = files.reserved > 0;
+                    let mut right = note.right();
+                    if !conflict {
+                        let rect = Rect::from_min_size(pos2(right - 84.0, note.top()), vec2(84.0, 21.0));
+                        let word = if self.preview.replace { "Undo replace" } else { "Replace" };
+                        if widgets::button_with_id(ui, &painter, rect, Id::unique("replace"), word, word, false)
+                            .clicked()
+                        {
+                            self.preview.replace = !self.preview.replace;
+                        }
+                        right -= 90.0;
+                    }
+                    if let Some(n) = suffix {
+                        let rect = Rect::from_min_size(pos2(right - 84.0, note.top()), vec2(84.0, 21.0));
+                        if widgets::button_with_id(
+                            ui,
+                            &painter,
+                            rect,
+                            Id::unique("keep"),
+                            "Keep both",
+                            "Keep both",
+                            false,
+                        )
+                        .clicked()
+                        {
+                            self.keep_both(n);
+                        }
+                        right -= 90.0;
+                    }
+                    status.max.x = right;
+                }
+                if self.queue.edit.is_none() {
+                    buttons.push(
+                        Action::new(if compact { "Queue" } else { "Add to queue" }, "Add to queue").wide(if compact {
+                            55.0
+                        } else {
+                            94.0
+                        }),
+                    );
+                }
+                buttons.push(
+                    Action::new(
+                        &title,
+                        if !self.matrix && self.queue.edit.is_none() { "Export the mix to the file" } else { &title },
+                    )
+                    .wide(110.0),
+                );
+            }
+            if let Some(error) = self.failure.as_ref() {
+                text.clone_from(error);
+                color = inks.error;
+            }
+            widgets::text_in(&painter, status, Align2::LEFT_CENTER, &text, theme::ui_font(theme::TEXT_SMALL), color);
+            let note = ui.interact(status, Id::unique("export-summary"), Sense::hover());
+            note.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+            note.on_hover_text(text);
+        }
+        let clicked = dialog::action_controls(area, &buttons, |i, rect, action| {
+            let child = widgets::cell(ui, rect, i == 0 || enabled);
+            widgets::button_with_id(
+                &child,
+                child.painter(),
+                rect,
+                Id::unique(("export-action", action.label)),
+                action.text,
+                action.label,
+                enabled && i + 1 == buttons.len(),
+            )
+            .clicked()
+        });
+        if clicked == Some(0) {
+            return Some(ExportChoice::Cancel);
+        }
+        if self.busy {
+            return clicked.map(|_| ExportChoice::Background);
+        }
+        if queue {
+            if clicked == Some(1) {
+                self.queue.load();
+                self.failure = None;
+                return None;
+            }
+            return clicked.map(|_| ExportChoice::Export(ExportJob { command: "queue.run", params: json!({}) }));
+        }
+        let shortcut = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Enter));
+        if (clicked.is_none() && !shortcut) || !self.preview.ready() {
+            return None;
+        }
+        let job = if self.queue.edit.is_some() {
+            "queue.edit"
+        } else if clicked == Some(1) {
+            "queue.add"
+        } else {
+            "project.export"
+        };
+        let mut params = self.preview.request.clone();
+        params["overwrite"] = json!(self.preview.replace);
+        self.preview.replace = false;
+        Some(ExportChoice::Export(ExportJob { command: job, params }))
+    }
+
+    fn progress_row(&self, ui: &Ui, note: Rect, inks: &Inks) {
+        let painter = ui.painter_at(ui.clip_rect());
+        let (text, fraction) = busy_text(self);
+        let label = ui.interact(note, Id::unique("export-note"), Sense::hover());
+        label.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+        let elapsed = self.started.map_or(0.0, |s| s.elapsed().as_secs_f64());
+        let phase = self.stage_clock.map(|(start, rate)| (start.elapsed().as_secs_f64(), rate));
+        let timing = if let Some((seconds, rate)) = phase
+            && seconds > 0.0
+            && fraction > 0.0
+            && fraction < 1.0
+        {
+            let eta = seconds * (1.0 / f64::from(fraction) - 1.0);
+            let speed = self.progress.done as f64 / f64::from(rate) / seconds;
+            format!("  ·  {} elapsed  ·  {} left in stage  ·  {speed:.2}×", duration(elapsed), duration(eta))
+        } else {
+            format!("  ·  {} elapsed", duration(elapsed))
+        };
+        widgets::text_in(
+            &painter,
+            note,
+            Align2::LEFT_CENTER,
+            &format!("{text}{timing}"),
+            theme::ui_font(theme::TEXT_SMALL),
+            inks.primary,
+        );
+        let bar = Rect::from_min_size(note.left_bottom(), vec2(note.width(), 4.0));
+        ui.interact(bar, Id::unique("export-progress"), Sense::hover()).widget_info(|| {
             let mut info = egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, "Export progress");
-            info.value = Some(f64::from(percent));
+            info.value = Some(f64::from(self.progress.percent()));
             info
         });
-        // `progress` (its background and radius) and `progress-fill` (its background) style the bar.
         let track = crate::kit::element::PROGRESS.enter();
-        let radius = track.radius_or(0.0);
-        painter.rect_filled(bar, radius, track.background());
-        let fill = crate::kit::element::PROGRESS_FILL.enter().background();
+        painter.rect_filled(bar, track.radius_or(0.0), track.background());
         painter.rect_filled(
-            Rect::from_min_size(bar.min, Vec2::new(bar.width() * fraction, PROGRESS_BAR)),
-            radius,
-            fill,
+            Rect::from_min_size(bar.min, vec2(bar.width() * fraction, bar.height())),
+            track.radius_or(0.0),
+            crate::kit::element::PROGRESS_FILL.enter().background(),
         );
-        drop(track);
+        if let Some(file) = &self.current_file {
+            table::path_cell(
+                ui,
+                &painter,
+                note.translate(vec2(0.0, 26.0)),
+                Id::unique("current-output"),
+                file,
+                theme::ui_font(theme::TEXT_SMALL),
+                inks.secondary,
+            );
+        }
     }
-
-    // While the export runs the dialog offers Cancel and Continue in background; an idle form
-    // offers Cancel and Export instead.
-    let mut buttons = vec![dialog::Action::new("Cancel", "Cancel exporting")];
-    if state.busy {
-        buttons.push(dialog::Action::new("Continue in background", "Continue in background").wide(150.0));
-    } else {
-        buttons.push(dialog::Action::new("Export", "Export the mix to the file"));
-    }
-    let clicked = dialog::actions(ui, &painter, panel, &buttons).and_then(|index| buttons.get(index)).map(|b| b.text);
-    if clicked == Some("Continue in background") {
-        return Some(ExportChoice::Background);
-    }
-    if clicked == Some("Cancel") {
-        return Some(ExportChoice::Cancel);
-    }
-    if ui.input(|i| i.key_pressed(Key::Escape)) {
-        // Escape while a rendering export runs hides the dialog like Continue in background;
-        // while its states are gathered (or idle) it cancels, as the close button does.
-        return Some(if state.busy && !state.gathering { ExportChoice::Background } else { ExportChoice::Cancel });
-    }
-    if closed.is_some() {
-        // The close button over a rendering export continues in the background (the worker goes
-        // on); over a gathering export or an idle form it cancels/closes.
-        return Some(if state.busy && !state.gathering { ExportChoice::Background } else { ExportChoice::Cancel });
-    }
-    if browse_clicked {
-        return Some(ExportChoice::Browse);
-    }
-    if state.busy {
-        return None;
-    }
-    let chosen = state.job().filter(|_| clicked == Some("Export") || entered);
-    chosen.map(ExportChoice::Export)
 }
 
 /// The line the dialog shows while an export runs, with the bar's fraction: Preparing… before
@@ -583,12 +663,12 @@ fn draw_export(
 /// percentage while the file is written.
 fn busy_text(state: &ExportDialog) -> (String, f32) {
     if state.gathering {
-        return ("Exporting…".to_string(), 0.0);
+        return ("Preparing plug-ins…".to_string(), 0.0);
     }
     let snapshot = state.progress;
     let fraction = snapshot.fraction().clamp(0.0, 1.0);
     let text = match snapshot.stage {
-        ExportStage::Preparing => "Exporting…".to_string(),
+        ExportStage::Preparing => "Preparing export…".to_string(),
         ExportStage::Rendering => format!("Exporting… rendering {}%", snapshot.percent()),
         ExportStage::Encoding => format!("Exporting… encoding {}%", snapshot.percent()),
         ExportStage::Finished => "Exporting… 100%".to_string(),

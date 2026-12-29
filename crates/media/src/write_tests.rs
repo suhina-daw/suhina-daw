@@ -920,3 +920,48 @@ fn the_real_writer_grows_linearly_over_noise() {
         let _ = std::fs::remove_file(&path);
     }
 }
+
+#[test]
+fn an_unpublished_encode_drops_its_stage_and_respects_late_conflicts() {
+    let path = temp_file("staged-late");
+    let samples = sine();
+    let mut read = |dst: &mut [f32]| {
+        dst.fill(0.1);
+        Ok(())
+    };
+    let staged = super::stage_audio_file(
+        &path,
+        super::AudioBlocks { channels: 1, samples: samples.len(), read: &mut read },
+        &AudioFileSpec::float_wav(SR),
+        WriteMode::Export { overwrite: false },
+        &mut |_| {},
+        &|| false,
+    )
+    .unwrap();
+    let temp = staged.stage.clone();
+    assert!(!path.exists());
+    assert!(temp.is_file());
+    std::fs::write(&path, b"previous take").unwrap();
+    assert!(staged.publish().is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"previous take");
+    assert!(!temp.exists());
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_stream_read_error_drops_the_stage_even_with_overwrite() {
+    let path = temp_file("staged-read");
+    std::fs::write(&path, b"original").unwrap();
+    let mut read = |_: &mut [f32]| Err("read error".to_string());
+    let result = super::stage_audio_file(
+        &path,
+        super::AudioBlocks { channels: 2, samples: 2000, read: &mut read },
+        &AudioFileSpec::float_wav(SR),
+        WriteMode::Export { overwrite: true },
+        &mut |_| {},
+        &|| false,
+    );
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"original");
+    let _ = std::fs::remove_file(path);
+}

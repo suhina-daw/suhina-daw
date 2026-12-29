@@ -40,6 +40,7 @@ pub(crate) fn build(
     assets: (&crate::DeviceAssets, &dyn suhina_device_sdk::DeviceFactory),
     source: Option<TrackId>,
     frozen: &std::collections::HashMap<TrackId, std::sync::Arc<crate::FrozenAudio>>,
+    export: bool,
 ) -> Result<(Vec<Chain>, u32), RenderError> {
     // Every track with devices has a chain, a silent one too (muted, or not soloed): its
     // devices keep running at a gain of zero, so a plug-in keeps its state and its process,
@@ -84,7 +85,8 @@ pub(crate) fn build(
 
     // Sends (see `sends`): every track with a heard send, and every return fed by one, has a
     // chain, so the send has a buffer to read and one to add to.
-    let planned = sends::plan(project);
+    let separate_main = export || main_runs_chain(project);
+    let planned = sends::plan(project, separate_main);
     for track in &project.tracks {
         if chains.iter().all(|c| c.track != track.id)
             && planned.iter().any(|p| p.source == track.id || p.target == track.id)
@@ -121,6 +123,17 @@ pub(crate) fn build(
     for &(_, _, source, _, _) in &keys {
         if source != TrackId::MAIN && chains.iter().all(|c| c.track != source) {
             chains.push(Chain::passthrough(source, column_of(source), sample_rate));
+        }
+    }
+
+    // Export has to be able to read a node and its parent independently. Keep each
+    // strip's fader on that strip, even for an empty bus and a muted parent. Use the
+    // same graph for all selections so adding a tap never changes the summation order.
+    if export {
+        for track in project.tracks.iter().filter(|track| track.channel.is_some()) {
+            if chains.iter().all(|c| c.track != track.id) {
+                chains.push(Chain::passthrough(track.id, column_of(track.id), sample_rate));
+            }
         }
     }
 
@@ -199,8 +212,12 @@ pub(crate) fn build(
         let live_pan = automation::channel_of(project, chain.track)
             .filter(|_| !chain.mix.as_ref().is_some_and(MixLanes::has_pan))
             .map(|c| if c.pan.is_finite() { c.pan.clamp(-1.0, 1.0) } else { 0.0 });
-        let post =
-            gains_until(project, chain.track, target.map(|(_, ch)| ch), live_pan.is_none()).unwrap_or((0.0, 0.0));
+        let post = if export {
+            export_gains(project, chain.track, live_pan.is_none())
+        } else {
+            gains_until(project, chain.track, target.map(|(_, ch)| ch), live_pan.is_none())
+        }
+        .unwrap_or((0.0, 0.0));
         chain.set_post(post);
         // Every path is scaled once by its governing assign. A track's own chain takes it when
         // no group above it is assigned; an assigned group's chain takes its own. A chain inside
@@ -210,14 +227,11 @@ pub(crate) fn build(
         chain.set_crossfade_assign(assign, project.crossfader.0);
         // A key hears this channel's fader, not the gains of later buses that happen to be
         // folded into its audible output. In particular a zero-level output is not a mute.
-        chain.set_key_post(cue_gains(project, chain.track, live_pan.is_none()).unwrap_or((0.0, 0.0)));
+        let own = cue_gains(project, chain.track, live_pan.is_none(), separate_main);
+        chain.set_key_post(own.unwrap_or((0.0, 0.0)));
         chain.target = target.map(|(index, _)| index);
         // A live pan reaches the cue as it does the main output: its gains are centered too.
-        chain.set_cue(if cued(project, chain.track) {
-            cue_gains(project, chain.track, live_pan.is_none())
-        } else {
-            None
-        });
+        chain.set_cue(if cued(project, chain.track) { own } else { None });
         // The volume the gains were built at, which a live volume is taken relative to; none for
         // a bus (its volume scales what plays into it too) or a volume on a lane.
         chain.level = automation::channel_of(project, chain.track)
@@ -322,6 +336,7 @@ pub(crate) fn build(
     // The main channel's chain comes last, after everything that plays into the main output; a
     // node render stops below it.
     if source.is_none()
+        && separate_main
         && let Some(mut main) = main_chain(project, audio, sample_rate, plugins, assets)
     {
         // It hears the whole mix, which reaches it as late as the latest path.
@@ -415,8 +430,8 @@ pub(crate) fn main_runs_chain(project: &Project) -> bool {
 }
 
 /// The main channel's chain: its devices over the mix that reaches the main output (sources,
-/// tracks, groups and returns), then its volume, mute and lanes; `None` when it needs none
-/// ([`main_runs_chain`]). Allocates.
+/// tracks, groups and returns), then its volume, mute and lanes. Used when [`main_runs_chain`]
+/// or when an export needs a separate strip for Main. Allocates.
 fn main_chain(
     project: &Project,
     audio: &crate::AudioPool,
@@ -424,9 +439,6 @@ fn main_chain(
     plugins: &mut Plugins,
     assets: (&crate::DeviceAssets, &dyn suhina_device_sdk::DeviceFactory),
 ) -> Option<Chain> {
-    if !main_runs_chain(project) {
-        return None;
-    }
     let main = project.main_channel()?;
     let mut chain = Chain::build(project, audio, TrackId::MAIN, u32::MAX, (1.0, 1.0), sample_rate, plugins, assets)
         .unwrap_or_else(|| Chain::passthrough(TrackId::MAIN, u32::MAX, sample_rate));
@@ -472,15 +484,28 @@ fn cued(project: &Project, track: TrackId) -> bool {
 /// pan, but not the groups' or the main channel's, so the main mix's level does not change
 /// what is heard on the cue. `None` when the track is not heard (muted, or another is soloed).
 /// Scaled like `track_gains`.
-pub(crate) fn cue_gains(project: &Project, track: TrackId, pan: bool) -> Option<(f32, f32)> {
-    track_gains(project, track)?;
-    let channel_id = project.track(track)?.channel?;
-    let channel = project.channel(channel_id)?;
+fn cue_gains(project: &Project, track: TrackId, pan: bool, separate_main: bool) -> Option<(f32, f32)> {
+    crate::track_gains_for_mix(project, track, separate_main)?;
+    Some(own_fader(project.channel_of_track(track)?, pan))
+}
+
+/// The solo graph still applies. A downstream mute happens at its own fader, so a
+/// direct stem before that fader survives, exactly as with a single node capture.
+fn export_gains(project: &Project, track: TrackId, pan: bool) -> Option<(f32, f32)> {
+    let channel = project.channel_of_track(track)?;
+    if channel.mute && !channel.solo {
+        return None;
+    }
+    let path: Vec<_> = std::iter::once(channel.id).chain(project.output_chain(channel.id)).collect();
+    crate::heard_with_solo(project, channel, &path).then(|| own_fader(channel, pan))
+}
+
+fn own_fader(channel: &suhina_model::Channel, pan: bool) -> (f32, f32) {
     let volume = if channel.volume.is_finite() { channel.volume.max(0.0) } else { 0.0 };
     let pan = if pan && channel.pan.is_finite() { channel.pan.clamp(-1.0, 1.0) } else { 0.0 };
     let (left, right) = suhina_dsp::pan::gains(pan);
     let scale = volume * std::f64::consts::SQRT_2 * 0.25;
-    Some(((left * scale) as f32, (right * scale) as f32))
+    ((left * scale) as f32, (right * scale) as f32)
 }
 
 /// The assign that governs a track and the track that carries it: the outermost assigned group

@@ -154,7 +154,7 @@ pub fn render_launch_script(
     }
     let mut prepared: Vec<LaunchStep> = Vec::with_capacity(steps.len());
     for step in steps {
-        if WRITE_EVEN_WHEN_READ.contains(&step.id.as_str()) {
+        if step.id.starts_with("queue.") || WRITE_EVEN_WHEN_READ.contains(&step.id.as_str()) {
             return Err(format!(
                 "{id} writes a file, and a launch script may only run transport and read commands that do not; the render's own output is written at the path the render was given",
                 id = step.id

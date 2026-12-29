@@ -1598,27 +1598,18 @@ fn a_second_export_is_refused_while_one_runs_and_a_reopened_dialog_shows_it() {
     let dir = std::env::temp_dir().join(format!("suhina-export-one-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("one.wav");
-    let job = ExportJob {
-        path: path.clone(),
-        format: None,
-        sample_rate: 48_000,
-        bit_depth: None,
-        normalize: false,
-        dither: None,
-        mp3_rate: None,
-        overwrite: false,
-    };
+    let job = ExportJob { command: "project.export", params: json!({"path":path,"sampleRate":48_000}) };
 
     // The first export goes to its worker: its receiver is in the app from now on, whether
     // the render is at its first or its last block.
     app.start_export(job.clone());
     assert!(app.export.is_some(), "the first export's worker started");
 
-    // File › Export… opened again over the running export shows it busy, its own settings.
+    // File › Export audio… opened again over the running export shows it busy, its own settings.
     app.open_export();
     let dialog = app.export_dialog.as_ref().unwrap();
     assert!(dialog.busy, "the reopened dialog shows the running export");
-    assert!(!dialog.path.is_empty(), "the dialog still names its file: {:?}", dialog.path);
+    assert!(!dialog.file_path().is_empty(), "the dialog still names its file: {:?}", dialog.file_path());
 
     // A second export is refused, and nothing took the first one's result away.
     app.start_export(job);
@@ -1656,16 +1647,7 @@ fn a_project_closed_during_the_gather_stops_the_export_with_its_name() {
     let id = app.projects.active().unwrap();
     let dir = std::env::temp_dir().join(format!("suhina-export-closed-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
-    let job = ExportJob {
-        path: dir.join("one.wav"),
-        format: None,
-        sample_rate: 48_000,
-        bit_depth: None,
-        normalize: false,
-        dither: None,
-        mp3_rate: None,
-        overwrite: false,
-    };
+    let job = ExportJob { command: "project.export", params: json!({"path":dir.join("one.wav"),"sampleRate":48_000}) };
 
     // The export is gathering its states over the frames (a read pending): the app holds
     // the job, and the dialog is up showing Exporting… with the gather's working Cancel.
@@ -1706,12 +1688,11 @@ fn cancelling_a_rendering_export_asks_its_worker_to_stop_and_reports_it() {
     app.export = Some(receive);
     app.export_progress = Some(progress.clone());
     app.export_project = Some((id, name));
-    let mut form = ExportDialog::new("/mixes/cancel.ogg".into());
-    form.format = 3;
+    let form = ExportDialog::new("/mixes/cancel.ogg".into());
     app.export_form = Some(RememberedExport { project: id, form, restore_after_finish: true });
     app.open_export();
     assert!(app.export_dialog.as_ref().is_some_and(|dialog| dialog.busy), "the reopened dialog shows the export");
-    assert_eq!(app.export_dialog.as_ref().unwrap().path, "/mixes/cancel.ogg");
+    assert_eq!(app.export_dialog.as_ref().unwrap().file_path(), "/mixes/cancel.ogg");
 
     app.cancel_export();
     assert!(progress.cancelled(), "the worker was asked to stop");
@@ -1727,8 +1708,8 @@ fn cancelling_a_rendering_export_asks_its_worker_to_stop_and_reports_it() {
     assert!(app.export_form.is_none(), "Cancel reverts the next dialog to the project's defaults");
     app.open_export();
     let reopened = app.export_dialog.as_ref().unwrap();
-    assert_eq!(reopened.format, 0, "format returns to From the file name");
-    assert!(reopened.path.ends_with(".wav"), "file returns to the project's .wav: {}", reopened.path);
+    assert_eq!(reopened.format(), "wav", "format returns to From the file name");
+    assert!(reopened.file_path().ends_with(".wav"), "file returns to the project's .wav: {}", reopened.file_path());
 }
 
 /// Backgrounded export settings stay with the project: reopening while the job runs or after
@@ -1746,8 +1727,7 @@ fn a_backgrounded_export_keeps_its_settings_after_it_finishes() {
     app.export_project = Some((id, name));
     app.open_export();
     let mut dialog = app.export_dialog.take().unwrap();
-    dialog.format = 3; // Ogg Vorbis
-    dialog.path = "/mixes/Song.ogg".into();
+    dialog.accept_pick(Path::new("/mixes/Song.ogg"));
     dialog.busy = true;
     app.remember_export_dialog(dialog);
     assert!(app.export_dialog.is_none(), "Continue in background hides the dialog");
@@ -1756,8 +1736,8 @@ fn a_backgrounded_export_keeps_its_settings_after_it_finishes() {
     app.open_export();
     let running = app.export_dialog.as_ref().unwrap();
     assert!(running.busy);
-    assert_eq!(running.format, 3);
-    assert_eq!(running.path, "/mixes/Song.ogg");
+    assert_eq!(running.format(), "ogg");
+    assert_eq!(running.file_path(), "/mixes/Song.ogg");
 
     // Once it finishes, reopening still remembers them.
     done.send(Ok(json!({ "path": "/mixes/Song.ogg", "warnings": [] }))).unwrap();
@@ -1767,8 +1747,8 @@ fn a_backgrounded_export_keeps_its_settings_after_it_finishes() {
     app.open_export();
     let reopened = app.export_dialog.as_ref().unwrap();
     assert!(!reopened.busy);
-    assert_eq!(reopened.format, 3);
-    assert_eq!(reopened.path, "/mixes/Song.ogg");
+    assert_eq!(reopened.format(), "ogg");
+    assert_eq!(reopened.file_path(), "/mixes/Song.ogg");
 }
 
 /// A new export remembers its own settings through a failed export; Cancel reverts to defaults.
@@ -1777,30 +1757,19 @@ fn a_new_export_remembers_its_settings_until_cancel_reverts_to_defaults() {
     let mut app = App::new();
     app.set_session(Session::new(crate::demo::demo_project()), &[]);
     let id = app.projects.active().unwrap();
-    let mut form = ExportDialog::new("/mixes/Old.ogg".into());
-    form.format = 3;
+    let form = ExportDialog::new("/mixes/Old.ogg".into());
     app.export_form = Some(RememberedExport { project: id, form, restore_after_finish: true });
     app.open_export();
     let dialog = app.export_dialog.as_mut().unwrap();
-    assert_eq!(dialog.format, 3, "the old remembered form opens");
-    dialog.format = 1; // WAV
-    dialog.path = "/mixes/cancel.wav".into();
+    assert_eq!(dialog.format(), "ogg", "the old remembered form opens");
+    dialog.accept_pick(Path::new("/mixes/cancel.wav"));
     let state = dialog.clone();
     app.remember_new_export_dialog(state);
 
-    let job = ExportJob {
-        path: "/mixes/cancel.wav".into(),
-        format: Some("wav"),
-        sample_rate: 0,
-        bit_depth: None,
-        normalize: false,
-        dither: None,
-        mp3_rate: None,
-        overwrite: false,
-    };
+    let job = ExportJob { command: "project.export", params: json!({"path":"/mixes/cancel.wav","sampleRate":0}) };
     app.start_export(job);
     assert!(
-        matches!(&app.export_form, Some(remembered) if remembered.project == id && remembered.form.format == 1 && remembered.form.path == "/mixes/cancel.wav"),
+        matches!(&app.export_form, Some(remembered) if remembered.project == id && remembered.form.format() == "wav" && remembered.form.file_path() == "/mixes/cancel.wav"),
         "a new export keeps its own settings: {:?}",
         app.export_form
     );
@@ -1816,16 +1785,16 @@ fn a_new_export_remembers_its_settings_until_cancel_reverts_to_defaults() {
     app.export_dialog = None;
     app.open_export();
     let reopened = app.export_dialog.as_ref().unwrap();
-    assert_eq!(reopened.format, 1, "the failed export kept its new settings");
-    assert_eq!(reopened.path, "/mixes/cancel.wav");
+    assert_eq!(reopened.format(), "wav", "the failed export kept its new settings");
+    assert_eq!(reopened.file_path(), "/mixes/cancel.wav");
 
     // Cancel closes the dialog and resets the next one to the project's defaults.
     app.cancel_export();
     app.export_dialog = None;
     app.open_export();
     let after_cancel = app.export_dialog.as_ref().unwrap();
-    assert_eq!(after_cancel.format, 0);
-    assert!(after_cancel.path.ends_with(".wav"));
+    assert_eq!(after_cancel.format(), "wav");
+    assert!(after_cancel.file_path().ends_with(".wav"));
 }
 
 /// Remembered settings belong to one project; opening Export in another starts fresh.
@@ -1833,15 +1802,14 @@ fn a_new_export_remembers_its_settings_until_cancel_reverts_to_defaults() {
 fn another_projects_export_dialog_starts_fresh() {
     let mut app = App::new();
     let first = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
-    let mut form = ExportDialog::new("/mixes/First.ogg".into());
-    form.format = 3;
+    let form = ExportDialog::new("/mixes/First.ogg".into());
     app.export_form = Some(RememberedExport { project: first, form, restore_after_finish: true });
     let second = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
     assert_ne!(first, second, "the second project is active");
     app.open_export();
     let dialog = app.export_dialog.as_ref().unwrap();
-    assert_eq!(dialog.format, 0, "format resets to From the file name");
-    assert!(dialog.path.ends_with(".wav"), "file resets to the project's .wav: {}", dialog.path);
+    assert_eq!(dialog.format(), "wav", "format resets to From the file name");
+    assert!(dialog.file_path().ends_with(".wav"), "file resets to the project's .wav: {}", dialog.file_path());
     assert!(app.export_form.is_none(), "the first project's remembered dialog is dropped");
 }
 
@@ -1860,7 +1828,6 @@ fn another_projects_export_during_a_running_export_drops_restoration_but_keeps_t
     app.export_progress = Some(progress);
     app.export_project = Some((first, name));
     let mut form = ExportDialog::new("/mixes/First.ogg".into());
-    form.format = 3;
     form.busy = true;
     app.export_form = Some(RememberedExport { project: first, form, restore_after_finish: true });
 
@@ -1868,7 +1835,7 @@ fn another_projects_export_during_a_running_export_drops_restoration_but_keeps_t
     app.open_export();
     let running = app.export_dialog.as_ref().unwrap();
     assert!(running.busy);
-    assert_eq!(running.format, 3, "the other project still shows the running job's settings");
+    assert_eq!(running.format(), "ogg", "the other project still shows the running job's settings");
 
     // Backgrounding from the second project does not overwrite or restore the first's form.
     let dialog = app.export_dialog.take().unwrap();
@@ -1882,8 +1849,8 @@ fn another_projects_export_during_a_running_export_drops_restoration_but_keeps_t
     app.open_export();
     let again = app.export_dialog.as_ref().unwrap();
     assert!(again.busy);
-    assert_eq!(again.format, 3);
-    assert_eq!(again.path, "/mixes/First.ogg");
+    assert_eq!(again.format(), "ogg");
+    assert_eq!(again.file_path(), "/mixes/First.ogg");
 
     done.send(Ok(json!({ "path": "/mixes/First.ogg", "warnings": [] }))).unwrap();
     let ctx = egui::Context::default();
@@ -1891,8 +1858,8 @@ fn another_projects_export_during_a_running_export_drops_restoration_but_keeps_t
     app.projects.switch(first).unwrap();
     app.open_export();
     let reopened = app.export_dialog.as_ref().unwrap();
-    assert_eq!(reopened.format, 0, "the first project's dialog starts fresh after finishing");
-    assert!(reopened.path.ends_with(".wav"), "{}", reopened.path);
+    assert_eq!(reopened.format(), "wav", "the first project's dialog starts fresh after finishing");
+    assert!(reopened.file_path().ends_with(".wav"), "{}", reopened.file_path());
 }
 
 /// A real worker failure after Cancel keeps its error instead of being reported as cancelled.

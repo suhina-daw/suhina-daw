@@ -174,6 +174,7 @@ fn main() -> ExitCode {
     }
     // A crash leaves a file in <data>/crashes/, which a start from the desktop otherwise loses.
     if let Some(folder) = data_dir() {
+        suhina_session::export_queue::set_data_folder(folder.clone());
         crash_log::install(folder.join("crashes"));
     }
     // One app per build: a second start hands its project to the first and exits.

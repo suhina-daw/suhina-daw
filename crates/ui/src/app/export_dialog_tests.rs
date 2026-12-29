@@ -5,44 +5,6 @@ use super::*;
 use std::path::PathBuf;
 
 #[test]
-fn a_picked_file_reconciles_the_format_and_the_depth() {
-    // A format the user chose explicitly follows the picked file's extension, so the job's
-    // format and the file name agree — the command refuses the mismatch the other way.
-    let mut wav = ExportDialog::new(PathBuf::from("/mixes/Song.wav"));
-    wav.format = 1; // WAV, chosen explicitly; the depth is its default 32f.
-    wav.accept_pick(Path::new("/mixes/Song.flac"));
-    assert_eq!(wav.format, 2, "the picked flac turns the format row");
-    assert_eq!(wav.resolved_depth(), Some("24"), "flac takes no float depth");
-    let job = wav.job().unwrap();
-    assert_eq!(job.format, Some("flac"));
-    assert_eq!(job.bit_depth, Some("24"));
-    assert_eq!(job.path, PathBuf::from("/mixes/Song.flac"));
-
-    // With the automatic format, browsing to a flac moves the float depth out the same way.
-    let mut auto = ExportDialog::new(PathBuf::from("/mixes/Song.wav"));
-    auto.format = 0; // From the file name; the depth is 32f.
-    auto.accept_pick(Path::new("/mixes/Song.flac"));
-    assert_eq!(auto.format, 2);
-    assert_eq!(auto.resolved_depth(), Some("24"), "{:?}", auto.job());
-
-    // Ogg takes no depth, whatever the row held; a wav pick leaves a wav choice alone.
-    let mut ogg = ExportDialog::new(PathBuf::from("/mixes/Song.wav"));
-    ogg.format = 1;
-    ogg.accept_pick(Path::new("/mixes/Song.ogg"));
-    assert_eq!(ogg.format, 3);
-    assert_eq!(ogg.resolved_depth(), None);
-    let (_, name) = FORMATS[ogg.format];
-    assert_eq!(name, Some("ogg"));
-
-    // A file without one of the format's extensions reads as it did before the pick.
-    let mut unknown = ExportDialog::new(PathBuf::from("/mixes/Song.wav"));
-    unknown.format = 1;
-    unknown.accept_pick(Path::new("/mixes/Song.aif"));
-    assert_eq!(unknown.format, 1, "an unknown extension is the command's own refusal");
-    assert_eq!(unknown.resolved_depth(), Some("32f"));
-}
-
-#[test]
 fn choosing_the_format_swaps_the_file_names_extension() {
     assert_eq!(with_extension("/mixes/Song.wav", "ogg"), "/mixes/Song.ogg");
     assert_eq!(with_extension("Song", "flac"), "Song.flac");
@@ -55,116 +17,6 @@ fn choosing_the_format_swaps_the_file_names_extension() {
     assert_eq!(with_extension(".", "ogg"), ".");
     assert_eq!(with_extension("..", "ogg"), "..");
     assert_eq!(with_extension("/a/b/Song", "mp3"), "/a/b/Song.mp3");
-}
-
-#[test]
-fn the_jobs_params_carry_what_the_command_takes() {
-    let job = ExportJob {
-        path: "/mixes/Song.wav".into(),
-        format: None,
-        sample_rate: 48_000,
-        bit_depth: Some("32f"),
-        mp3_rate: None,
-        normalize: false,
-        dither: Some(false),
-        overwrite: false,
-    };
-    // The depth's dither is asked for even when it is off, or the command would turn it on;
-    // the bools that are false by default are left out.
-    assert_eq!(
-        job.params(),
-        json!({ "path": "/mixes/Song.wav", "sampleRate": 48_000, "bitDepth": "32f", "dither": false })
-    );
-    let off = ExportJob {
-        path: "/mixes/Song.wav".into(),
-        format: Some("ogg"),
-        sample_rate: 44_100,
-        bit_depth: None,
-        mp3_rate: None,
-        normalize: true,
-        dither: None,
-        overwrite: true,
-    };
-    assert_eq!(
-        off.params(),
-        json!({ "path": "/mixes/Song.wav", "format": "ogg", "sampleRate": 44_100, "normalize": true, "overwrite": true })
-    );
-    let mp3 = ExportJob {
-        path: "/mixes/Song.mp3".into(),
-        format: Some("mp3"),
-        sample_rate: 44_100,
-        bit_depth: None,
-        mp3_rate: Some("320"),
-        normalize: false,
-        dither: None,
-        overwrite: false,
-    };
-    assert_eq!(
-        mp3.params(),
-        json!({ "path": "/mixes/Song.mp3", "format": "mp3", "sampleRate": 44_100, "mp3Rate": "320" })
-    );
-}
-
-#[test]
-fn ogg_takes_no_depth_and_32f_takes_no_dither() {
-    let mut state = ExportDialog::new("/mixes/Song.wav".into());
-    assert_eq!(state.resolved_format(), Some("wav"));
-    assert_eq!(state.resolved_depth(), Some("32f"));
-    assert!(!state.dither_applies(), "32f needs no dither");
-    state.depth = 2;
-    assert_eq!(state.resolved_depth(), Some("16"));
-    assert!(state.dither_applies(), "16-bit takes dither");
-    state.format = 3; // Ogg Vorbis
-    assert_eq!(state.resolved_format(), Some("ogg"));
-    assert_eq!(state.resolved_depth(), None);
-    assert!(!state.dither_applies());
-    assert_eq!(state.job().map(|job| job.bit_depth), Some(None), "the job leaves the depth out for ogg");
-}
-
-#[test]
-fn mp3_takes_no_depth_and_carries_its_rate() {
-    let mut state = ExportDialog::new("/mixes/Song.wav".into());
-    state.rate = 96_000; // which the MP3 encoder does not write
-    state.format = 4; // MP3
-    assert_eq!(state.resolved_format(), Some("mp3"));
-    assert_eq!(state.resolved_depth(), None);
-    assert!(!state.dither_applies());
-    // The rate fell back into the encoder's own list, whose last is 48 000.
-    let job = state.job().unwrap();
-    assert_eq!(job.sample_rate, 48_000);
-    assert_eq!(job.mp3_rate, Some("320"), "320 kbps is the default rate");
-    state.mp3_rate = 5; // VBR V2
-    assert_eq!(state.job().unwrap().mp3_rate, Some("v2"));
-    state.mp3_rate = 3; // 128 kbps
-    assert_eq!(state.job().unwrap().mp3_rate, Some("128"));
-    // Back to WAV, the rate chosen before comes back with it.
-    state.format = 1;
-    assert_eq!(state.job().unwrap().sample_rate, 96_000);
-}
-
-#[test]
-fn switching_to_mp3_keeps_48_000() {
-    // The default 48 000 is in both lists; it stays 48 000, not the place it had in the
-    // other list (44 100 in mp3's).
-    let mut state = ExportDialog::new("/mixes/Song.wav".into());
-    state.format = 4; // MP3
-    assert_eq!(state.job().unwrap().sample_rate, 48_000);
-    let mut typed = ExportDialog::new("/mixes/Song.wav".into());
-    typed.path = "/mixes/Song.mp3".into();
-    assert_eq!(typed.job().unwrap().sample_rate, 48_000);
-}
-
-#[test]
-fn a_file_named_mp3_is_an_mp3_from_the_file_name() {
-    // "From the file name" with an .mp3 name: no depth sent, the mp3 rate sent, the
-    // encoder's rates offered.
-    let state = ExportDialog::new("/mixes/Song.MP3".into());
-    assert_eq!(state.resolved_format(), Some("mp3"));
-    let job = state.job().unwrap();
-    assert_eq!(job.format, None);
-    assert_eq!(job.bit_depth, None, "mp3 takes no depth");
-    assert_eq!(job.mp3_rate, Some("320"));
-    assert_eq!(state.rates(), &MP3_SAMPLE_RATES);
 }
 
 #[test]
@@ -184,7 +36,7 @@ fn a_running_export_dialog_shows_its_progress_bar_and_continues_in_the_backgroun
     let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(800.0, 500.0)).build_ui_state(
         |ui, probe: &mut Probe| {
             if probe.choice.is_none() {
-                probe.choice = show_export(ui, ui.max_rect(), &mut probe.dialog);
+                probe.choice = show_export(ui, ui.max_rect(), &mut probe.dialog, &Project::default());
             }
         },
         probe,
@@ -217,7 +69,7 @@ fn a_running_export_dialog_shows_its_progress_bar_and_continues_in_the_backgroun
     let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(800.0, 500.0)).build_ui_state(
         |ui, probe: &mut Probe| {
             if probe.choice.is_none() {
-                probe.choice = show_export(ui, ui.max_rect(), &mut probe.dialog);
+                probe.choice = show_export(ui, ui.max_rect(), &mut probe.dialog, &Project::default());
             }
         },
         probe,
@@ -232,20 +84,137 @@ fn a_running_export_dialog_shows_its_progress_bar_and_continues_in_the_backgroun
 }
 
 #[test]
-fn flac_warns_at_the_float_depth_and_24_is_its_default() {
-    let mut state = ExportDialog::new("/mixes/Song.wav".into());
-    assert_eq!(state.refusal(), None, "wav at 32f is fine");
-    state.format = 2; // FLAC, still at 32-bit float
-    assert_eq!(state.refusal(), Some("flac is written at 24 or 16 bits, not 32f"));
-    state.depth = 1; // 24-bit PCM
-    assert_eq!(state.refusal(), None);
-    assert!(state.dither_applies(), "24-bit flac takes dither");
-    let job = state.job().unwrap();
-    assert_eq!(job.bit_depth, Some("24"));
-    // Dither starts on, as the command's and the spec's default do, and is asked for
-    // explicitly so the command does not guess.
-    assert_eq!(job.dither, Some(true));
-    state.depth = 2; // 16-bit PCM
-    assert_eq!(state.refusal(), None);
-    assert_eq!(state.job().unwrap().bit_depth, Some("16"));
+fn six_cells_with_two_formats_preview_twelve_files_and_keep_the_same_selection() {
+    let p = crate::demo::demo_project();
+    let mut dialog = ExportDialog::new("/mixes/Song.wav".into());
+    dialog.clock = Clock::new(&p, 48000, Some([4.0, 12.0]));
+    dialog.sources.capture(&p, &[]);
+    let mut range = Range::first(&dialog.clock);
+    range.cells = BTreeSet::from([Source::Main, Source::Track(p.tracks[0].id), Source::Track(p.tracks[1].id)]);
+    dialog.ranges = vec![range.clone(), range];
+    dialog.ranges[1].name = "Chorus".into();
+    dialog.matrix = true;
+    dialog.output = Output::from_queue(
+        &json!({"path":"mixes","matrix":{"pattern":"{range}/{source}","formats":[{"format":"wav"},{"format":"mp3"}]}}),
+    );
+    let params = dialog.request().unwrap();
+    let names = suhina_session::export_preview(&p, "Song", Path::new("mixes"), &params["matrix"]).unwrap();
+    assert_eq!(names.len(), 12);
+    dialog.refresh(&p, &egui::Context::default());
+    let timeline = 2.0 * dialog.ranges[0].seconds(&dialog.clock, 0.0);
+    assert_eq!(dialog.preview.seconds, timeline, "stems stay aligned across all codecs");
+    assert_eq!(dialog.preview.bytes, timeline * 3.0 * dialog.output.bytes_per_second(true));
+    assert!(names.contains(&PathBuf::from("mixes/Selection/Main.wav")));
+    assert!(names.contains(&PathBuf::from("mixes/Chorus/Main.mp3")));
+    dialog.switch();
+    assert_eq!(dialog.request().unwrap()["matrix"]["ranges"][0]["start"], 4.0);
+    dialog.switch();
+    assert_eq!(dialog.request().unwrap(), params);
+}
+
+#[test]
+fn a_new_destination_invalidates_replacement_consent_and_queue_reservations_cannot_be_overwritten() {
+    let p = crate::demo::demo_project();
+    let mut dialog = ExportDialog::new("mixes/Song.wav".into());
+    dialog.clock = Clock::new(&p, 48000, None);
+    dialog.ranges = vec![Range::first(&dialog.clock)];
+    let ctx = egui::Context::default();
+    let target = PathBuf::from("mixes").join("Song.wav");
+    dialog.queue.receive(json!({"jobs":[{"job":5,"files":[target],"status":"pending"}]}));
+    dialog.refresh(&p, &ctx);
+    assert_eq!(dialog.preview.files().unwrap().reserved, 1);
+    dialog.preview.replace = true;
+    assert!(!dialog.preview.ready());
+    dialog.output.file = "Another.wav".into();
+    dialog.refresh(&p, &ctx);
+    assert!(!dialog.preview.replace);
+    assert_eq!(dialog.preview.files().unwrap().reserved, 0);
+}
+
+#[test]
+fn a_narrow_dialog_keeps_the_inspector_accessible_and_disables_unavailable_ranges() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let project = crate::demo::demo_project();
+    let mut dialog = ExportDialog::new("mixes/Song.wav".into());
+    dialog.clock = Clock::new(&project, 48000, None);
+    dialog.ranges = vec![Range::first(&dialog.clock)];
+    dialog.sources.capture(&project, &[]);
+    let mut h = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(530.0, 680.0)).build_ui_state(
+        move |ui, state: &mut ExportDialog| {
+            let _ = show_export(ui, ui.max_rect(), state, &project);
+        },
+        dialog,
+    );
+    h.run();
+    assert!(h.get_by_label("Export range Selection").accesskit_node().is_disabled());
+    h.get_by_label("Settings").click();
+    h.run();
+    h.get_by_label("Export folder");
+    h.get_by_label("Sources").click();
+    h.run();
+    h.get_by_label("Export Start");
+    h.get_by_label("Render matrix…").click();
+    h.run();
+    h.get_by_label("Add range").click();
+    h.run();
+    assert_eq!(h.state().ranges.len(), 2);
+    h.get_by_label("Export Main in Range 2").click();
+    h.run();
+    h.key_press(Key::ArrowLeft);
+    h.run();
+    h.key_press(Key::Space);
+    h.run();
+    assert!(h.state().ranges.iter().all(|r| !r.cells.contains(&Source::Main)));
+}
+
+#[test]
+fn editing_a_queued_destination_keeps_the_captured_project_and_ranges() {
+    let captured = json!({
+        "job":7,"title":"Yesterday","path":"out",
+        "matrix":{"project":"Yesterday","date":"2026-03-19","pattern":"{project}/{source}",
+        "ranges":[{"name":"Bridge","start":17,"end":24,"sources":[16]}],
+        "formats":[{"format":"flac","sampleRate":44100,"bitDepth":"16","dither":false}]}
+    });
+    let mut dialog = ExportDialog::new("other/Today.wav".into());
+    dialog.queue.edit =
+        Some(queue::Edit { id: 7, matrix: captured["matrix"].clone(), output: Output::from_queue(&captured) });
+    dialog.pick_folder(Path::new("revised"));
+    let request = dialog.request().unwrap();
+    assert_eq!(request["job"], 7);
+    assert_eq!(request["path"], "revised");
+    for key in ["project", "date", "pattern", "ranges", "formats"] {
+        assert_eq!(request["matrix"][key], captured["matrix"][key]);
+    }
+    assert_eq!(dialog.output.folder, "other");
+}
+
+#[test]
+fn queue_buttons_refer_to_job_ids_even_if_the_order_changes() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut dialog = ExportDialog::new("folder/Untitled.wav".into());
+    dialog.queue_result(json!({"jobs":[
+        {"job":36,"status":"paused","title":"Yesterday","files":["first.wav"]},
+        {"job":3,"status":"finished","title":"Completed","files":["done.mp3"]},
+        {"job":9,"status":"attention","title":"Today","error":"Missing audio","files":["today.wav"],"missing":["kick.wav"]}
+    ]}));
+    let mut h = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(990.0, 700.0)).build_ui_state(
+        |ui, (state, action): &mut (ExportDialog, Option<ExportChoice>)| {
+            if action.is_none() {
+                *action = show_export(ui, ui.max_rect(), state, &Project::default());
+            }
+        },
+        (dialog, None),
+    );
+    h.run();
+    h.get_by_label("Retry job 36");
+    h.get_by_label("Missing files… job 9");
+    assert!(h.query_by_label("Retry job 3").is_none());
+    h.get_by_label("Move up job 9").click();
+    h.run();
+    assert_eq!(
+        h.state().1,
+        Some(ExportChoice::Export(ExportJob { command: "queue.move", params: json!({"job":9,"index":1}) }))
+    );
 }

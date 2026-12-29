@@ -31,6 +31,7 @@ serde_json.workspace = true
 serde.workspace = true
 jiff.workspace = true
 hound.workspace = true
+sysinfo = { version = "0.40", default-features = false, features = ["disk"] }  # MIT, check export space
 zip.workspace = true
 # The manifests' checksums, and the supervisor's control sockets.
 sha2 = "0.11"  # MIT OR Apache-2.0

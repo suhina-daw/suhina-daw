@@ -229,6 +229,13 @@ impl FrozenPlayer {
         }
     }
 
+    /// An export cutoff is exact, with no fade into material beyond the selection.
+    pub(crate) fn silence_from(&mut self, frame: usize) {
+        if let Some(rest) = self.block.get_mut(frame.saturating_mul(2)..) {
+            rest.fill(0.0);
+        }
+    }
+
     /// The prepared block in place of what is in `buffer`: what plays into the track, from its
     /// own clips or from another track, is in the file. Never allocates.
     pub(crate) fn put(&self, buffer: &mut [f32]) {

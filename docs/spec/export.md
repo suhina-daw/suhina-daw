@@ -23,17 +23,10 @@ covers:
 
 # Export
 
-Rendering the mix into a file the user chose. Suhina renders offline already: `suhina-cli render`
-writes a 32-bit float stereo WAV of the arrangement (or one launcher scene, or a script of clip
-launches), the MCP `project_render` reaches the same calls, and `clip.consolidate` renders one
-track's range into a new clip. What is missing is the export a user reaches from a menu, and the
-compressed and reduced formats a finished mix is shared in.
-
-Export is **one file** of the whole mix — post-master, exactly the stereo pair the audio device
-would play — or, with a `source`, one file of **one node of the track tree** (a track or a group),
-which is the first slice of the [render matrix](#the-slices-to-the-render-matrix) (#205): several
-files at once, sources × ranges, one per cell. Rendering more than one file is #205, a separate
-feature that sits on the same encode step this spec adds.
+Use **File › Export audio** for one mix, a selection or a set of stems. It takes
+the current arrangement and live plug-in state even when the project has never been saved.
+The [matrix and queue](export-matrix.md) use the same encoders as the single-file command
+below. A single-file call without a source writes Main. A source names one post-fader output.
 
 ## Observed in Live
 
@@ -52,7 +45,7 @@ controls here are Suhina's own.
 One command carries the whole feature, per ADR 0002, so the app, `suhina-cli` and the MCP server
 all export the same way:
 
-> `project.export {path|output, format?, sampleRate?, bitDepth?, mp3Rate?, overwrite?, range?, tail?, normalize?, dither?}`
+> `project.export {path|output, source?, format?, sampleRate?, bitDepth?, mp3Rate?, overwrite?, range?, tail?, normalize?, dither?}`
 
 It renders the active project's arrangement with the same offline render the playback engine and
 `suhina-cli render` use (AGENTS.md rule 4), with the project's plug-ins started as
@@ -97,10 +90,9 @@ Rules the command keeps, wherever it runs:
   encode removes its own file and leaves the destination it would have replaced untouched.
 - A range renders like `clip.consolidate`'s tracks render today: rendered at the export's sample
   rate from the project's own start, the samples before `start` dropped, so a clip's position in
-  the file stays frame-true. `end` must be at least one beat after `start`:
-  `"end must be at least one beat after start"`. A range is capped at an hour of audio and at
-  the engine's 2 GiB of rendered samples, both checked before the first block; the whole
-  arrangement is bounded by the render's own hour limit (`suhina_engine::MAX_RENDER_SECONDS`).
+  the file stays frame-true. The exclusive end must round to a later sample frame.
+  Preceding blocks run through the graph and are discarded. The render is capped at one
+  hour including the prefix. The single-file command keeps at most 2 GiB of selected samples.
 - An empty arrangement refuses to export: `"the arrangement is empty; add a clip before
   exporting"`.
 - The extension in `path` and `format` must agree when both name one: a `.ogg` path exporting as
@@ -170,7 +162,7 @@ reproducible) applies when the file's depth is reduced; an oversampled renderer'
 already shaped elsewhere, so nothing else hunts it here. AIFF rides the same writer and joins
 when a user asks; it changes nothing above the writer.
 
-The export holds one whole-file buffer — the render itself — whichever format is written. FLAC
+The single-file call buffers the selected interval. Matrix encoders read blocks from shared storage. FLAC
 quantizes and encodes frame by frame and writes its bytes out as they come, where the encoder's
 own whole-stream `ByteSink` would hold the whole file in memory again before writing it; the
 staged rules keep the file's landing atomic all the same. Ogg Vorbis is fed to libvorbis in
@@ -185,27 +177,9 @@ gapless playback and the true length.
 
 ## In the app
 
-The basic dialog is in: file (typed or browsed), format, sample rate, depth, normalise, dither
-and overwrite. Its progress bar with Cancel and Continue in background is in too; the source and
-range rows are the slices after it. The command carries them already.
-
-**File › Export…**, beside Save as…, enabled when a project is open and not empty.
-
-The dialog:
-
-- **File name and folder**, with the project's name filled in (`<project name>.wav`), chosen
-  with the system save dialog like Save as… does — a new `PickField::ExportFile` through the
-  same [`PickRequest`](../architecture.md) path, so the window and its tests need no dialog and
-  every path can still be typed.
-- **Source**: *Whole mix* ‹default›, then every track and group in tree order, groups shown with
-  the tracks inside them indented. Choosing a node renders that node ([Sources](#sources-rendering-one-node-of-the-track-tree)).
-- **Format** with the file's extension following the choice; **Depth** shown only for PCM
-  formats (Ogg Vorbis and MP3 take none); **Sample rate** (44 100, 48 000, 88 200, 96 000, the
-  project's prefilled; with MP3 the row offers 32 000, 44 100 and 48 000); **MP3 rate**
-  (320 kbps ‹default›, 256, 192, 128, VBR V0, VBR V2), shown only for MP3;
-  **Range** (Whole ‹default›, Loop region, or Start/End beat fields the user fills; Loop region
-  takes the project's loop region when it has one, Start/End stay grey otherwise);
-  **Tail** in beats; **Normalize**; **Dither**.
+The [export dialog](export-matrix.md#using-the-dialog) starts with one range and one
+output. Its matrix and queue share a file preview, output controls and conflict handling.
+Picking a destination has no effect on the project file.
 
 Export runs while playback keeps playing: the render happens on a worker off the audio thread,
 like recording's WAV writing and the previews do. The dialog turns into a progress bar with
@@ -218,7 +192,7 @@ says where the file went: `"Exported <project> to <path>"` (with the warnings wh
 any); a failed export keeps the dialog open with the error.
 
 **Continue in background**, the close button over a rendering export, or Escape hide the dialog
-and leave the worker running; File › Export… again shows the running job, with its settings and
+and leave the worker running; File › Export audio… again shows the running job, with its settings and
 progress. The dialog's latest settings are remembered for the project through backgrounding,
 completion and failure, until another project opens Export; **Cancel** reverts the next dialog
 to the project's defaults. The status bar says where the file went when it finishes. Until the
@@ -259,9 +233,7 @@ export is gathering stops the export with it said.
 
 ## The engine's promises
 
-The offline render the matrix stands on is parallel, and its result does not depend on how many
-threads ran. These are promises, written down so the first slice does not foreclose them; they
-are built when the slices below need them.
+The offline graph uses the configured worker pool with a fixed summation order.
 
 - **A frozen track plays its file** when there is one for what is rendered, and its plug-ins are not
   started ([track-freeze.md](track-freeze.md) › Exports).
@@ -270,13 +242,10 @@ are built when the slices below need them.
   export renders that much longer and drops it from the start, so the file's first frame is the
   project's (or the range's) first, as it plays. A plug-in's latency is the one it has with its
   saved settings ([plug-in delay compensation](plugin-delay-compensation.md) › Offline renders).
-- **Parallel.** An offline render may use every core: independent sources render at the same
-  time, and a group sums its children once they are all done. Ranges render in parallel too,
-  each starting with a pre-roll so reverb and delay state is warm — the range render of this
-  spec already guarantees the warm state the long way, from the project's own start, and the
-  pre-roll is the shorter way to the same state. Encoding and writing run on threads of their
-  own, a file's samples never waiting for another file's encoder. The thread count is a
-  setting; the default is all cores minus one.
+- **Parallel.** Compatible cells share a traversal from the project's start to the
+  last required frame. Each tap observes its output without diverting audio from the bus.
+  At most four encoders run at once. Isolated routing or gated inputs can require additional
+  traversals with live processors in place of a frozen sum.
 - **Bit-identical whatever the thread count.** The summing order is fixed — a group's children
   in the project's track order, the buses after the tracks that feed them — never whoever
   finishes first. A render with one thread and a render with many are the same bytes; the
@@ -287,27 +256,8 @@ are built when the slices below need them.
 - **Cancel leaves nothing behind.** A cancelled render stops without a half-written file, at any
   time. The dialog's Cancel does this today; the matrix's job cancels the same way.
 
-The first slice honours them by not making them impossible: a render starts as a *job* — its
-source, range and settings are the command's params, handed to the offline render as data — not
-as a loop hard-wired to one file.
-
 ## The slices to the render matrix
 
-The render matrix (#205) is several files in one pass: any nodes of the track tree as sources ×
-any ranges, one file per cell, with the usual exports as presets on top of it — the whole mix,
-every top-level track as stems, selected tracks only, returns with and without the master's
-effects. It builds on the encode step and the node rendering this spec adds, slice by slice:
-
-1. **One chosen node to one file** — the `source` param of this spec (a track or a group, its own
-   devices, nothing after it). Everything else here is this slice.
-2. **The familiar options as settings of the same render job**, not a separate feature: render as
-   loop (the tail wraps to the range's start), a mono fold, and the sends-and-returns choice a
-   node render has to offer.
-3. **The matrix**: several sources and several ranges in one pass, one file per cell, the presets
-   above as ways to fill it, the progress and cancel of one job over all its files, and the
-   parallel scheduler the [promises](#the-engines-promises) describe.
-
-New file formats and new options plug into the writer and the render job without touching the
-core: the format table above is where an encoder joins, and a render job's settings are the same
-command's params whatever the file. Stems — what the matrix's presets produce — stay out of
-#601, with video, MIDI files and cloud places.
+See [the job format](export-matrix.md#the-job) for ranges, multiple outputs, routing,
+file names and end behavior. The [queue](export-matrix.md#queue) captures the inputs
+of a job independently of the open project.

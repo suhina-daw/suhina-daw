@@ -19,6 +19,10 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    pub(crate) fn grants(&self) -> (&[PathBuf], &[PathBuf]) {
+        (&self.read_roots, &self.write_roots)
+    }
+
     /// Both roots must exist; they are resolved to absolute paths now, so later checks compare
     /// real locations.
     pub fn new(read_root: Option<&Path>, write_root: Option<&Path>) -> Result<Self, String> {

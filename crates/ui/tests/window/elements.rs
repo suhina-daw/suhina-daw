@@ -2218,7 +2218,7 @@ fn a_rule_scoped_to_the_menu_bar_reaches_its_entries() {
     window.run_steps(4);
     window.get_by_label("File").click();
     window.run_steps(3);
-    window.get_by_label("Export…").hover();
+    window.get_by_label("Export audio…").hover();
     window.run_steps(3);
     let entry = filled_with(&window, odd(53));
     suhina_ui::kit::native_css::set_user_sheet(None);

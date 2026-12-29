@@ -86,6 +86,7 @@ impl Graph {
         plugins: &mut Plugins,
         source: Option<TrackId>,
         frozen: &crate::FrozenTracks,
+        export: bool,
     ) -> Result<Box<Self>, RenderError> {
         if !(8_000..=crate::MAX_SAMPLE_RATE).contains(&sample_rate) {
             return Err(RenderError::InvalidSampleRate(sample_rate));
@@ -145,7 +146,7 @@ impl Graph {
         };
         let chains_began = std::time::Instant::now();
         let (chains, latency) =
-            buses::build(project, audio, sample_rate, plugins, column_of, (assets, devices), source, &frozen)?;
+            buses::build(project, audio, sample_rate, plugins, column_of, (assets, devices), source, &frozen, export)?;
         let chains_took = chains_began.elapsed();
         let mut voices_took = std::time::Duration::ZERO;
         // The source render's capture: the node's chain, its subtree's chains and a block

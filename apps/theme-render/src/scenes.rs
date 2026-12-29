@@ -70,7 +70,7 @@ pub const FIXED: &[(&str, Step)] = &[
     ("settings-themes", |h| settings_page(h, "Themes")),
     ("settings-agents", |h| settings_page(h, "Agents and updates")),
     ("tooltip", tooltip),
-    ("export-dialog", |h| menu_item(h, "File", "Export…")),
+    ("export-dialog", |h| menu_item(h, "File", "Export audio…")),
     ("about-dialog", |h| menu_item(h, "Help", "About Suhina")),
     ("project-dialog", |h| {
         settle(h)?;

@@ -1489,7 +1489,7 @@ fn padded_regions_hold_their_views() {
     check(&mut h, "the Arrangement view");
     h.get_by_label("File").click();
     check(&mut h, "the File menu");
-    h.get_by_label("Export…").click();
+    h.get_by_label("Export audio…").click();
     check(&mut h, "the Export dialog");
     assert!(h.query_by_label("File to export to").is_some(), "the Export dialog is open");
     h.key_press(Key::Escape);

@@ -559,6 +559,19 @@ recording red ([plug-in manager](../spec/plugin-manager.md)).
 The app keeps them in `settings.txt` (`key = value` lines) in its app-data folder, the theme in
 use as `theme = <id>`; unknown lines are skipped with a warning in the status bar.
 
+## Manager panels
+
+Plug-in manager, Missing files and Export audio use `kit::panel`. Get the colors once
+per frame with `Inks` in the active theme region. Compose `Parts` from the available
+rectangle, toolbar and status heights and the minimum center width. Add a sidebar
+or inspector as needed. When there is too little space for an inspector, keep its
+controls accessible from a separate view. Call `lines` for the shared separators.
+
+Use `kit::table::Grid` for a two-axis selection table. The grid owns scrolling,
+fixed headers and the visible cell range. The caller supplies row identities,
+selection, keyboard focus and the cell contents. Keep source labels and their cells
+on the same vertical scroll offset.
+
 ## Project dialog and save prompt
 
 File › New or open (Ctrl+N) and Open (Ctrl+O, the path field takes the keys) show a dialog over
