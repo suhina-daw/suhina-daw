@@ -4191,6 +4191,8 @@ impl App {
             self.device_focus = false;
         }
         self.frame_trace.mark("input");
+        // Collect before the sample map, browser or a system drop can start a new decode.
+        suhina_plugins::trace::timed("drop poll", || self.poll_drop(ui.ctx()));
         self.poll_scan(ui.ctx());
         self.poll_ara_render(ui.ctx());
         self.poll_ara_cache(ui.ctx());
@@ -5075,8 +5077,6 @@ impl App {
                 .unwrap_or_default();
             drop_overlay(ui, view_area);
         }
-        // Collect a completed decode before a new drop can claim its place.
-        suhina_plugins::trace::timed("drop poll", || self.poll_drop(ui.ctx()));
         self.browser_drag(ui, over_editor, manual);
         self.tag_drag(ui);
         self.device_drag(ui);

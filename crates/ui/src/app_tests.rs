@@ -539,6 +539,60 @@ fn a_pointer_from_before_the_system_drag_does_not_target_a_slot() {
 }
 
 #[test]
+fn the_fallback_hint_includes_the_new_track_after_an_occupied_midi_track() {
+    for view in [View::Session, View::Arrangement] {
+        let mut h = drop_window(view);
+        let app = h.state_mut();
+        app.run(&Action::new("clip.create", json!({"track": 2, "scene": 0})));
+        let items = vec![drop::system_file(&drop_sample()).unwrap()];
+        let place = match view {
+            View::Session => "in scene 2",
+            View::Arrangement => "at the play start marker",
+        };
+        assert_eq!(
+            app.fallback_hint(&items).unwrap(),
+            format!("Drop as with Enter: a new audio track after Second {place}")
+        );
+        app.add_to_selected(items);
+        app.finish_drop();
+        let p = app.session().unwrap().project();
+        let track = p.tracks[2].id;
+        assert!(p.tracks[2].content.audio && !p.tracks[1].content.audio);
+        match view {
+            View::Session => {
+                assert!(p.launcher.columns.iter().find(|c| c.track == track).unwrap().slots[1].clip.is_some())
+            }
+            View::Arrangement => {
+                assert!(p.arrangement.lanes.iter().any(|l| l.track == Some(track) && !l.clips.is_empty()))
+            }
+        }
+    }
+}
+
+#[test]
+fn a_completed_decode_is_collected_before_an_add_from_the_sample_map() {
+    let mut h = drop_window(View::Session);
+    h.state_mut().set_browser_open(true);
+    h.run();
+    let app = h.state_mut();
+    let (send, decoded) = std::sync::mpsc::channel();
+    app.pending_drop = Some(PendingDrop {
+        project: app.projects.active(),
+        commands: vec![("marker.add", json!({"beat": 4.0, "name": "First"}))],
+        guards: vec![],
+        quick_add: None,
+        decoded,
+    });
+    send.send(Vec::new()).unwrap();
+    app.sample_map.add.push(drop::system_file(&drop_sample()).unwrap());
+    h.step();
+    h.state_mut().finish_drop();
+    let p = h.state().session().unwrap().project();
+    assert_eq!(p.arrangement.markers[0].name, "First");
+    assert_eq!(p.all_clips().count(), 1);
+}
+
+#[test]
 fn a_sample_on_a_header_uses_that_track_in_either_view() {
     use egui_kittest::kittest::Queryable;
     for view in [View::Arrangement, View::Session] {

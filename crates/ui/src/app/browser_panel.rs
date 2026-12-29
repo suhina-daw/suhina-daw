@@ -455,9 +455,26 @@ impl App {
     pub(super) fn fallback_hint(&self, items: &[BrowserItem]) -> Option<String> {
         let target = self.enter_target(items, self.selected_track())?;
         let project = self.session()?.project();
+        // clip.addFiles keeps an occupied track's kind. Files it cannot play go
+        // immediately after it, at the same beat or scene as the ones that fit.
+        let destination = |track| {
+            let name = project.shown_track_name(track);
+            let Some(t) = project.track(track) else { return name };
+            let audio = items.iter().any(|i| i.kind == drop::ItemKind::Sample);
+            let midi = items.iter().any(|i| i.kind == drop::ItemKind::Midi);
+            if audio && midi {
+                return format!("{name} and a new track after it");
+            }
+            if (audio && t.content.notes || midi && t.content.audio) && !suhina_session::takes_any_kind(project, track)
+            {
+                let kind = if audio { "audio" } else { "MIDI" };
+                return format!("a new {kind} track after {name}");
+            }
+            name
+        };
         let place = match target {
-            DropTarget::Lane { track, .. } => format!("{} at the play start marker", project.shown_track_name(track)),
-            DropTarget::Slot { track, scene } => format!("{} in scene {}", project.shown_track_name(track), scene + 1),
+            DropTarget::Lane { track, .. } => format!("{} at the play start marker", destination(track)),
+            DropTarget::Slot { track, scene } => format!("{} in scene {}", destination(track), scene + 1),
             DropTarget::NewTracks { scene: Some(_), .. } => "new tracks in scene 1".into(),
             DropTarget::NewTracks { .. } => "new tracks at the start".into(),
             DropTarget::Track(track) => project.shown_track_name(track),
