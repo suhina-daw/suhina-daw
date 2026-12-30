@@ -1533,7 +1533,7 @@ impl App {
     }
 
     /// The plan for a drop that is actually happening, with a kit preset's pad samples handed
-    /// to the decoder. [`App::drag_label`] uses [`App::plan_drop`] alone: a hover must not read
+    /// to the decoder. [`App::show_drop_target`] uses [`App::plan_drop`] alone. Hovering must not read
     /// and parse a preset, nor check its files on the window thread.
     pub(super) fn plan_drop_with_resources(
         &self,
