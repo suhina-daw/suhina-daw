@@ -33,6 +33,7 @@ pub mod name_clash_dialog;
 mod pad_controller;
 mod plugin_configure_dialog;
 mod plugin_host;
+mod preset_views;
 pub mod project_dialog;
 mod quick_add;
 mod running_copies;
@@ -513,6 +514,7 @@ struct SaveWorker {
 
 pub struct App {
     color_window: color_window::ColorWindow,
+    preset_views: preset_views::PresetViews,
     background: background::Background,
     /// When the level meters last showed something new (`ui.input` time).
     meters_moved_at: f64,
@@ -973,6 +975,7 @@ impl App {
         Self {
             projects,
             color_window: Default::default(),
+            preset_views: Default::default(),
             background: background::Background::default(),
             shown_project: None,
             stashes: HashMap::new(),
@@ -3577,6 +3580,10 @@ impl App {
             self.carry = None;
             self.color_history_changed();
         }
+        // A preset's name in use is asked about in the device's header.
+        if action.id == "device.savePreset" && self.ask_to_replace_preset(action) {
+            return;
+        }
         // Fit folder… asks for the folder first; the pick runs instrument.fitFolder.
         if action.id == "ui.instrumentFitFolder" {
             self.fit_folder_target = Some(action.params.clone());
@@ -3780,10 +3787,8 @@ impl App {
                 }
                 // A saved preset is said in the status bar, where the library writes land
                 // (`device.savePreset`, docs/decisions/0036-library-and-shipped-content.md › 5).
-                if action.id == "device.savePreset" {
-                    self.browser.refresh();
-                    let name = result["name"].as_str().unwrap_or_default();
-                    self.status = Status::Hint(format!("Preset {name} saved into the library's Presets folder"));
+                if matches!(action.id, "device.savePreset" | "device.updatePreset") {
+                    self.preset_saved(action.id, &result);
                 }
                 // A new track is selected and scrolled into view (#918).
                 if action.id == "track.add" {

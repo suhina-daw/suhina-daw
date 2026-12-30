@@ -41,6 +41,7 @@ mod detail_height;
 mod elements;
 mod export;
 mod mixer;
+mod presets;
 mod session;
 mod settings;
 mod snapshots;

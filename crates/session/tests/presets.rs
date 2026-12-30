@@ -3,6 +3,7 @@
 
 //! Presets of your own (docs/spec/presets.md): which preset a device holds, saving and updating
 //! one, and trying one on a track.
+#![allow(clippy::unwrap_used)] // test helpers outside #[test] functions
 
 use std::path::{Path, PathBuf};
 

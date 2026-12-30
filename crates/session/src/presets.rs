@@ -270,6 +270,11 @@ impl Session {
         crate::user_preset(base, &source.path(Some(base))?).ok()
     }
 
+    /// The name of the own preset for `device` that has `name` already.
+    pub fn own_preset_called(&self, device: &Device, name: &str) -> Option<String> {
+        self.own_preset_named(preset_device_id(device)?, name).map(|path| shown(&path))
+    }
+
     /// The own preset of the device `id` called `name`, whatever the case of its letters: the
     /// file systems of Windows and macOS keep one file for both.
     pub fn own_preset_named(&self, id: &str, name: &str) -> Option<PathBuf> {

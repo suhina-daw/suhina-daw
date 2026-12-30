@@ -3,6 +3,7 @@
 
 //! Preset collections, changing several presets at once, and presets as files for others
 //! (docs/spec/presets.md, docs/decisions/0046-preset-collections.md).
+#![allow(clippy::unwrap_used)] // test helpers outside #[test] functions
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

@@ -1011,9 +1011,16 @@ impl App {
         // The device whose Configure dialog is open builds its full parameter catalog; no other
         // plug-in pays for one.
         let configured = detail_view::configured(ui.ctx()).map(|(track, at, _)| (track, at));
+        if let Some((track, at, text, taken)) = self.preset_views.ask.take() {
+            detail_view::ask_name(ui.ctx(), track, &at, &text, Some(taken));
+        }
+        let active = self.projects.active();
+        self.preset_views
+            .follow(active.and_then(|id| Some((id, self.projects.get(id)?))), self.projects.preset_revision());
         let mut shown = self.session().map_or(detail_view::Detail::Nothing, |s| {
             detail_view::build_with_plugin_params(
-                s.project(),
+                // A preset being tried is shown as it is heard.
+                self.preset_views.tried.as_ref().unwrap_or(s.project()),
                 track,
                 clip,
                 &mut |t, p| reports.remove(&(t, p.to_vec())),
@@ -1024,6 +1031,10 @@ impl App {
         });
         if clip.is_none() && !self.track_devices && self.detail_showing == detail_view::Showing::Clip {
             shown = detail_view::Detail::NoClip;
+        }
+        if let Some(session) = active.and_then(|id| self.projects.get(id)) {
+            let views = &mut self.preset_views;
+            shown.give_presets(&mut |track, at| views.held(session, track, at));
         }
         // Automated parameters show what plays at the playhead, running or stopped (#706, #811);
         // without a player, at the start.

@@ -122,10 +122,21 @@ impl Session {
     /// The devices of `track` as they are heard while a preset is tried there; `None` otherwise.
     /// A view shows these in place of the project's.
     pub fn devices_with_trial(&self, track: TrackId) -> Option<Vec<Device>> {
-        let trial = self.preset_trial.as_ref().filter(|trial| trial.track == track)?;
+        self.preset_trial.as_ref().filter(|trial| trial.track == track)?;
+        self.project_with_trial()?.channel_of_track(track).map(|channel| channel.devices.clone())
+    }
+
+    /// The project as a track's devices are shown while a preset is tried on it; `None` otherwise.
+    pub fn project_with_trial(&self) -> Option<Project> {
+        let trial = self.preset_trial.as_ref()?;
         let mut heard = self.project.clone();
-        trial.put(&mut heard, self.midi_effects_on(track))?;
-        heard.channel_of_track(track).map(|channel| channel.devices.clone())
+        trial.put(&mut heard, self.midi_effects_on(trial.track))?;
+        Some(heard)
+    }
+
+    /// Counts what changes the devices shown: edits, undo, saved presets and trials.
+    pub fn shown_changes(&self) -> (u64, u64) {
+        (self.history.changes, self.preset_trials)
     }
 
     /// The preset being tried, if its place is still there.
@@ -144,6 +155,7 @@ impl Session {
     pub(crate) fn prune_trial(&mut self) {
         if self.preset_trial.is_some() && self.tried_preset().is_none() {
             self.preset_trial = None;
+            self.preset_trials = self.preset_trials.wrapping_add(1);
         }
     }
 
@@ -232,6 +244,7 @@ pub(crate) fn begin(session: &mut Session, params: &Value) -> Result<Value, Comm
         session.preset_trial = last;
         return Err(error);
     }
+    session.preset_trials = session.preset_trials.wrapping_add(1);
     let mut out = answer(session);
     if let Some(missing) = value.get("file_missing") {
         out["file_missing"] = missing.clone();
@@ -265,6 +278,7 @@ pub(crate) fn keep(session: &mut Session, _: &Value) -> Result<Value, CommandErr
         }
     };
     session.preset_trial = None;
+    session.preset_trials = session.preset_trials.wrapping_add(1);
     crate::devices::remember_removed_modulations(session, &before);
     session.push_undo(before);
     session.history.changes = session.history.changes.wrapping_add(1);
@@ -276,6 +290,7 @@ pub(crate) fn keep(session: &mut Session, _: &Value) -> Result<Value, CommandErr
 pub(crate) fn end(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     let ended = session.preset_trial.take().is_some();
     if ended {
+        session.preset_trials = session.preset_trials.wrapping_add(1);
         session.update_player(None)?;
     }
     Ok(json!({ "ended": ended }))

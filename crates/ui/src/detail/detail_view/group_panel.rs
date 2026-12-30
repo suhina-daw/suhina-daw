@@ -550,7 +550,11 @@ pub(super) fn group_panel(
         Pos2::new(switch.right() + PAD, header.top()),
         Pos2::new((mix_row.left() - PAD).max(switch.right() + PAD), header.bottom()),
     );
-    let renaming = crate::app::renaming_device(ui.ctx(), track, &device.at);
+    let (name, typing) = match super::preset_header::show(ui, painter, name, track, device, (bright, dim), actions) {
+        Some(name) => (name, false),
+        None => (name, true),
+    };
+    let renaming = typing || crate::app::renaming_device(ui.ctx(), track, &device.at);
     if !renaming {
         widgets::text_in(painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT), name_color);
     }

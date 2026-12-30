@@ -498,6 +498,8 @@ pub struct Session {
     pub(crate) sample_audition: Option<sample_audition::SampleAudition>,
     /// The preset being tried on a track (docs/spec/presets.md › Trying a preset).
     pub(crate) preset_trial: Option<preset_trial::PresetTrial>,
+    /// Counts the changes of `preset_trial`, for what a view keeps of it.
+    pub(crate) preset_trials: u64,
     /// The take lane heard in place of its track's clips (`take.solo`, #989): its track and its
     /// index in `arrangement.takes`. Not saved, not an undo step.
     pub(crate) take_solo: Option<(suhina_model::TrackId, usize)>,
@@ -602,6 +604,7 @@ impl Session {
             mapped_held: Vec::new(),
             sample_audition: None,
             preset_trial: None,
+            preset_trials: 0,
             take_solo: None,
             selection: selection::Selection::default(),
             arrangement_shown: false,
