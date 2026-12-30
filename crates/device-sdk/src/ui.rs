@@ -141,6 +141,8 @@ pub struct ImageAsset {
     pub id: String,
     pub data: String,
 }
+type AssetReader = image::ImageReader<Cursor<Vec<u8>>>;
+
 impl ImageAsset {
     /// Authoring helper: embeds a PNG/JPEG rather than retaining its file path.
     pub fn from_file(id: impl Into<String>, path: &Path) -> Result<Self, DeviceSdkError> {
@@ -158,7 +160,8 @@ impl ImageAsset {
         asset.dimensions()?;
         Ok(asset)
     }
-    fn reader(&self) -> Result<image::ImageReader<Cursor<Vec<u8>>>, DeviceSdkError> {
+    /// A reader of the image, and how many bytes the image has.
+    fn reader(&self) -> Result<(AssetReader, usize), DeviceSdkError> {
         if self.data.len() > MAX_ASSET_BYTES.div_ceil(3) * 4 {
             return Err(DeviceSdkError(format!("image {:?} exceeds 512 KiB", self.id)));
         }
@@ -166,6 +169,7 @@ impl ImageAsset {
         if bytes.len() > MAX_ASSET_BYTES {
             return Err(DeviceSdkError("decoded asset bytes exceed 512 KiB".into()));
         }
+        let size = bytes.len();
         let mut reader = image::ImageReader::new(Cursor::new(bytes))
             .with_guessed_format()
             .map_err(|e| DeviceSdkError(e.to_string()))?;
@@ -177,20 +181,25 @@ impl ImageAsset {
         limits.max_image_height = Some(4096);
         limits.max_alloc = Some(16 * 1024 * 1024);
         reader.limits(limits);
-        Ok(reader)
+        Ok((reader, size))
     }
     pub fn dimensions(&self) -> Result<[u32; 2], DeviceSdkError> {
-        let (w, h) =
-            self.reader()?.into_dimensions().map_err(|e| DeviceSdkError(format!("image {:?}: {e}", self.id)))?;
+        self.measure().map(|(dimensions, _)| dimensions)
+    }
+    /// The image's width and height, and how many bytes it has.
+    fn measure(&self) -> Result<([u32; 2], usize), DeviceSdkError> {
+        let (reader, size) = self.reader()?;
+        let (w, h) = reader.into_dimensions().map_err(|e| DeviceSdkError(format!("image {:?}: {e}", self.id)))?;
         if w == 0 || h == 0 || w > 4096 || h > 4096 || u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS {
             return Err(DeviceSdkError(format!("image {:?} exceeds dimension/pixel limits", self.id)));
         }
-        Ok([w, h])
+        Ok(([w, h], size))
     }
     /// Decode with limits off the audio thread; callers cache these pixels/textures.
     pub fn decode_rgba(&self) -> Result<(Vec<u8>, [usize; 2]), DeviceSdkError> {
         let [w, h] = self.dimensions()?;
-        let rgba = self.reader()?.decode().map_err(|e| DeviceSdkError(format!("image {:?}: {e}", self.id)))?.to_rgba8();
+        let rgba =
+            self.reader()?.0.decode().map_err(|e| DeviceSdkError(format!("image {:?}: {e}", self.id)))?.to_rgba8();
         Ok((rgba.into_raw(), [w as usize, h as usize]))
     }
 }
@@ -657,11 +666,9 @@ impl DeviceUi {
             if asset.id.is_empty() || asset.id.len() > 128 || !asset_ids.insert(asset.id.as_str()) {
                 return Err(fail("image ids must be unique and 1..128 bytes"));
             }
-            let [w, h] = asset.dimensions()?;
+            let ([w, h], size) = asset.measure()?;
             pixels += u64::from(w) * u64::from(h);
-            bytes = bytes
-                .checked_add(STANDARD.decode(&asset.data).map_err(|e| fail(&e.to_string()))?.len())
-                .ok_or_else(|| fail("asset size overflow"))?;
+            bytes = bytes.checked_add(size).ok_or_else(|| fail("asset size overflow"))?;
             if pixels > 4_000_000 || bytes > MAX_ASSETS_BYTES {
                 return Err(fail("combined image assets exceed byte/pixel limits"));
             }
