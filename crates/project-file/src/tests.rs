@@ -1851,6 +1851,25 @@ fn a_kit_preset_strips_sidechain_keys_and_refuses_instruments_in_returns() {
     assert!(from_json(&to_json(&project)).is_err());
 }
 
+/// A stored graph's role counts on a return whatever else its text holds: a key no reader knows
+/// does not let an instrument through.
+#[test]
+fn a_kit_return_reads_the_role_of_a_graph_with_an_unknown_key() {
+    use suhina_device_sdk::{Connection, DeviceGraph, DeviceRole, Node, NodeKind};
+    let mut effect = DeviceGraph::new("org.test.through", "Through", DeviceRole::Effect);
+    effect.nodes = vec![Node::audio_input("in"), Node::audio_output("out")];
+    effect.connections = vec![Connection::new("in", "out")];
+    let mut instrument = DeviceGraph::new("org.test.gate", "Gate", DeviceRole::Instrument);
+    instrument.nodes = vec![Node::new("gate", NodeKind::MidiGate), Node::audio_output("out")];
+    instrument.connections = vec![Connection::new("gate", "out")];
+    for (graph, accepted) in [(effect, true), (instrument, false)] {
+        let mut device = Device::new(&graph.name, DeviceKind::Sd);
+        let text = graph.to_sd().unwrap().replacen('{', r#"{"smoothing":1e400,"#, 1);
+        device.state = Some(text.into_bytes().into());
+        assert_eq!(return_device_is_effect(&device), accepted, "{}", graph.name);
+    }
+}
+
 #[test]
 fn a_kit_return_accepts_an_effect_plugin_and_refuses_an_instrument_plugin() {
     let pads: Vec<Branch> =
