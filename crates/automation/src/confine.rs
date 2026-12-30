@@ -74,7 +74,7 @@ pub fn confine(workspace: &Workspace, id: &str, mut params: Value, source: Optio
             PathKind::WriteFile | PathKind::WriteFolder => {}
         }
     }
-    if matches!(id, "device.add" | "track.add")
+    if matches!(id, "device.add" | "track.add" | "preset.try")
         && let Some(preset) = params.get("preset").and_then(Value::as_str)
     {
         for reference in suhina_session::instrument_preset_references(Path::new(preset))? {

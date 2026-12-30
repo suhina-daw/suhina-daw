@@ -1230,6 +1230,9 @@ pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, Comman
     if let Some(base) = session.library_base().map(Path::to_path_buf) {
         load_parameter_maps_from_disk(&base, &mut device);
     }
+    if let Some(preset) = &preset {
+        crate::presets::remember_added(session, params, &mut device, &preset.name);
+    }
     let with_file_result = |mut out: Value| {
         if let Some(missing) = &file_missing {
             out["file_missing"] = json!(missing);
@@ -2494,7 +2497,9 @@ fn preset_file_state(session: &Session, kind: &str, state: &str) -> String {
 /// the same name is replaced: the preset is the user's, and saving again keeps working. Nothing
 /// is written before the preset's bytes are made; the library's base is the one set on the
 /// session (`Session::set_library_base`).
-pub(crate) fn save_preset(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+///
+/// `over` is the preset it replaces, whose details are kept.
+pub(crate) fn save_preset(session: &mut Session, params: &Value, over: Option<&Path>) -> Result<Value, CommandError> {
     // The trimmed name is the file's name too ([ADR 0014] › 5, the review): a name typed with
     // padding writes the same file a plain typing of it replaces.
     let name = Args::new(params).text("name")?;
@@ -2508,7 +2513,7 @@ pub(crate) fn save_preset(session: &mut Session, params: &Value) -> Result<Value
         if Args::new(params).flag("collect")? {
             return Err("source collection is available for Instrument presets".into());
         }
-        return crate::group_presets::save(session, params);
+        return crate::group_presets::save(session, params, over);
     }
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
@@ -2542,7 +2547,7 @@ pub(crate) fn save_preset(session: &mut Session, params: &Value) -> Result<Value
     };
     let collect = Args::new(params).flag("collect")?;
     if info.id == "instrument" {
-        return crate::instrument_presets::save(session, &snapshot, name, &values, collect);
+        return crate::instrument_presets::save(session, &snapshot, name, &values, collect, over);
     }
     if collect {
         return Err("source collection is available for Instrument presets".into());
@@ -2553,6 +2558,7 @@ pub(crate) fn save_preset(session: &mut Session, params: &Value) -> Result<Value
     let file = state.map(|state| preset_file_state(session, info.id.as_ref(), &state));
     let bytes = suhina_device_registry::write_preset_file(&info.id, name, file.as_deref(), &values)
         .map_err(CommandError::new)?;
+    let bytes = crate::presets::with_details_of(bytes, over)?;
     let base = session.library_base().ok_or("the library's folder is not set")?;
     let folder = base.join("Presets").join(info.id.as_ref());
     if std::fs::create_dir_all(&folder).is_err() {

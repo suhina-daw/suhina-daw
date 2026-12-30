@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used)] // deterministic test helpers
 
 use super::temp_dir::TempDir;
+use crate::support::sound_of;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use suhina_engine::{AudioPool, Renderer};
@@ -51,9 +52,10 @@ fn loaded(library: &Path, sample: Option<&Path>) -> Session {
 
 fn save(session: &mut Session, collect: bool) -> PathBuf {
     let before = session.project().clone();
-    let result =
-        session.execute("device.savePreset", &json!({"track":1,"device":0,"name":"Bell","collect":collect})).unwrap();
-    assert_eq!(session.project(), &before, "saving changes the library only");
+    let result = session
+        .execute("device.savePreset", &json!({"track":1,"device":0,"name":"Bell","collect":collect,"replace":true}))
+        .unwrap();
+    assert_eq!(sound_of(session.project()), sound_of(&before), "saving leaves the sound as it is");
     PathBuf::from(result["preset"].as_str().unwrap())
 }
 
@@ -160,7 +162,7 @@ fn changed_sources_and_unknown_models_leave_previous_preset_and_project_whole() 
     let saved = std::fs::read(&preset).unwrap();
     let before = author.project().clone();
     suhina_test_support::write_wav(&source_path, 48000, 1, suhina_test_support::WavFormat::Int16, &[0.1; 9600]);
-    assert!(author.execute("device.savePreset", &json!({"track":1,"device":0,"name":"Bell"})).is_err());
+    assert!(author.execute("device.savePreset", &json!({"track":1,"device":0,"name":"Bell","replace":true})).is_err());
     assert_eq!(author.project(), &before);
     assert_eq!(std::fs::read(&preset).unwrap(), saved);
     let mut receiver = session();
@@ -203,7 +205,7 @@ fn outside_sources_require_collection_and_conflicting_assets_do_not_replace_a_sa
     let mut author = loaded(&library, Some(&sample));
     assert!(
         author
-            .execute("device.savePreset", &json!({"track":1,"device":0,"name":"Bell"}))
+            .execute("device.savePreset", &json!({"track":1,"device":0,"name":"Bell","replace":true}))
             .unwrap_err()
             .to_string()
             .contains("outside the library")
@@ -213,7 +215,11 @@ fn outside_sources_require_collection_and_conflicting_assets_do_not_replace_a_sa
     let state = suhina_device_registry::preset(&encoded, 1).unwrap().instrument.unwrap();
     let target = preset.parent().unwrap().join(state.sample.unwrap().path);
     std::fs::write(&target, b"conflicting bytes").unwrap();
-    assert!(author.execute("device.savePreset", &json!({"track":1,"device":0,"name":"Bell","collect":true})).is_err());
+    assert!(
+        author
+            .execute("device.savePreset", &json!({"track":1,"device":0,"name":"Bell","collect":true,"replace":true}))
+            .is_err()
+    );
     assert_eq!(std::fs::read(&preset).unwrap(), encoded);
     assert_eq!(std::fs::read(target).unwrap(), b"conflicting bytes");
 }

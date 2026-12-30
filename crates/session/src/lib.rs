@@ -97,6 +97,8 @@ mod relink;
 pub use instrument_presets::{InstrumentPresetReference, instrument_preset_references};
 mod reverse;
 pub use reverse::{REVERSED_FOLDER, is_reversed};
+mod preset_trial;
+mod presets;
 mod sample_audition;
 mod scales;
 mod selection;
@@ -156,6 +158,8 @@ pub use note_expression::{Lfo, Wave as LfoWave};
 pub use notes::{MAX_NOTES_PER_CLIP, MAX_NOTES_PER_COMMAND, midi_velocity};
 pub use player::{OutputHandle, Player};
 pub use plugins::{device_plugin, plugin_commands};
+pub use preset_trial::TriedPreset;
+pub use presets::{HeldPreset, PresetSource};
 pub use projects::{DeviceInputs, MAX_DEVICE_INPUTS};
 pub use projects::{
     MAX_OPEN_PROJECTS, OpenOptions, ProjectId, Projects, all_commands, commands_markdown, keep_saved_trust, params_of,
@@ -488,6 +492,8 @@ pub struct Session {
     pub(crate) mapped_held: Vec<mapping::HeldPad>,
     /// Temporary sample replacement on a drum kit pad (#1900); not saved, not an undo step.
     pub(crate) sample_audition: Option<sample_audition::SampleAudition>,
+    /// The preset being tried on a track (docs/spec/presets.md › Trying a preset).
+    pub(crate) preset_trial: Option<preset_trial::PresetTrial>,
     /// The take lane heard in place of its track's clips (`take.solo`, #989): its track and its
     /// index in `arrangement.takes`. Not saved, not an undo step.
     pub(crate) take_solo: Option<(suhina_model::TrackId, usize)>,
@@ -591,6 +597,7 @@ impl Session {
             live: live_input::LiveInput::default(),
             mapped_held: Vec::new(),
             sample_audition: None,
+            preset_trial: None,
             take_solo: None,
             selection: selection::Selection::default(),
             arrangement_shown: false,
@@ -762,15 +769,16 @@ impl Session {
     }
 
     /// The project as the engine plays it: with a soloed take lane's clips in place of its
-    /// track's (#989), and a temporary sample-replacement candidate on its pad (#1900), without
-    /// writing either into the project the person saves or undoes.
+    /// track's (#989), a temporary sample-replacement candidate on its pad (#1900) and the preset
+    /// being tried on its track, without writing any into the project the person saves or undoes.
     fn heard_project(&self) -> Option<Project> {
         let take = self.take_solo.and_then(|(track, index)| {
             self.project.arrangement.takes.get(index).filter(|t| t.track == track).map(|_| (track, index))
         });
         let replacement =
             self.sample_audition.as_ref().and_then(|audition| Some((audition, audition.heard_branch(&self.project)?)));
-        if take.is_none() && replacement.is_none() {
+        let tried = self.tried_preset().is_some();
+        if take.is_none() && replacement.is_none() && !tried {
             return None;
         }
         let mut heard = self.project.clone();
@@ -788,6 +796,10 @@ impl Session {
             && let Some(slot) = group.branches.get_mut(audition.pad)
         {
             *slot = branch;
+        }
+        // Last, so the tried preset is heard on the pad's kit too.
+        if tried {
+            self.hear_trial(&mut heard);
         }
         let _ = heard.assign_ids();
         Some(heard)
@@ -2541,6 +2553,12 @@ impl Session {
                     need.insert(path.to_string(), id.to_string());
                 }
             }
+        }
+        // A preset being tried runs its file though the project does not have it.
+        if let Some((path, id)) =
+            self.preset_trial.as_ref().and_then(|trial| crate::device_files::named_file(trial.device()))
+        {
+            need.insert(path.to_string(), id.to_string());
         }
         need
     }

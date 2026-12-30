@@ -9,13 +9,13 @@ fn instrument_presets_confine_nested_sources_without_authorizing_library_access(
     let path = dir.join("inside/own.instrument.preset.suhina");
     let mut preset = json!({"format":"suhina-preset","version":2,"device":"instrument","role":"instrument",
         "name":"Own","params":{},"instrument":{"profile":null,"sample":null}});
-    for id in ["device.add", "track.add"] {
+    for id in ["device.add", "track.add", "preset.try"] {
         std::fs::write(&path, serde_json::to_vec(&preset).unwrap()).unwrap();
         assert!(confine(&workspace, id, json!({"preset":path}), None).is_ok());
     }
     preset["instrument"]["sample"] =
         json!({"scope":"preset","path":"pack/kick.wav","sha256":"00".repeat(32),"bytes":1});
-    for id in ["device.add", "track.add"] {
+    for id in ["device.add", "track.add", "preset.try"] {
         std::fs::write(&path, serde_json::to_vec(&preset).unwrap()).unwrap();
         assert!(confine(&workspace, id, json!({"preset":path}), None).is_ok());
     }
@@ -144,7 +144,7 @@ fn a_kit_presets_embedded_sample_files_are_confined_too() {
     let bad = outside_sample.display().to_string();
     let inside = dir.join("inside/pack/inside.preset.suhina");
     std::fs::write(&inside, preset(&good, &good)).unwrap();
-    for id in ["device.add", "track.add"] {
+    for id in ["device.add", "track.add", "preset.try"] {
         assert!(
             confine(&workspace, id, json!({ "track": 1, "preset": inside.display().to_string() }), None).is_ok(),
             "{id} with an inside sample"
@@ -161,7 +161,7 @@ fn a_kit_presets_embedded_sample_files_are_confined_too() {
     // read root is refused when the preferred file is unavailable, for both commands.
     let fallback_outside = dir.join("inside/pack/fallback-outside.preset.suhina");
     std::fs::write(&fallback_outside, preset(&bad, "/no/such/preferred.wav")).unwrap();
-    for id in ["device.add", "track.add"] {
+    for id in ["device.add", "track.add", "preset.try"] {
         assert!(
             confine(&workspace, id, json!({ "track": 1, "preset": fallback_outside.display().to_string() }), None)
                 .is_err(),
@@ -171,7 +171,7 @@ fn a_kit_presets_embedded_sample_files_are_confined_too() {
     // A fallback inside the read root is allowed, with a distinct unavailable preferred path.
     let fallback_inside = dir.join("inside/pack/fallback-inside.preset.suhina");
     std::fs::write(&fallback_inside, preset(&good, "/no/such/preferred.wav")).unwrap();
-    for id in ["device.add", "track.add"] {
+    for id in ["device.add", "track.add", "preset.try"] {
         assert!(
             confine(&workspace, id, json!({ "track": 1, "preset": fallback_inside.display().to_string() }), None)
                 .is_ok(),

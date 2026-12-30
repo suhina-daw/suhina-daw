@@ -231,6 +231,7 @@ pub(crate) fn save(
     name: &str,
     values: &[(&str, f64)],
     collect: bool,
+    over: Option<&Path>,
 ) -> Result<Value, CommandError> {
     // Validate the name and declared controls before deriving any filesystem destination.
     suhina_device_registry::write_preset_file("instrument", name, None, values).map_err(CommandError::new)?;
@@ -245,6 +246,7 @@ pub(crate) fn save(
     let SavedSource { sample, copy } = save_source(session, device, &folder, name, collect)?;
     let payload = InstrumentPreset { profile, sample, model: reference };
     let encoded = suhina_device_registry::write_instrument_preset(name, values, &payload).map_err(CommandError::new)?;
+    let encoded = crate::presets::with_details_of(encoded, over)?;
     if let Some((target, bytes)) = copy {
         // A collected source keeps its owner's name. Hash directories make reuse explicit.
         publish_asset(base, &target, &bytes, "the collected source")?;

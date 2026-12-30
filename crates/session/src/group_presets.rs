@@ -161,7 +161,11 @@ impl Session {
 /// `device.savePreset` for a drum kit: writes the kit's device group into
 /// `Presets/drum-kit/<name>.drum-kit.preset.suhina`, publishing the whole file at once as a
 /// device preset does. The samples are referenced, not copied.
-pub(crate) fn save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+pub(crate) fn save(
+    session: &mut Session,
+    params: &Value,
+    over: Option<&std::path::Path>,
+) -> Result<Value, CommandError> {
     let name = Args::new(params).text("name")?;
     let name = suhina_device_registry::check_preset_name(name).map_err(CommandError::new)?.to_owned();
     let track = track_or_main_id(&session.project, params)?;
@@ -200,6 +204,7 @@ pub(crate) fn save(session: &mut Session, params: &Value) -> Result<Value, Comma
         }
     });
     let bytes = suhina_project_file::group_preset_json(&saved, &name).map_err(|e| CommandError::new(e.to_string()))?;
+    let bytes = crate::presets::with_details_of(bytes, over)?;
     let base = session.library_base().ok_or("the library's folder is not set")?;
     let folder = base.join("Presets").join(KIT_PRESET_FOLDER);
     if std::fs::create_dir_all(&folder).is_err() {
@@ -256,6 +261,7 @@ pub(crate) fn add(
     device = device.copied();
     mark_missing_pad_instruments(&mut device, session);
     let missing = resolve_samples(session, &mut device);
+    crate::presets::remember_added(session, params, &mut device, &preset_name);
     let (at, replaced) = device_groups::insert_instrument(session, params, device.clone())?;
     let mut missing_plugins: Vec<String> = suhina_model::walk_devices(std::slice::from_ref(&device))
         .into_iter()

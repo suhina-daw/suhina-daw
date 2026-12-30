@@ -1273,7 +1273,11 @@ fn a_preset_is_saved_into_the_library_and_replaced_on_saving_again() {
     assert_eq!(saved["name"], "Home Crunch");
     let path = PathBuf::from(saved["preset"].as_str().unwrap());
     assert_eq!(path, dir.join("Presets/nam-amp-modeler/Home Crunch.nam-amp-modeler.preset.suhina"));
-    assert_eq!(session.project(), &before, "saving a preset writes the library, not the project");
+    assert_eq!(
+        crate::support::sound_of(session.project()),
+        crate::support::sound_of(&before),
+        "saving leaves the sound"
+    );
 
     let read = suhina_device_registry::preset(&std::fs::read(&path).unwrap(), 1).unwrap();
     assert_eq!(read.file.as_deref(), Some(key), "the preset names the file the device runs");
@@ -1284,7 +1288,8 @@ fn a_preset_is_saved_into_the_library_and_replaced_on_saving_again() {
     // Saving again over the same name replaces the file with the device as it is now.
     run(&mut session, "device.setParam", json!({ "track": 1, "device": 0, "param": "inputGain", "value": 1.5 }))
         .unwrap();
-    run(&mut session, "device.savePreset", json!({ "track": 1, "device": 0, "name": "Home Crunch" })).unwrap();
+    run(&mut session, "device.savePreset", json!({ "track": 1, "device": 0, "name": "Home Crunch", "replace": true }))
+        .unwrap();
     let read = suhina_device_registry::preset(&std::fs::read(&path).unwrap(), 1).unwrap();
     assert_eq!(input_gain(&read), 1.5);
 
@@ -1299,7 +1304,8 @@ fn a_preset_is_saved_into_the_library_and_replaced_on_saving_again() {
         "the trimmed name is the file's"
     );
     assert_eq!(padded["name"], "Lead");
-    run(&mut session, "device.savePreset", json!({ "track": 1, "device": 0, "name": "Lead" })).unwrap();
+    run(&mut session, "device.savePreset", json!({ "track": 1, "device": 0, "name": "Lead", "replace": true }))
+        .unwrap();
     assert!(lead.exists(), "the plain typing replaced the padded name's file");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1886,7 +1892,11 @@ fn a_drum_kit_preset_saves_and_loads_into_another_project() {
     let before = session.project().clone();
     let saved =
         run(&mut session, "device.savePreset", json!({ "track": track, "device": 0, "name": "Kit A" })).unwrap();
-    assert_eq!(session.project(), &before, "saving a kit writes the library, not the project");
+    assert_eq!(
+        crate::support::sound_of(session.project()),
+        crate::support::sound_of(&before),
+        "saving leaves the sound"
+    );
     let path = PathBuf::from(saved["preset"].as_str().unwrap());
     assert_eq!(path, dir.join("Presets/drum-kit/Kit A.drum-kit.preset.suhina"));
     // A name that cannot be a file's is refused before anything is written.

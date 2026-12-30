@@ -45,3 +45,17 @@ pub fn toned(project: suhina_model::Project) -> suhina_session::Session {
     session.set_implicit_tones(true);
     session
 }
+
+/// A project without its devices' names and the presets they hold: what saving a device as a
+/// preset leaves as it was.
+pub fn sound_of(project: &suhina_model::Project) -> suhina_model::Project {
+    let mut project = project.clone();
+    for channel in &mut project.channels {
+        suhina_model::visit_devices_mut(&mut channel.devices, &mut |device| {
+            device.name.clear();
+            device.set_preset_data(None);
+            device.clear_preset_of();
+        });
+    }
+    project
+}

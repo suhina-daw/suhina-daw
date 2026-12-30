@@ -1979,6 +1979,10 @@ fn every_feature() -> Project {
     project.channels[0].devices[0].save_parameter_map_config("Live", &["filter_freq".into(), "volume".into()]).unwrap();
     // Version 35: the name a device had before a preset named it.
     project.channels[0].devices[0].set_preset_of("FM Synth");
+    // Version 36: the preset a device holds.
+    project.channels[0].devices[0].set_preset_data(Some(
+        br#"{"name":"Warm","preset":"fm-synth/User/Warm.fm-synth.preset.suhina","sound":"00ff"}"#.to_vec(),
+    ));
     // Version 11: a clip's own swing (#1221).
     project.arrangement.lanes[0].clips[0].swing = ClipSwing { amount: 0.6, own: true };
     // Version 13: a note's velocity range (#1282).
@@ -2245,6 +2249,10 @@ fn a_file_of_every_version_reads() {
         if version < 35 {
             // The preset-origin marker came with version 35.
             expected.channels[0].devices[0].clear_preset_of();
+        }
+        if version < 36 {
+            // The preset a device holds came with version 36.
+            expected.channels[0].devices[0].set_preset_data(None);
         }
         // Devices get their ids in document order when a file before version 6 is read.
         assert_eq!(from_json(&text).map(renumbered), Ok(renumbered(expected)), "version {version}");
@@ -2898,6 +2906,7 @@ fn a_project_without_curves_writes_what_version_24_wrote() {
     }
     project.channels[0].devices[0].clear_parameter_map();
     project.channels[0].devices[0].clear_preset_of();
+    project.channels[0].devices[0].set_preset_data(None);
     let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 24", 1);
     let v24 = std::fs::read_to_string(version_file(24)).unwrap().replace("\r\n", "\n");
     assert!(written == v24, "a project without curves writes something else than version 24 did");

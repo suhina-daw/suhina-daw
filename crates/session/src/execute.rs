@@ -50,6 +50,7 @@ impl Session {
         } else {
             self.selection.prune(&self.project);
         }
+        self.prune_trial();
         // A copied sender lets go of a destination as soon as it is gone, before a track added
         // later can take its id.
         self.clipboards.whole_tracks.prune(&self.project);
@@ -58,6 +59,11 @@ impl Session {
 
     fn run(&mut self, id: &str, params: &Value) -> Result<Value, CommandError> {
         self.pending_disk_changes.clear();
+        // Changing the device a preset is tried in keeps the preset: what is heard is what the
+        // person changes.
+        if self.preset_trial.is_some() && commands().iter().any(|c| c.id == id && c.kind == CommandKind::EDIT) {
+            crate::preset_trial::keep_if_named(self, params)?;
+        }
         let prepared = self.prepare(id, params)?;
         let spec = prepared.spec;
         match spec.kind {

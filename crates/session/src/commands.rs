@@ -35,6 +35,7 @@ mod marker;
 mod mixer;
 mod note;
 mod pad;
+mod preset;
 mod preview;
 mod project;
 mod range;
@@ -746,6 +747,7 @@ static NAMESPACES: &[&[CommandSpec]] = &[
     device::COMMANDS,
     instrument::COMMANDS,
     lfo::COMMANDS,
+    preset::COMMANDS,
     preview::COMMANDS,
     branch::COMMANDS,
     macros::COMMANDS,
