@@ -13,6 +13,12 @@ fn temp(name: &str) -> PathBuf {
     dir
 }
 
+/// `path` below `base` with the system's own separators, as the library writes its paths: what the
+/// browser keeps is compared as text, and Windows takes either slash.
+fn at(base: &Path, path: &str) -> PathBuf {
+    path.split('/').fold(base.to_path_buf(), |folder, part| folder.join(part))
+}
+
 fn preset(folder: &Path, device: &str, name: &str) -> PathBuf {
     std::fs::create_dir_all(folder).unwrap();
     let path = folder.join(format!("{name}.{device}.preset.suhina"));
@@ -28,17 +34,17 @@ fn key(path: &Path) -> String {
 fn old_presets_move_to_user_with_their_assets_and_browser_records_once() {
     let base = temp("move");
     let settings = base.join("settings");
-    let old = preset(&base.join("Presets/utility"), "utility", "Quiet");
-    let bell = preset(&base.join("Presets/instrument"), "instrument", "Bell");
-    std::fs::create_dir_all(base.join("Presets/instrument/Bell.assets/ab")).unwrap();
-    std::fs::write(base.join("Presets/instrument/Bell.assets/ab/bell.wav"), b"bell").unwrap();
-    let kit = base.join("Presets/drum-kit/Kit A.drum-kit.preset.suhina");
+    let old = preset(&at(&base, "Presets/utility"), "utility", "Quiet");
+    let bell = preset(&at(&base, "Presets/instrument"), "instrument", "Bell");
+    std::fs::create_dir_all(at(&base, "Presets/instrument/Bell.assets/ab")).unwrap();
+    std::fs::write(at(&base, "Presets/instrument/Bell.assets/ab/bell.wav"), b"bell").unwrap();
+    let kit = at(&base, "Presets/drum-kit/Kit A.drum-kit.preset.suhina");
     std::fs::create_dir_all(kit.parent().unwrap()).unwrap();
     std::fs::write(&kit, b"{}").unwrap();
     // What is no preset of a known device is not Suhina's to move.
-    let note = base.join("Presets/utility/Notes.txt");
+    let note = at(&base, "Presets/utility/Notes.txt");
     std::fs::write(&note, b"mine").unwrap();
-    let pack = preset(&base.join("Presets/utility/A friend's"), "utility", "Theirs");
+    let pack = preset(&at(&base, "Presets/utility/A friend's"), "utility", "Theirs");
     let bytes = std::fs::read(&old).unwrap();
 
     let mut library = Library::new(Some(settings.clone()));
@@ -51,12 +57,12 @@ fn old_presets_move_to_user_with_their_assets_and_browser_records_once() {
     let said = move_old_presets(&base, &mut library);
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("moved 3"), "{said:?}");
-    let new = base.join("Presets/utility/User/Quiet.utility.preset.suhina");
-    let new_bell = base.join("Presets/instrument/User/Bell.instrument.preset.suhina");
-    let new_kit = base.join("Presets/drum-kit/User/Kit A.drum-kit.preset.suhina");
+    let new = at(&base, "Presets/utility/User/Quiet.utility.preset.suhina");
+    let new_bell = at(&base, "Presets/instrument/User/Bell.instrument.preset.suhina");
+    let new_kit = at(&base, "Presets/drum-kit/User/Kit A.drum-kit.preset.suhina");
     assert_eq!(std::fs::read(&new).unwrap(), bytes);
-    assert_eq!(std::fs::read(base.join("Presets/instrument/User/Bell.assets/ab/bell.wav")).unwrap(), b"bell");
-    assert!(!old.exists() && !bell.exists() && !kit.exists() && !base.join("Presets/instrument/Bell.assets").exists());
+    assert_eq!(std::fs::read(at(&base, "Presets/instrument/User/Bell.assets/ab/bell.wav")).unwrap(), b"bell");
+    assert!(!old.exists() && !bell.exists() && !kit.exists() && !at(&base, "Presets/instrument/Bell.assets").exists());
     assert!(note.exists() && pack.exists());
     let mut listed: Vec<PathBuf> = user_presets(&base).into_iter().map(|(_, path, _)| path).collect();
     listed.sort();
@@ -76,13 +82,13 @@ fn old_presets_move_to_user_with_their_assets_and_browser_records_once() {
 #[test]
 fn a_preset_that_cannot_move_stays_whole_and_listed() {
     let base = temp("taken");
-    let old = preset(&base.join("Presets/utility"), "utility", "Quiet");
-    let newer = preset(&base.join("Presets/utility/User"), "utility", "Quiet");
+    let old = preset(&at(&base, "Presets/utility"), "utility", "Quiet");
+    let newer = preset(&at(&base, "Presets/utility/User"), "utility", "Quiet");
     std::fs::write(&newer, b"newer").unwrap();
-    let bell = preset(&base.join("Presets/instrument"), "instrument", "Bell");
+    let bell = preset(&at(&base, "Presets/instrument"), "instrument", "Bell");
     for folder in ["Presets/instrument/Bell.assets", "Presets/instrument/User/Bell.assets"] {
-        std::fs::create_dir_all(base.join(folder)).unwrap();
-        std::fs::write(base.join(folder).join("bell.wav"), folder).unwrap();
+        std::fs::create_dir_all(at(&base, folder)).unwrap();
+        std::fs::write(at(&base, folder).join("bell.wav"), folder).unwrap();
     }
     let mut library = Library::new(None);
     library.pin(&key(&old)).unwrap();
@@ -92,7 +98,7 @@ fn a_preset_that_cannot_move_stays_whole_and_listed() {
     assert_eq!(std::fs::read(&newer).unwrap(), b"newer");
     assert!(bell.exists());
     assert_eq!(
-        std::fs::read_to_string(base.join("Presets/instrument/Bell.assets/bell.wav")).unwrap(),
+        std::fs::read_to_string(at(&base, "Presets/instrument/Bell.assets/bell.wav")).unwrap(),
         "Presets/instrument/Bell.assets"
     );
     assert_eq!(library.pinned(), [key(&old)], "its pin stays with it");
@@ -107,8 +113,8 @@ fn a_preset_that_cannot_move_stays_whole_and_listed() {
 #[test]
 fn a_user_folder_that_cannot_be_made_leaves_the_presets_alone() {
     let base = temp("blocked");
-    let old = preset(&base.join("Presets/utility"), "utility", "Quiet");
-    std::fs::write(base.join("Presets/utility/User"), b"a file").unwrap();
+    let old = preset(&at(&base, "Presets/utility"), "utility", "Quiet");
+    std::fs::write(at(&base, "Presets/utility/User"), b"a file").unwrap();
     let said = move_old_presets(&base, &mut Library::new(None));
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(old.exists());
@@ -120,9 +126,9 @@ fn a_user_folder_that_cannot_be_made_leaves_the_presets_alone() {
 #[test]
 fn records_left_behind_by_an_interrupted_move_follow_at_the_next_start() {
     let base = temp("interrupted");
-    let new = preset(&base.join("Presets/utility/User"), "utility", "Quiet");
-    let old = base.join("Presets/utility/Quiet.utility.preset.suhina");
-    let gone = base.join("Presets/utility/Gone.utility.preset.suhina");
+    let new = preset(&at(&base, "Presets/utility/User"), "utility", "Quiet");
+    let old = at(&base, "Presets/utility/Quiet.utility.preset.suhina");
+    let gone = at(&base, "Presets/utility/Gone.utility.preset.suhina");
     let mut library = Library::new(None);
     library.pin(&key(&old)).unwrap();
     library.pin(&key(&gone)).unwrap();
@@ -136,7 +142,7 @@ fn records_left_behind_by_an_interrupted_move_follow_at_the_next_start() {
 fn records_that_cannot_be_written_are_tried_again() {
     let base = temp("unwritable");
     let settings = base.join("settings");
-    let old = preset(&base.join("Presets/utility"), "utility", "Quiet");
+    let old = preset(&at(&base, "Presets/utility"), "utility", "Quiet");
     let mut library = Library::new(Some(settings.clone()));
     library.pin(&key(&old)).unwrap();
     // A folder in the place of the file written before the rename makes the write fail, for root too.
@@ -148,7 +154,7 @@ fn records_that_cannot_be_written_are_tried_again() {
     std::fs::remove_dir(&blocked).unwrap();
     let mut library = Library::new(Some(settings));
     assert_eq!(move_old_presets(&base, &mut library), Vec::<String>::new());
-    assert_eq!(library.pinned(), [key(&base.join("Presets/utility/User/Quiet.utility.preset.suhina"))]);
+    assert_eq!(library.pinned(), [key(&at(&base, "Presets/utility/User/Quiet.utility.preset.suhina"))]);
     let _ = std::fs::remove_dir_all(&base);
 }
 

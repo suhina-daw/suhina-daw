@@ -1437,7 +1437,8 @@ fn a_shipped_preset_saved_again_goes_to_user() {
     run(&mut p, "device.add", json!({ "track": 3, "stock": "eq/telephone" })).unwrap();
     let saved = run(&mut p, "device.savePreset", json!({ "track": 3, "device": 0, "name": "Telephone" })).unwrap();
     let own = settings.join("Presets/eq/User/Telephone.eq.preset.suhina");
-    assert_eq!(saved["preset"], own.display().to_string());
+    // As paths: Windows writes this one with both slashes.
+    assert_eq!(Path::new(saved["preset"].as_str().unwrap()), own);
     assert!(own.exists());
     assert_eq!(std::fs::read(&copy).unwrap(), before);
     let _ = std::fs::remove_dir_all(&settings);
