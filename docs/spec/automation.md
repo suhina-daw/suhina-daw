@@ -357,8 +357,11 @@ clip came from, whose devices they name. All of it is part of the clip's command
 
 Each track header has an envelope button at the end of its first row ("Show automation of
 Drums"); a click shows the track's automation lanes under it, and another hides them. Whether a
-track's lanes are open is the view's own state. Return tracks have no lanes yet; Main's are under
-its row ([arrangement editing](arrangement-editing.md), #687).
+track's lanes are open is the view's own state. Return tracks and Main show theirs under their
+rows ([arrangement editing](arrangement-editing.md), #687). **A** (`view.automation`) opens the
+lanes of every track and of Main, or closes them all when all of them are open (#1798). Closing a
+track's lanes lets go of the points, the range and the headers picked in them and of the lane a
+paste goes to, so an edit key never changes a lane that is not on screen.
 
 The lanes are the **top lane** and the **mounted lanes** under it (#1322):
 

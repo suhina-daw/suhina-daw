@@ -11,7 +11,9 @@ use egui::{Key, Modifiers, Pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use suhina_engine::model::automation::{self, Curve};
-use suhina_engine::model::{AutomationLane, AutomationPoint, Device, DeviceKind, DeviceParam, Extensions, Project};
+use suhina_engine::model::{
+    AutomationLane, AutomationPoint, Device, DeviceKind, DeviceParam, Extensions, Project, TrackId,
+};
 use suhina_session::Session;
 use suhina_ui::demo::demo_project;
 use suhina_ui::{App, kit::theme};
@@ -151,6 +153,144 @@ fn the_envelope_button_shows_and_hides_a_tracks_lanes() {
     harness.get_by_label("Hide automation of Drums").click();
     harness.run();
     assert!(harness.query_by_label("Volume automation on Drums").is_none());
+}
+
+/// The key that shows every track's lanes shows Main's too, and hides them with the rest (#1798).
+#[test]
+fn the_automation_key_shows_and_hides_mains_lanes_with_the_tracks() {
+    let mut harness = arrangement(demo_project());
+    let press = |harness: &mut Harness<'static, App>| {
+        harness.key_press(Key::A);
+        harness.run();
+    };
+    press(&mut harness);
+    assert!(harness.query_by_label("Hide automation of Main").is_some(), "Main's lanes open");
+    assert!(harness.query_by_label("Hide automation of Drums").is_some(), "and a track's");
+    press(&mut harness);
+    assert!(harness.query_by_label("Show automation of Main").is_some(), "Main's lanes close");
+    assert!(harness.query_by_label("Show automation of Drums").is_some(), "and a track's");
+    // Main's opened by hand: the key opens the tracks' and leaves Main's open, then closes all.
+    harness.get_by_label("Show automation of Main").click();
+    harness.run();
+    press(&mut harness);
+    assert!(harness.query_by_label("Hide automation of Main").is_some(), "Main's lanes stay open");
+    assert!(harness.query_by_label("Hide automation of Drums").is_some(), "a track's open");
+    press(&mut harness);
+    assert!(harness.query_by_label("Show automation of Main").is_some(), "all close");
+}
+
+/// Main's volume lane in a tall window, with points at beats 4, 12 and 24, the middle one lower, and
+/// the tracks' lanes open too, so the next A closes them all.
+fn with_mains_volume_drawn() -> Harness<'static, App> {
+    let mut project = suhina_session::blank_project();
+    let main = project.channel_of_track_mut(TrackId::MAIN).expect("Main's channel");
+    let mut volume = AutomationLane::new("volume");
+    for (beat, value) in [(4.0, 0.0), (12.0, -20.0), (24.0, 0.0)] {
+        volume.insert(AutomationPoint::new(beat, value));
+    }
+    main.automation.push(volume);
+    let mut harness = arrangement_sized(project, (1280.0, 1000.0));
+    harness.key_press(Key::A);
+    harness.run();
+    harness
+}
+
+/// The beats of the volume points on `track`.
+fn volume_beats(harness: &Harness<'static, App>, track: TrackId) -> Vec<f64> {
+    let project = harness.state().session().expect("a session").project();
+    let lane = project.channel_of_track(track).and_then(|c| c.lane("volume"));
+    lane.map_or_else(Vec::new, |l| l.points.iter().map(|p| p.beat).collect())
+}
+
+/// A range painted on a lane goes with it when the lane closes: Delete then leaves the envelope
+/// that is not on screen alone (#1798). While the lane shows, Delete edits the range.
+#[test]
+fn delete_leaves_a_painted_range_alone_once_its_lane_is_closed() {
+    for hidden in [false, true] {
+        let mut harness = with_mains_volume_drawn();
+        assert_eq!(volume_beats(&harness, TrackId::MAIN), [4.0, 12.0, 24.0]);
+        let rect = harness.get_by_label("Volume automation on Main").rect();
+        let beat = harness.state().arrangement().beat_width;
+        let from = Pos2::new(rect.left() + 8.0 * beat, rect.top() + rect.height() * 0.45);
+        drag(&mut harness, from, vec2(12.0 * beat, 0.0));
+        assert!(harness.state().arrangement().automation.range.is_some(), "a range is painted");
+        if hidden {
+            harness.key_press(Key::A);
+            harness.run();
+            assert!(harness.query_by_label("Volume automation on Main").is_none(), "Main's lane is closed");
+        }
+        harness.key_press(Key::Delete);
+        harness.run();
+        let left = volume_beats(&harness, TrackId::MAIN);
+        if hidden {
+            assert_eq!(left, [4.0, 12.0, 24.0], "nothing changes out of sight");
+        } else {
+            assert!(!left.contains(&12.0), "the range on screen is deleted: {left:?}");
+        }
+    }
+}
+
+/// The lane a paste goes to is let go of with its lanes too, and another track's stays (#1798).
+#[test]
+fn closing_a_tracks_lanes_lets_go_of_what_the_edit_keys_act_on_there() {
+    let mut harness = with_mains_volume_drawn();
+    let rect = harness.get_by_label("Volume automation on Main").rect();
+    let beat = harness.state().arrangement().beat_width;
+    let from = Pos2::new(rect.left() + 8.0 * beat, rect.top() + rect.height() * 0.45);
+    drag(&mut harness, from, vec2(12.0 * beat, 0.0));
+    harness.get_by_label("Hide automation of 1 MIDI").click();
+    harness.run();
+    let lanes = &harness.state().arrangement().automation;
+    assert!(lanes.range.is_some() && lanes.takes_point_keys("paste"), "another track's lanes closed");
+    harness.get_by_label("Hide automation of Main").click();
+    harness.run();
+    let lanes = &harness.state().arrangement().automation;
+    assert!(lanes.range.is_none() && !lanes.takes_point_keys("paste"), "Main's lanes closed");
+}
+
+/// In a short view the returns' lanes and Main's have areas of their own: none lies over another,
+/// the wheel brings a return's lane that has no room into view, and a click edits the lane it is
+/// on (#1798).
+#[test]
+fn in_a_short_view_no_returns_lane_lies_over_mains() {
+    let mut harness = arrangement_sized(suhina_session::blank_project(), (1280.0, 600.0));
+    click_anywhere(&mut harness, true);
+    harness.key_press(Key::A);
+    harness.run();
+    let area = |h: &Harness<'static, App>, name: &str| {
+        h.query_by_label(&format!("Volume automation on {name}")).map(|lane| lane.rect())
+    };
+    let apart = |h: &Harness<'static, App>| {
+        let main = area(h, "Main").expect("Main's lane shows");
+        for name in ["A Return", "B Return"] {
+            let shared = area(h, name).map_or(0.0, |r| r.intersect(main).height().max(0.0));
+            assert_eq!(shared, 0.0, "{name}'s lane lies over Main's");
+        }
+        main
+    };
+    let main = apart(&harness);
+    let returns = harness.get_by_label("Track A Return").rect();
+    harness.hover_at(returns.center());
+    harness.run();
+    harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -500.0),
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    harness.run();
+    assert_eq!(apart(&harness), main, "Main stays where it is");
+    let b = area(&harness, "B Return").expect("the wheel brings B Return's lane into view");
+    assert!(b.height() > 20.0, "with room to edit it: {b:?}");
+    let tracks: Vec<TrackId> = {
+        let project = harness.state().session().expect("a session").project();
+        project.tracks.iter().filter(|t| t.name == "B Return").map(|t| t.id).collect()
+    };
+    click_at(&mut harness, Pos2::new(b.left() + 200.0, b.center().y));
+    assert_eq!((volume_beats(&harness, tracks[0]).len(), volume_beats(&harness, TrackId::MAIN).len()), (1, 0));
+    click_at(&mut harness, Pos2::new(main.left() + 200.0, main.center().y));
+    assert_eq!((volume_beats(&harness, tracks[0]).len(), volume_beats(&harness, TrackId::MAIN).len()), (1, 1));
 }
 
 /// A click on a lane adds a point on the grid at the pointer's height, and undo removes it.
