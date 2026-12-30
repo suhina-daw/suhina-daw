@@ -51,25 +51,26 @@ fn a_saved_preset_finds_a_search() {
     p.set_library_base(settings.clone());
     let device = settings.join("Presets").join("utility");
     std::fs::create_dir_all(&device).unwrap();
+    let saved = device.join("Home Squeeze.utility.preset.suhina");
     std::fs::write(
-        device.join("Home Squeeze.utility.preset.suhina"),
+        &saved,
         r#"{ "format": "suhina-preset", "version": 1, "device": "utility", "role": "effect", "name": "Home Squeeze", "params": {} }"#,
     )
     .unwrap();
+    // By the whole file, never by a part of its name: a preset that ships may be called anything.
+    let lists = |found: &Value, file: &Path| {
+        let items = found["items"].as_array().unwrap();
+        items.iter().any(|item| item["item"].as_str().is_some_and(|item| Path::new(item) == file))
+    };
     let found = run(&mut p, "library.search", json!({ "text": "squeeze", "category": "presets" })).unwrap();
-    assert!(names(&found).iter().any(|n| n == "Home Squeeze"), "the saved preset finds a search: {:?}", names(&found));
+    assert!(lists(&found, &saved), "the saved preset finds a search: {found}");
     // An unknown device's folder lists nothing: only a device this version knows.
     let stray = settings.join("Presets").join("not-a-device");
     std::fs::create_dir_all(&stray).unwrap();
-    std::fs::write(stray.join("Ghost.not-a-device.preset.suhina"), b"{}").unwrap();
+    let ghost = stray.join("Ghost.not-a-device.preset.suhina");
+    std::fs::write(&ghost, b"{}").unwrap();
     let found = run(&mut p, "library.search", json!({ "text": "ghost", "category": "presets" })).unwrap();
-    // Only this file is asked about: a preset that ships may hold the word too.
-    let listed = found["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|item| item["item"].as_str().is_some_and(|item| item.contains("not-a-device")));
-    assert!(!listed, "an unknown device's preset lists nowhere: {found}");
+    assert!(!lists(&found, &ghost), "an unknown device's preset lists nowhere: {found}");
 }
 
 /// A Trash for tests: the files leave the library, and no real Trash is touched.
