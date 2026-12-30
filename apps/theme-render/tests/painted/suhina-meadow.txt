@@ -2,12 +2,12 @@
 # digest`, written by `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted`
 # (tests/painted.rs).
 agent-dialog suhina-meadow d4e79f695c745066
-arrangement suhina-meadow 84652514760a14f4
-arrangement-scrolled suhina-meadow 6b829b8dd15573bf
+arrangement suhina-meadow 8cc7217dc7d03ee2
+arrangement-scrolled suhina-meadow fd0e03e203193623
 browser suhina-meadow 384fa3af23e3a026
 browser-plug-ins suhina-meadow 3a116af1b0ffb69f
 browser-search suhina-meadow 76bd4f595cbe35e2
-clip-audio suhina-meadow f578bd3ed09997d3
+clip-audio suhina-meadow 6885a66debc24e3b
 clip-midi suhina-meadow 7b98c6b92aee141b
 color-menu-saved suhina-meadow 65c5f25beb856350
 color-picker suhina-meadow 87055cafa7c38ec1
@@ -36,7 +36,7 @@ expanded-vinyl-distortion suhina-meadow 0f521b743118b6a1
 expanded-viola suhina-meadow 3408f172dcd078ae
 expanded-violin suhina-meadow 68d2f72694f2c657
 export-dialog suhina-meadow e283a7263cdf8f62
-grid-menu suhina-meadow eb07ecd07adb1eeb
+grid-menu suhina-meadow e0d180548dbd72fb
 instrument-instrument suhina-meadow 97c0e5612809601d
 instrument-sampler suhina-meadow d67f5ad635c73e1c
 launcher suhina-meadow 0562df6bd9815611
@@ -47,7 +47,7 @@ launcher-toggles suhina-meadow 0b363475b6931853
 menu suhina-meadow 30b6cb4099081a1c
 missing-files suhina-meadow e6e0f7d874e34cb9
 new-theme-dialog suhina-meadow 55f39647b3434e51
-piano-roll suhina-meadow 2b5fcda86497e273
+piano-roll suhina-meadow 94e897ed636e9547
 project-dialog suhina-meadow 244b71f933d3b570
 quantize-menu suhina-meadow f08171bfd56e9f0c
 quick-add suhina-meadow 7c32b54f963cf4f9

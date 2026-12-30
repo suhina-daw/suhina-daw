@@ -2,12 +2,12 @@
 # digest`, written by `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted`
 # (tests/painted.rs).
 agent-dialog suhina-glass afae9c25b5d62c8f
-arrangement suhina-glass f4f1f58da705b3c6
-arrangement-scrolled suhina-glass fac35d2661928d8c
+arrangement suhina-glass 00f353cf7833045e
+arrangement-scrolled suhina-glass fe347f76d5c0f542
 browser suhina-glass 8462376b3d5c36ba
 browser-plug-ins suhina-glass 306697d77b4209e1
 browser-search suhina-glass ee16276501865988
-clip-audio suhina-glass 2c87d1b4c1a62871
+clip-audio suhina-glass e457fa131aa03495
 clip-midi suhina-glass f3eec582381e2baf
 color-menu-saved suhina-glass 0a010b2c66dde3fb
 color-picker suhina-glass 11cd14a61b5e810b
@@ -36,7 +36,7 @@ expanded-vinyl-distortion suhina-glass 2ddb1c4de6fc5d75
 expanded-viola suhina-glass cdba162e1f396155
 expanded-violin suhina-glass cba86d973e55fdee
 export-dialog suhina-glass cbdc8258d7fba590
-grid-menu suhina-glass 3783eacf9e17a708
+grid-menu suhina-glass 9487be997e95db12
 instrument-instrument suhina-glass 8a0b5b99e3e53cbd
 instrument-sampler suhina-glass 6673b440624fe495
 launcher suhina-glass 1cbb82b62460ec0d
@@ -47,7 +47,7 @@ launcher-toggles suhina-glass 6b46fb81d12c4442
 menu suhina-glass 5cae57e796a8d2ac
 missing-files suhina-glass 6357d443c8a19b6f
 new-theme-dialog suhina-glass 41b836344d648ec8
-piano-roll suhina-glass 201346fddbc1fe26
+piano-roll suhina-glass 69410cf0ab2d64fe
 project-dialog suhina-glass 42e590ec49232663
 quantize-menu suhina-glass f257821ef72710e9
 quick-add suhina-glass 67e4f7f601d31d0d

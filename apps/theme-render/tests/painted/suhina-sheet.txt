@@ -2,12 +2,12 @@
 # digest`, written by `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted`
 # (tests/painted.rs).
 agent-dialog suhina-sheet 4968deb30c2714aa
-arrangement suhina-sheet 0e3f6bc88ac0381b
-arrangement-scrolled suhina-sheet 1086bb7eaa503dc7
+arrangement suhina-sheet 512c7d064cc24efb
+arrangement-scrolled suhina-sheet c60f905c124a6211
 browser suhina-sheet 34f901efaa306148
 browser-plug-ins suhina-sheet 36ee298ab6dc60cc
 browser-search suhina-sheet 1e11fc99ef22d505
-clip-audio suhina-sheet d65688b493cc175c
+clip-audio suhina-sheet 832aeb9f85e9352c
 clip-midi suhina-sheet 0d299b7e5f2200cc
 color-menu-saved suhina-sheet c962762dc9121f15
 color-picker suhina-sheet b25ebf4397465b2c
@@ -36,7 +36,7 @@ expanded-vinyl-distortion suhina-sheet 27c15ea6346c8115
 expanded-viola suhina-sheet e5a4f114c2cdfd14
 expanded-violin suhina-sheet 0916bdd992cf12d3
 export-dialog suhina-sheet 8d4abce68d2242e9
-grid-menu suhina-sheet a9f539e63ecf0264
+grid-menu suhina-sheet 6989cfb6a08f99e0
 instrument-instrument suhina-sheet 3e2f14b2ec43e96c
 instrument-sampler suhina-sheet 4a1ebc15a79db5dc
 launcher suhina-sheet 20de29ac30ee9bab
@@ -47,7 +47,7 @@ launcher-toggles suhina-sheet 3d4083a9c071e774
 menu suhina-sheet 442d6050aaa68893
 missing-files suhina-sheet 617aaf6e1b86daae
 new-theme-dialog suhina-sheet b6cd71f6b2d8ea5f
-piano-roll suhina-sheet 8d82ffc359f04920
+piano-roll suhina-sheet 24decae32e4d247a
 project-dialog suhina-sheet b4c53d498aa00208
 quantize-menu suhina-sheet 0bfcba3b1b254e3a
 quick-add suhina-sheet 81e953e1f1e479b5

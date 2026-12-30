@@ -2,12 +2,12 @@
 # digest`, written by `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted`
 # (tests/painted.rs).
 agent-dialog nord ec48b83189c8557a
-arrangement nord f00252b7ae653fe6
-arrangement-scrolled nord e2e62a3163686510
+arrangement nord a55b68520ae87fae
+arrangement-scrolled nord b5afe69ec9177e82
 browser nord 800bfa51d3b37d7c
 browser-plug-ins nord 9ce0f55d220ec84f
 browser-search nord 23c2ecc5acc58c53
-clip-audio nord d8861405a5ef5e3e
+clip-audio nord 1d45f14791629564
 clip-midi nord 3fdca37f0070aa74
 color-menu-saved nord ac93a28439f4034b
 color-picker nord 84c6ad71bea6e081
@@ -36,7 +36,7 @@ expanded-vinyl-distortion nord 86e8fb031f04b70b
 expanded-viola nord f063d312f6f7d004
 expanded-violin nord 465a35f33ac03361
 export-dialog nord 8f1a4a04c5519bce
-grid-menu nord 7d1e2921a571e569
+grid-menu nord 54fa6401934ed5fd
 instrument-instrument nord 444dd86927d40e28
 instrument-sampler nord 64a68a05fd36daa1
 launcher nord 4be3e9c3013382e5
@@ -47,7 +47,7 @@ launcher-toggles nord c2b5f91e7dfe3360
 menu nord 06b0084a85b1c479
 missing-files nord 53e33639f9a25f44
 new-theme-dialog nord c1475fac6d674f1d
-piano-roll nord 2094de539640193c
+piano-roll nord bca684a34684d6a0
 project-dialog nord 031c8484323f303a
 quantize-menu nord 9b64a27474b55dd5
 quick-add nord c40f73d5ed4dc259
