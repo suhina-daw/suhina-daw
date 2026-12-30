@@ -63,7 +63,13 @@ fn a_saved_preset_finds_a_search() {
     std::fs::create_dir_all(&stray).unwrap();
     std::fs::write(stray.join("Ghost.not-a-device.preset.suhina"), b"{}").unwrap();
     let found = run(&mut p, "library.search", json!({ "text": "ghost", "category": "presets" })).unwrap();
-    assert_eq!(names(&found), Vec::<String>::new(), "an unknown device's preset lists nowhere");
+    // Only this file is asked about: a preset that ships may hold the word too.
+    let listed = found["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["item"].as_str().is_some_and(|item| item.contains("not-a-device")));
+    assert!(!listed, "an unknown device's preset lists nowhere: {found}");
 }
 
 /// A Trash for tests: the files leave the library, and no real Trash is touched.
@@ -100,7 +106,9 @@ fn a_user_preset_is_deleted_with_its_browser_records() {
     run(&mut p, "library.tag", json!({ "item": key, "tag": "Fav", "on": true })).unwrap();
     p.file_library_mut().record(Group::Presets, &key).unwrap();
     let found = run(&mut p, "library.search", json!({ "text": "Home Squeeze", "category": "presets" })).unwrap();
-    assert!(names(&found).iter().any(|n| n == "Home Squeeze"), "the added folder's index lists it: {found}");
+    // The file itself, not its name: a preset that ships may have the same one.
+    let lists = |found: &Value| found["items"].as_array().unwrap().iter().any(|item| item["item"] == key);
+    assert!(lists(&found), "the added folder's index lists it: {found}");
     let before = p.get(p.active().unwrap()).unwrap().project().clone();
 
     let all = run(&mut p, "command.list", json!({})).unwrap();
@@ -129,7 +137,7 @@ fn a_user_preset_is_deleted_with_its_browser_records() {
     assert!(reopened.item_tags(&key).is_empty());
     // Search no longer lists it.
     let found = run(&mut p, "library.search", json!({ "text": "Home Squeeze", "category": "presets" })).unwrap();
-    assert!(!names(&found).iter().any(|n| n == "Home Squeeze"), "{found}");
+    assert!(!lists(&found), "{found}");
     let _ = std::fs::remove_dir_all(&settings);
 }
 

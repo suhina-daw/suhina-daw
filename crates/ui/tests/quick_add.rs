@@ -156,38 +156,38 @@ fn a_user_presets_quick_add_row_deletes_it_and_stock_presets_offer_none() {
     let library_base = temp("delete-preset-library");
     let presets = library_base.join("Presets/fm-synth");
     std::fs::create_dir_all(&presets).unwrap();
-    let preset = presets.join("Home Squeeze.fm-synth.preset.suhina");
+    let preset = presets.join("Fixture Of This Test.fm-synth.preset.suhina");
     std::fs::write(
         &preset,
-        r#"{ "format": "suhina-preset", "version": 1, "device": "fm-synth", "role": "instrument", "name": "Home Squeeze", "params": { "volume": -3.0 } }"#,
+        r#"{ "format": "suhina-preset", "version": 1, "device": "fm-synth", "role": "instrument", "name": "Fixture Of This Test", "params": { "volume": -3.0 } }"#,
     )
     .unwrap();
     harness.state_mut().set_library_base(library_base.clone());
     harness.state_mut().projects_mut().test_set_preset_trash(fake_preset_trash);
     harness.run();
     open(&mut harness);
-    type_text(&mut harness, "squeeze");
-    assert!(harness.query_by_label("Add Home Squeeze").is_some(), "the user preset is listed");
-    harness.get_by_label("Add Home Squeeze").click_secondary();
+    type_text(&mut harness, "fixture of this test");
+    assert!(harness.query_by_label("Add Fixture Of This Test").is_some(), "the user preset is listed");
+    harness.get_by_label("Add Fixture Of This Test").click_secondary();
     harness.run();
     assert!(harness.query_by_label("Delete").is_some(), "a user preset offers Delete");
     harness.get_by_label("Delete").click();
     harness.run();
-    assert!(harness.query_by_label_contains("Delete Home Squeeze?").is_some(), "the menu asks first");
+    assert!(harness.query_by_label_contains("Delete Fixture Of This Test?").is_some(), "the menu asks first");
     assert!(preset.exists(), "the first click only arms");
     harness.get_by_label("Keep").click();
     harness.run();
     assert!(preset.exists(), "Keep leaves it");
-    harness.get_by_label("Add Home Squeeze").click_secondary();
+    harness.get_by_label("Add Fixture Of This Test").click_secondary();
     harness.run();
     harness.get_by_label("Delete").click();
     harness.run();
-    harness.get_by_label_contains("Delete Home Squeeze?").click();
+    harness.get_by_label_contains("Delete Fixture Of This Test?").click();
     harness.run();
     assert!(!preset.exists(), "the second click deletes the file");
-    assert!(harness.query_by_label("Add Home Squeeze").is_none(), "the row leaves quick add");
+    assert!(harness.query_by_label("Add Fixture Of This Test").is_none(), "the row leaves quick add");
     assert!(
-        matches!(harness.state().status(), Status::Done(text) if text.contains("Home Squeeze")),
+        matches!(harness.state().status(), Status::Done(text) if text.contains("Fixture Of This Test")),
         "{:?}",
         harness.state().status()
     );
@@ -345,7 +345,8 @@ fn add_sample_over(harness: &mut Harness<'static, App>, track: &str) -> f64 {
     open(harness);
     let (_, beat) = harness.state().quick_add_target().unwrap();
     assert!(beat > 0.0 && beat.fract() == 0.0, "the beat under the pointer, on the grid: {beat}");
-    type_text(harness, "kick punchy");
+    // The whole file name: a preset may hold both words, and would come before the sample.
+    type_text(harness, "kick punchy.wav");
     assert!(harness.query_by_label("Add Kick Punchy.wav").is_some());
     press(harness, Key::Enter);
     // The sample is read on another thread; wait for that, then the clip is placed.
@@ -469,7 +470,8 @@ fn effects_wait_for_a_selected_track_and_the_search_is_kept_until_something_is_a
 fn a_plugin_instrument_with_no_track_selected_makes_a_track_named_after_it() {
     let (mut harness, settings) = window_with_plugins("plugin-new-track");
     open(&mut harness);
-    type_text(&mut harness, "nova synth");
+    // With its format, which no preset has: one may hold both words of the name.
+    type_text(&mut harness, "nova synth vst3");
     press(&mut harness, Key::Enter);
     let p = project(&harness);
     let plugin_on = |t: &suhina_engine::model::Track| {
