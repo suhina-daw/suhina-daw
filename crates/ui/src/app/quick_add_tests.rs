@@ -126,16 +126,17 @@ fn a_library_refresh_runs_the_quick_add_search_again() {
     // By file, not by name: a preset that ships may have the same name.
     let keys =
         |app: &App| -> Vec<String> { app.quick_add.as_ref().unwrap().found.iter().map(|f| f.item.key()).collect() };
-    let key = preset.display().to_string();
+    // As paths: Windows writes the same one with either slash.
+    let lists = |app: &App| keys(app).iter().any(|key| std::path::Path::new(key) == preset);
     app.quick_add_search(&ctx);
-    assert!(keys(&app).contains(&key), "the preset is listed: {:?}", keys(&app));
+    assert!(lists(&app), "the preset is listed: {:?}", keys(&app));
 
     // The file is gone and the refresh finishes after the last search: the next frame must
     // search again against the new index.
     std::fs::remove_file(&preset).unwrap();
     app.projects_mut().file_library_mut().refresh(Some(&presets)).unwrap();
     app.quick_add_search(&ctx);
-    assert!(!keys(&app).contains(&key), "the stale row is gone: {:?}", keys(&app));
+    assert!(!lists(&app), "the stale row is gone: {:?}", keys(&app));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
