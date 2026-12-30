@@ -146,8 +146,12 @@ same rule. The folder says only where a preset came from; who made it is said by
 `artist` ([ADR 0014](0014-stock-presets.md) › Amendment: preset version 4). In the repository the
 stock presets stay in `presets/<device id>/`, with no such folders.
 
-- **The `Suhina` folder is a readable copy.** The app start writes each stock preset there when it
-  is missing. What the browser lists and `device.add {stock}` adds still comes from the
+- **What came with Suhina cannot be changed.** The files in the `Suhina` folder are read-only
+  copies, which the app start writes. Saving a preset always writes to `User`, also when the sound
+  came from a stock preset and keeps its name. A copy that is missing, or read only and different
+  from what ships now, is written again, so a corrected preset takes the earlier one's place. A
+  file there that can be written is not as Suhina left it: somebody made it so, and it stays as it
+  is. What the browser lists and `device.add {stock}` adds still comes from the
   executable, by the same `stock:<device id>/<name>` key as before, so pins and recent items hold
   and no preset is listed once from the app and once from the folder. `device.deletePreset` and
   `device.setPresetDetails` refuse a file there.

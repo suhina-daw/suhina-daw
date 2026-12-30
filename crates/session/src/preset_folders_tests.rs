@@ -152,21 +152,33 @@ fn records_that_cannot_be_written_are_tried_again() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The shipped copies are read only, follow a corrected preset, and are nobody's own. A file the
+/// person made writable or put there is left alone.
 #[test]
-fn the_stock_presets_unpack_where_missing_and_are_nobodys_own() {
+fn the_stock_presets_unpack_read_only_and_a_changed_file_stays() {
     let base = temp("unpack");
     let files: Vec<_> = suhina_device_registry::stock_preset_files().collect();
     assert_eq!(files.len(), suhina_device_registry::stock_presets().len());
-    let (device, name, bytes) = files[0];
-    let first = base.join("Presets").join(device).join(SHIPPED_FOLDER).join(name);
-    std::fs::create_dir_all(first.parent().unwrap()).unwrap();
-    std::fs::write(&first, b"changed by hand").unwrap();
+    let path = |n: usize| base.join("Presets").join(files[n].0).join(SHIPPED_FOLDER).join(files[n].1);
+    let read_only = |path: &Path| std::fs::metadata(path).unwrap().permissions().readonly();
+    let (theirs, earlier) = (path(0), path(1));
+    std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(earlier.parent().unwrap()).unwrap();
+    std::fs::write(&theirs, b"changed by hand").unwrap();
+    std::fs::write(&earlier, b"an earlier Suhina's").unwrap();
+    let mut permissions = std::fs::metadata(&earlier).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&earlier, permissions).unwrap();
+
     assert_eq!(unpack_stock_presets(&base), files.len() - 1);
-    assert_eq!(std::fs::read(&first).unwrap(), b"changed by hand", "a file that is there is not written over");
-    std::fs::remove_file(&first).unwrap();
-    assert_eq!(unpack_stock_presets(&base), 1);
-    assert_eq!(std::fs::read(&first).unwrap(), bytes);
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"changed by hand", "what a person changed is not written over");
+    assert_eq!(std::fs::read(&earlier).unwrap(), files[1].2, "a corrected preset takes the place of Suhina's own");
+    assert!((1..files.len()).all(|n| read_only(&path(n))));
+    assert_eq!(unpack_stock_presets(&base), 0, "a second start has nothing to do");
+    std::fs::remove_file(&theirs).unwrap();
+    assert_eq!(unpack_stock_presets(&base), 1, "a deleted copy comes back");
+    assert!(read_only(&theirs));
     assert_eq!(user_presets(&base), Vec::new(), "the copies are not listed as the person's own");
-    assert!(user_preset(&base, &first).unwrap_err().contains("came with Suhina"));
+    assert!(user_preset(&base, &theirs).unwrap_err().contains("came with Suhina"));
     let _ = std::fs::remove_dir_all(&base);
 }

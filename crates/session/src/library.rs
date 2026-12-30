@@ -1514,6 +1514,7 @@ fn set_preset_details(projects: &mut Projects, params: &Value) -> Result<Value, 
         let max = suhina_project_file::MAX_GROUP_PRESET_BYTES;
         let data = suhina_fs::read_plain(&path, max).map_err(|e| e.message(&path, max))?;
         let bytes = crate::preset_folders::with_details(&data, &details).map_err(CommandError::new)?;
+        crate::preset_folders::allow_replacing(&path);
         suhina_fs::write_atomic(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         projects.browser.preset_details.clear();
     }
