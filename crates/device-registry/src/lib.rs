@@ -18,10 +18,16 @@ use suhina_device_sdk::builtin::{self, Layout, Panel};
 use suhina_device_sdk::ui::{UiExpression, UiValue, Widget};
 
 mod instrument_preset;
+mod preset_check;
+mod preset_details;
 pub use instrument_preset::{
     InstrumentPreset, MAX_PRESET_MODEL_BYTES, MAX_PRESET_SAMPLE_BYTES, PRESET_MODEL_FILE, PresetModel, PresetSample,
     PresetSourceScope, portable_relative_path,
 };
+pub use preset_check::{
+    MAX_SHARED_PRESET_BYTES, MAX_SHARED_PRESETS, PresetFault, check_shared_preset, preset_rules, printable,
+};
+pub use preset_details::{MAX_PRESET_DESCRIPTION, MAX_PRESET_NAME, MAX_PRESET_TAG, MAX_PRESET_TAGS, PresetDetails};
 pub use suhina_dsp::modal::profile::ModalProfile;
 
 /// One built-in device: everything the rest of Suhina asks the registry about it, in one row
@@ -1189,7 +1195,8 @@ pub struct StockPreset {
     /// name from its file's. Pins and recent items keep it, so a preset that has shipped keeps its
     /// file's name.
     pub key: &'static str,
-    pub tags: Vec<String>,
+    /// Who made it and what it is for.
+    pub details: PresetDetails,
     pub preset: Preset,
 }
 
@@ -1205,11 +1212,18 @@ pub fn stock_presets() -> &'static [StockPreset] {
         STOCK
             .iter()
             .filter_map(|&(key, _, text)| {
-                let (preset, tags) = read_preset_file(text.as_bytes()).ok()?;
-                Some(StockPreset { key, tags, preset })
+                let (preset, details) = read_preset_file(text.as_bytes()).ok()?;
+                Some(StockPreset { key, details, preset })
             })
             .collect()
     })
+}
+
+/// Every stock preset's file as it ships: its device, its file's name and its bytes.
+pub fn stock_preset_files() -> impl Iterator<Item = (&'static str, &'static str, &'static [u8])> {
+    STOCK
+        .iter()
+        .filter_map(|&(key, path, text)| Some((key.split_once('/')?.0, path.rsplit_once('/')?.1, text.as_bytes())))
 }
 
 /// The stock preset with this key.
@@ -1250,12 +1264,13 @@ fn check_preset_file(file: &str, info: &DeviceInfo) -> Result<(), String> {
 
 /// The version every preset file is written as, and the newest one read. Version 2 came with the
 /// EQ's cut slopes, and version 3 with the bowed-string devices' compact articulation and
-/// harmonic controls: an older preset holds the values as they were before them.
-pub const PRESET_VERSION: u64 = 3;
+/// harmonic controls: an older preset holds the values as they were before them. Version 4 came
+/// with the details ([`PresetDetails`]) and holds its values as version 3 does.
+pub const PRESET_VERSION: u64 = 4;
 
-/// A device preset's file (ADR 0014) as a preset and its tags. A parameter it does not name takes
+/// A device preset's file (ADR 0014) as a preset and its details. A parameter it does not name takes
 /// its default, and one the device no longer has is left out.
-fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
+fn read_preset_file(data: &[u8]) -> Result<(Preset, PresetDetails), String> {
     let file: serde_json::Value = serde_json::from_slice(data).map_err(|e| format!("not a preset file: {e}"))?;
     if file["format"] != "suhina-preset" {
         return Err("not a preset file".into());
@@ -1323,7 +1338,7 @@ fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
         }
         params.push((&*param.id, value));
     }
-    let tags = file["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect();
+    let details = PresetDetails::read(&file);
     let instrument = if native {
         if version < 2 {
             return Err("Instrument state requires preset version 2".into());
@@ -1350,7 +1365,7 @@ fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
     if let Some(file) = file.as_deref() {
         check_preset_file(file, info)?;
     }
-    Ok((Preset { device: &info.id, name: name.to_string(), params, file, instrument }, tags))
+    Ok((Preset { device: &info.id, name: name.to_string(), params, file, instrument }, details))
 }
 
 /// Writes native Instrument state through the existing parameter/name validation and codec.
@@ -1387,13 +1402,16 @@ pub fn check_preset_name(name: &str) -> Result<&str, String> {
     {
         return Err(format!("{name:?} is not a preset file's name"));
     }
+    if name.chars().count() > MAX_PRESET_NAME {
+        return Err(format!("a preset's name is at most {MAX_PRESET_NAME} characters"));
+    }
     Ok(name)
 }
 
 /// Writes `device`'s values as a preset file's JSON: one name, the file its device selects (for a
 /// device that runs one, [`ADR 0036`] › **A preset may name a file**) and every declared
-/// parameter with the given value. The tags come from the device's presets alone; a saved preset
-/// carries none. [`ADR 0014`] names the shape; `device.savePreset` calls this.
+/// parameter with the given value. Who made it and what it is for are put in with
+/// [`set_preset_details`]. [`ADR 0014`] names the shape; `device.savePreset` calls this.
 pub fn write_preset_file(
     device: &str,
     name: &str,
@@ -1445,6 +1463,33 @@ pub fn write_preset_file(
     if bytes.len() > MAX_PRESET_BYTES {
         return Err(format!("a preset file is at most {} KiB", MAX_PRESET_BYTES / 1024));
     }
+    Ok(bytes)
+}
+
+/// Who made the preset in a file and what it is for. DX7 voice data says neither.
+pub fn preset_details(data: &[u8]) -> Result<PresetDetails, String> {
+    check_preset_size(data)?;
+    if is_preset_json(data) { Ok(read_preset_file(data)?.1) } else { Ok(PresetDetails::default()) }
+}
+
+/// The device preset file `data` with `details` in the place of its own, and nothing else in it
+/// changed. A file of an earlier version is written as [`PRESET_VERSION`], its values moved as the
+/// reader moves them.
+pub fn set_preset_details(data: &[u8], details: &PresetDetails) -> Result<Vec<u8>, String> {
+    let details = details.checked()?;
+    check_preset_size(data)?;
+    let (preset, _) = read_preset_file(data)?;
+    let mut file: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(data).map_err(|e| format!("not a preset file: {e}"))?;
+    if file.get("version").and_then(serde_json::Value::as_u64) != Some(PRESET_VERSION) {
+        let values = preset.params.iter().map(|(id, value)| ((*id).to_owned(), (*value).into())).collect();
+        file.insert("params".into(), serde_json::Value::Object(values));
+        file.insert("version".into(), PRESET_VERSION.into());
+    }
+    details.write(&mut file);
+    let mut bytes = serde_json::to_vec_pretty(&file).map_err(|e| format!("not written: {e}"))?;
+    bytes.push(b'\n');
+    check_preset_size(&bytes)?;
     Ok(bytes)
 }
 

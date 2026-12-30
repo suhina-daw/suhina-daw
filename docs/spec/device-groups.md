@@ -428,7 +428,7 @@ drum kit is saved and loaded this way, as `<name>.drum-kit.preset.suhina`
 - Loading one adds the group like a device (`device.add {preset}`); a plug-in that is not
   installed comes in as a missing plug-in with its state kept (ADR 0006 › 8), and the command's
   result lists the missing ones.
-- The user's drum kit presets are saved under `Presets/drum-kit/` in the library and listed by
+- The user's drum kit presets are saved under `Presets/drum-kit/User/` in the library and listed by
   the browser under **Instruments › Drum Kit** ([browser](browser.md)); stock kits are still
   planned. A group preset may hold built-in devices only for the stock pack, so no plug-in or its
   state ships with Suhina.

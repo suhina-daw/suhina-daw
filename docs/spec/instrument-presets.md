@@ -45,8 +45,10 @@ name. Existing version-1 preset and NAM file-reference semantics are unchanged.
 
 ## Save and collect
 
-`device.savePreset {track, device, name, collect?}` saves into the existing library preset
-folder. `collect` defaults to false. A referenced Instrument preset requires the actually
+`device.savePreset {track, device, name, collect?}` saves into the library's
+`Presets/instrument/User/`. A project whose device names a source in a preset's `.assets` folder
+from before the `User` folder still finds it there ([ADR 0036](../decisions/0036-library-and-shipped-content.md)
+› Amendment: the preset folders Suhina and User). `collect` defaults to false. A referenced Instrument preset requires the actually
 loaded source to be inside the library; an outside source must be explicitly collected.
 Collection stores the source below `<preset-name>.assets/<sha256>/<original-name>` beside the
 preset and writes a `preset`-relative reference. It copies the encoded source, not decoded PCM.

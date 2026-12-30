@@ -150,13 +150,7 @@ fn user_presets(library: Option<&Path>) -> HashMap<&'static str, Vec<(PathBuf, S
 
 /// Adds a row per stock preset of the device `id`, inside the node `parent`: a preset is listed under
 /// its device and among the presets, and each row has a node of its own.
-fn stock_rows_of(
-    id: &str,
-    parent: &str,
-    depth: usize,
-    user: &HashMap<&str, Vec<(PathBuf, String)>>,
-    rows: &mut Vec<Row>,
-) {
+fn stock_rows_of(id: &str, parent: &str, depth: usize, rows: &mut Vec<Row>) {
     for stock in stock_of(id) {
         let item = BrowserItem {
             key: format!("stock:{}", stock.key),
@@ -167,7 +161,17 @@ fn stock_rows_of(
         let node = child_node(parent, &item.key);
         rows.push(Row { item, depth, opens: false, open: false, context: None, columns: None, node: Some(node) });
     }
-    // The user's own presets of the same device, beside the stock ones.
+}
+
+/// Adds a row per preset of the person's own for the device `id`, as [`stock_rows_of`] does for the
+/// stock ones.
+fn user_rows_of(
+    id: &str,
+    parent: &str,
+    depth: usize,
+    user: &HashMap<&str, Vec<(PathBuf, String)>>,
+    rows: &mut Vec<Row>,
+) {
     for (path, name) in user.get(id).into_iter().flatten() {
         let item =
             BrowserItem { key: path.display().to_string(), name: name.clone(), kind: ItemKind::Preset, plugin: false };
@@ -910,7 +914,20 @@ impl BrowserState {
                     self.device_rows("group:midi-effects", "MIDI Effects", Role::MidiEffect, &user, &mut rows);
                 }
                 if matches!(category, Category::All | Category::Presets) {
-                    self.stock_rows(&user, &mut rows);
+                    self.preset_rows(
+                        "group:my-presets",
+                        "My presets",
+                        &|id| user.get(id).is_some_and(|presets| !presets.is_empty()),
+                        &|id, node, rows| user_rows_of(id, node, 2, &user, rows),
+                        &mut rows,
+                    );
+                    self.preset_rows(
+                        "group:stock-presets",
+                        "Stock presets",
+                        &|id| stock_of(id).next().is_some(),
+                        &|id, node, rows| stock_rows_of(id, node, 2, rows),
+                        &mut rows,
+                    );
                 }
                 // The Plug-ins category lists the instruments or the effects as one list; the
                 // other categories keep the plug-ins in the tree under their vendors.
@@ -982,7 +999,7 @@ impl BrowserState {
             let parent = item.key.clone();
             rows.push(Row { item, depth: 1, opens: has_presets, open, context: None, columns: None, node: None });
             if open {
-                stock_rows_of("drum-kit", &parent, 2, user, rows);
+                user_rows_of("drum-kit", &parent, 2, user, rows);
             }
         }
         for info in suhina_device_registry::DEVICES.iter().filter(|info| info.role == role) {
@@ -994,45 +1011,51 @@ impl BrowserState {
             let parent = item.key.clone();
             rows.push(Row { item, depth: 1, opens: has_presets, open, context: None, columns: None, node: None });
             if open {
-                stock_rows_of(&info.id, &parent, 2, user, rows);
+                stock_rows_of(&info.id, &parent, 2, rows);
+                user_rows_of(&info.id, &parent, 2, user, rows);
             }
         }
     }
 
-    /// Adds the heading for the presets that ship with Suhina and, when it is open, a heading per
-    /// device that has any and, under an open one, a row per preset.
-    fn stock_rows(&self, user: &HashMap<&str, Vec<(PathBuf, String)>>, rows: &mut Vec<Row>) {
-        const NODE: &str = "group:stock-presets";
-        let open = self.open.contains(NODE);
-        rows.push(Row {
-            item: heading(NODE, "Stock presets"),
-            depth: 0,
+    /// Adds the heading `name` for one kind of presets (the person's own, or the ones that ship with
+    /// Suhina) and, when it is open, a heading per device that `has` any and, under an open one, the
+    /// rows `list` adds. With no presets there is no heading.
+    fn preset_rows(
+        &self,
+        node: &str,
+        name: &str,
+        has: &dyn Fn(&str) -> bool,
+        list: &dyn Fn(&str, &str, &mut Vec<Row>),
+        rows: &mut Vec<Row>,
+    ) {
+        // A drum kit is a device group, not a registry entry, and has presets all the same.
+        let devices: Vec<(&str, &str)> = std::iter::once(("drum-kit", "Drum Kit"))
+            .chain(suhina_device_registry::DEVICES.iter().map(|info| (&*info.id, &*info.name)))
+            .filter(|(id, _)| has(id))
+            .collect();
+        if devices.is_empty() {
+            return;
+        }
+        let headed = |node: &str, name: &str, depth: usize, open: bool| Row {
+            item: heading(node, name),
+            depth,
             opens: true,
             open,
             context: None,
             columns: None,
             node: None,
-        });
+        };
+        let open = self.open.contains(node);
+        rows.push(headed(node, name, 0, open));
         if !open {
             return;
         }
-        for info in suhina_device_registry::DEVICES
-            .iter()
-            .filter(|info| stock_of(&info.id).next().is_some() || user.get(&*info.id).is_some_and(|v| !v.is_empty()))
-        {
-            let node = child_node(NODE, &info.id);
+        for (id, name) in devices {
+            let node = child_node(node, id);
             let open = self.open.contains(&node);
-            rows.push(Row {
-                item: heading(&node, &info.name),
-                depth: 1,
-                opens: true,
-                open,
-                context: None,
-                columns: None,
-                node: None,
-            });
+            rows.push(headed(&node, name, 1, open));
             if open {
-                stock_rows_of(&info.id, &node, 2, user, rows);
+                list(id, &node, rows);
             }
         }
     }

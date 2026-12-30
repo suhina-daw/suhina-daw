@@ -92,7 +92,7 @@ fn the_format_buttons_keep_plugins_of_the_chosen_formats_while_they_show() {
 fn a_library_refresh_runs_the_quick_add_search_again() {
     let dir = std::env::temp_dir().join(format!("suhina-quick-add-refresh-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let presets = dir.join("Presets/fm-synth");
+    let presets = dir.join("Presets/fm-synth/User");
     std::fs::create_dir_all(&presets).unwrap();
     let preset = presets.join("Home Squeeze.fm-synth.preset.suhina");
     std::fs::write(

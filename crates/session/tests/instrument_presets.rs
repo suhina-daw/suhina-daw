@@ -325,3 +325,37 @@ fn a_fitted_model_set_is_saved_beside_the_preset_and_moves_with_it() {
     assert!(refused.execute("track.add", &json!({"preset":preset})).is_err());
     assert_eq!(refused.project(), &empty);
 }
+
+/// A project whose Instrument came from a collected preset names the preset's source. Once the
+/// preset has moved into the User folder, the project still opens with its sound (ADR 0036 ›
+/// Amendment: the preset folders Suhina and User).
+#[test]
+fn a_project_finds_a_collected_source_after_its_preset_moved_to_user() {
+    let root = TempDir::new("instrument-moved-preset");
+    let original = root.join("original.wav");
+    source(&original);
+    let library = root.join("library");
+    let saved = save(&mut loaded(&library, Some(&original)), true);
+    // As it lay before the User folder.
+    let user = saved.parent().unwrap().to_path_buf();
+    let device = user.parent().unwrap().to_path_buf();
+    let old = device.join(saved.file_name().unwrap());
+    std::fs::rename(&saved, &old).unwrap();
+    std::fs::rename(user.join("Bell.assets"), device.join("Bell.assets")).unwrap();
+    let mut receiver = session();
+    receiver.set_library_base(library.clone());
+    receiver.execute("device.add", &json!({"track":1,"preset":old})).unwrap();
+    let expected = render(receiver.project(), receiver.audio());
+    let folder = root.join("song");
+    std::fs::create_dir_all(&folder).unwrap();
+    let song = folder.join("song.suhina");
+    suhina_project_file::write_file(&song, receiver.project()).unwrap();
+
+    suhina_session::move_old_presets(&library, &mut suhina_library::Library::new(None));
+    assert!(saved.exists() && !old.exists() && !device.join("Bell.assets").exists());
+    let reopened = suhina_project_file::read_file(&song).unwrap();
+    let trusted = suhina_media::Trusted { local: true, ..Default::default() };
+    let decoded = suhina_media::decode_project_audio_found(&reopened, &folder, &trusted);
+    assert!(decoded.warnings.is_empty(), "{:?}", decoded.warnings);
+    assert_eq!(render(&reopened, &decoded.pool), expected);
+}

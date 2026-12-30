@@ -2476,8 +2476,9 @@ fn preset_file_state(session: &Session, kind: &str, state: &str) -> String {
 
 /// `device.savePreset` ([ADR 0036] › it): a built-in device's values — and, with the file it
 /// selects, one file reference (`device.state`, the NAM devices') — written into the library as
-/// `Presets/<device id>/<name>.<device id>.preset.suhina` ([`ADR 0014`]'s format). A preset of
-/// the same name is replaced: the preset is the user's, and saving again keeps working. Nothing
+/// `Presets/<device id>/User/<name>.<device id>.preset.suhina` ([`ADR 0014`]'s format). A preset of
+/// the same name is replaced: the preset is the user's, and saving again keeps working, with the
+/// author, artist name, description and tags it had unless the save gives others. Nothing
 /// is written before the preset's bytes are made; the library's base is the one set on the
 /// session (`Session::set_library_base`).
 pub(crate) fn save_preset(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -2528,7 +2529,7 @@ pub(crate) fn save_preset(session: &mut Session, params: &Value) -> Result<Value
     };
     let collect = Args::new(params).flag("collect")?;
     if info.id == "instrument" {
-        return crate::instrument_presets::save(session, &snapshot, name, &values, collect);
+        return crate::instrument_presets::save(session, &snapshot, name, &values, collect, params);
     }
     if collect {
         return Err("source collection is available for Instrument presets".into());
@@ -2540,11 +2541,10 @@ pub(crate) fn save_preset(session: &mut Session, params: &Value) -> Result<Value
     let bytes = suhina_device_registry::write_preset_file(&info.id, name, file.as_deref(), &values)
         .map_err(CommandError::new)?;
     let base = session.library_base().ok_or("the library's folder is not set")?;
-    let folder = base.join("Presets").join(info.id.as_ref());
-    if std::fs::create_dir_all(&folder).is_err() {
-        return Err(format!("the library's {} folder could not be made", folder.display()).into());
-    }
     let file_name = format!("{name}.{}.preset.suhina", info.id);
+    let details = crate::preset_folders::details_to_save(base, &info.id, &file_name, params)?;
+    let bytes = crate::preset_folders::with_details(&bytes, &details).map_err(CommandError::new)?;
+    let folder = crate::preset_folders::ready_user_folder(base, &info.id).map_err(CommandError::new)?;
     // The preset publishes whole or not at all (the unpack's publish is the same shape, one
     // shared write, [ADR 0036] › 5, the review): the bytes write beside the target first,
     // then rename into place — a write that fails (or an app that ends mid-write) never
@@ -2553,9 +2553,7 @@ pub(crate) fn save_preset(session: &mut Session, params: &Value) -> Result<Value
     let staging = folder.join(format!("{file_name}.suhina-new"));
     crate::files::stage_and_rename(&staging, &target, &bytes)
         .map_err(|e| CommandError::new(format!("{}: {e}", target.display())))?;
-    Ok(
-        json!({ "preset": base.join("Presets").join(info.id.as_ref()).join(&file_name).display().to_string(), "name": name }),
-    )
+    Ok(json!({ "preset": target.display().to_string(), "name": name }))
 }
 
 /// `device.setParam`: refused on a parameter a device group's macro maps, which follows the macro

@@ -1,10 +1,10 @@
 ---
 description: Presets for built-in and SDK-authored devices - where stock presets live, their licence (CC0), contribution rules and the shared format
-read_when: preset, stock preset, preset submission, web form, factory preset, preset contribution, CC0, presets folder, preset format, preset licence, DX7 bank, .sd preset
+read_when: preset, preset author, artist name, preset description, preset tags, preset version 4, stock preset, preset submission, web form, factory preset, preset contribution, CC0, presets folder, preset format, preset licence, DX7 bank, .sd preset
 type: decision
 status: accepted
 built: partly
-last_verified: 2026-12-28
+last_verified: 2026-12-30
 covers:
   - presets/**
   - .github/workflows/preset-submission.yml
@@ -14,6 +14,7 @@ covers:
   - .github/ISSUE_TEMPLATE/5-preset.yml
   - crates/device-registry/build.rs
   - crates/device-registry/src/lib.rs
+  - crates/device-registry/src/preset_details.rs
   - crates/device-registry/src/stock_files.rs
   - crates/device-registry/src/stock_preset_tests.rs
 ---
@@ -38,7 +39,7 @@ and descriptions, and the files themselves.
 
 1. **Stock presets live in this repository under `presets/<device id>/`**, one file per preset,
    so a device and its presets can change in one pull request and be tested by the same checks.
-   User-saved presets use the same format in the settings folder. The files can move to a
+   User-saved presets use the same format in the library's folder ([ADR 0036](0036-library-and-shipped-content.md)). The files can move to a
    repository of their own later without changing the format.
 2. **Licence: CC0-1.0.** Everything under `presets/` is dedicated to the public domain, so music
    and presets people make from them carry no conditions. GPL fits data like this badly.
@@ -146,7 +147,7 @@ file's own page say what a preset may carry, the commands and the library's fold
 
 - `.sd` preset application to an existing device.
 - Where the user's own presets save is [ADR 0036](0036-library-and-shipped-content.md)'s:
-  the library's `Presets/<device>/`, which `device.savePreset` writes.
+  the library's `Presets/<device>/User/`, which `device.savePreset` writes.
 - CLAP preset discovery and VST3 presets for plug-ins.
 
 ## Amendment: preset version 2 (2026-11-29)
@@ -185,12 +186,44 @@ builds them in, so every system builds the same list; Cargo runs it again when a
 - **What a file holds is checked by the registry's tests**
   (`crates/device-registry/src/stock_preset_tests.rs`), the same for every preset of every device,
   and reported by file and field: it reads, its device is the folder's and its name the file's, it
-  has a tag, it gives every parameter of its device in range and no other, a file it names is a
-  shipped one, and its render is heard (a peak over -50 dBFS) and stays under full scale. An effect
+  passes the check every shared preset passes ([preset rules](../spec/preset-rules.md)), and its
+  render is heard (a peak over -50 dBFS) and stays under full scale. An effect
   gets four seconds of noise and a low tone at -13 dBFS, an instrument a held middle C, and a MIDI
-  effect must play one of the notes it gets.
+  effect every key, of which it must play at least one.
 - **A golden render of a preset is optional.** The EQ's first eight keep theirs, which guard its
   sound against an unmeant change; a new preset needs none.
+
+## Amendment: preset version 4, who made it and what it is for (2026-12-30)
+
+A preset file is written as version 4 from the details on (#2031), and a reader takes versions 1
+to 4. The parameters read the same as in version 3. Four optional fields describe the preset:
+
+| Field | Holds | Limit |
+|---|---|---|
+| `author` | who made it | 64 characters |
+| `artist` | a name shown in the author's place | 64 characters |
+| `description` | what it is for and what to play through it, on one line | 500 characters |
+| `tags` | words to find it by | 8 tags of 32 characters |
+
+The preset's `name` is at most 64 characters too. A character is a Unicode character, not a byte.
+A field that is empty is left out of the file.
+
+- **The writer is strict, the reader is not.** `device.savePreset` and `device.setPresetDetails`
+  refuse a text over its limit and say which. A reader cuts such a text to its limit instead: a
+  preset is never refused for its words. Control characters, and characters that show nothing or
+  turn the text's direction, are taken out on both sides.
+- **Every version's details are read.** The stock presets of versions 1 and 2 carry `author` and
+  `tags` already, and keep their files as they are.
+- **Saving again under the same name keeps the details** unless the save gives new ones.
+- **`device.setPresetDetails`** changes the details of one of the person's own presets and
+  nothing else in it. A file of an earlier version is written as version 4, with its values moved
+  as a reader moves them. Stock presets are read only.
+- **A drum kit preset** ([device groups](../spec/device-groups.md) › Presets) has the same four
+  fields with the same limits. Its format had `author` and `tags` from the start, so its version
+  stays.
+
+`library.search` finds a preset by these texts, `library.info` gives them, and the browser shows
+them for the selected preset.
 
 ## Amendment: presets sent through the website (2026-12-30)
 
@@ -210,7 +243,7 @@ any other (#2031). The admin site's App gets no access to code for this: it writ
 - **The path** is made from the device and the name in the file, once both are checked, not from the
   comment's first line. A name whose key a stock preset has, or another one in the submission, is
   refused.
-- **The checker** (`suhina-cli preset check`) runs in a job without secrets. The job that has the
+- **The checker** ([`suhina-cli preset check`](../spec/preset-rules.md)) runs in a job without secrets. The job that has the
   App's key gets only the files that passed, and tries their paths again.
 - **All or nothing:** one faulty preset refuses the submission. The workflow says why in the issue
   and opens nothing. A corrected preset is a new submission.

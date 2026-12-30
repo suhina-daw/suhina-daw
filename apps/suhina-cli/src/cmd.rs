@@ -6,4 +6,5 @@
 pub(crate) mod audio;
 pub(crate) mod mcp;
 pub(crate) mod plugin;
+pub(crate) mod preset;
 pub(crate) mod theme;

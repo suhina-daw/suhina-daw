@@ -19,46 +19,24 @@ const SECONDS: usize = 4;
 /// The quietest peak that counts as heard, -50 dBFS.
 const HEARD: f32 = 0.003;
 /// The note an instrument holds: middle C, which every bowed string reaches.
-const NOTE: &[u8] = &[60];
-/// The notes a MIDI effect gets, one an octave: it may let only some of the keys through.
-const NOTES: &[u8] = &[24, 36, 48, 60, 72, 84, 96];
+const NOTE: u8 = 60;
 
 /// What is wrong with the preset file at `path` whose key is `key` and whose text is `text`, each
-/// fault naming its field; empty for one that can ship.
+/// fault naming its field; empty for one that can ship. What it holds is checked as any preset that
+/// is shared; what is checked here is its place in `presets/` and its sound.
 fn faults(key: &str, path: &str, text: &str) -> Vec<String> {
-    let (preset, tags) = match read_preset_file(text.as_bytes()) {
-        Ok(read) => read,
-        Err(e) => return vec![e],
+    let preset = match preset_check::read_shared(text.as_bytes()) {
+        Ok(preset) => preset,
+        Err(faults) => return faults.iter().map(PresetFault::to_string).collect(),
     };
     let mut faults = Vec::new();
-    if text.len() > MAX_PRESET_BYTES {
-        faults.push(format!("the file is over {} KiB", MAX_PRESET_BYTES / 1024));
-    }
     let device = key.split('/').next().unwrap();
     if preset.device != device {
-        faults.push(format!("device is {:?}, and the file lies in presets/{device}", preset.device));
+        faults.push(format!("device: is {:?}, and the file lies in presets/{device}", preset.device));
     }
     let named = path.rsplit('/').next().and_then(|file| preset_name(device, file));
     if named != Some(&preset.name) {
-        faults.push(format!("name is {:?}, and the file is named after {:?}", preset.name, named.unwrap_or_default()));
-    }
-    if let Err(e) = check_preset_name(&preset.name) {
-        faults.push(format!("name: {e}"));
-    }
-    if tags.is_empty() {
-        faults.push("tags: a stock preset has at least one".into());
-    }
-    let file: serde_json::Value = serde_json::from_str(text).unwrap();
-    let values = file["params"].as_object().unwrap();
-    for (id, read) in &preset.params {
-        match values.get(*id).and_then(serde_json::Value::as_f64) {
-            None => faults.push(format!("params: {id} is missing")),
-            Some(value) if value != *read => faults.push(format!("params: {id} is {value}, which is read as {read}")),
-            Some(_) => {}
-        }
-    }
-    for id in values.keys().filter(|id| !preset.params.iter().any(|(known, _)| known == id)) {
-        faults.push(format!("params: {} has no {id}", preset.device));
+        faults.push(format!("name: is {:?}, and the file is named after {:?}", preset.name, named.unwrap_or_default()));
     }
     match peak(&preset) {
         Err(e) => faults.push(e),
@@ -89,13 +67,8 @@ fn peak(preset: &Preset) -> Result<f32, String> {
     };
     let mut device =
         create_with(preset.device, f64::from(RATE), asset.as_ref()).ok_or("the device is not made at 48 kHz")?;
-    if let Some(instrument) = &preset.instrument {
-        if instrument.sample.is_some() || instrument.model.is_some() {
-            return Err("instrument: a stock preset brings no sample or model file of its own".into());
-        }
-        if let Some(profile) = &instrument.profile {
-            device.load_model_state(&profile.encode()).map_err(|e| format!("instrument: {e}"))?;
-        }
+    if let Some(profile) = preset.instrument.as_ref().and_then(|instrument| instrument.profile.as_ref()) {
+        device.load_model_state(&profile.encode()).map_err(|e| format!("instrument: {e}"))?;
     }
     let info = device.info().clone();
     for (id, value) in &preset.params {
@@ -112,16 +85,17 @@ fn peak(preset: &Preset) -> Result<f32, String> {
         Role::Effect => test_signal(frames).iter().map(|sample| sample * 0.25).collect(),
         Role::Instrument | Role::MidiEffect => vec![0.0; frames * 2],
     };
-    let keys = if info.role == Role::MidiEffect { NOTES } else { NOTE };
+    // A MIDI effect gets every key: it may let only one of them through.
+    let keys = if info.role == Role::MidiEffect { 0..=127 } else { NOTE..=NOTE };
     let mut played = false;
     for (n, block) in buffer.chunks_mut(BLOCK * 2).enumerate() {
         let frame = n * BLOCK;
         let context = ProcessContext { tempo: 120.0, beat: frame as f64 / f64::from(RATE) * 2.0, playing: true };
         let mut notes = Vec::new();
         if frame == 0 {
-            notes.extend(keys.iter().map(|&key| (0, NoteEvent::On { key, velocity: 0.8 })));
+            notes.extend(keys.clone().map(|key| (0, NoteEvent::On { key, velocity: 0.8 })));
         } else if (frame..frame + BLOCK).contains(&released) {
-            notes.extend(keys.iter().map(|&key| (0, NoteEvent::Off { key, velocity: 0.0 })));
+            notes.extend(keys.clone().map(|key| (0, NoteEvent::Off { key, velocity: 0.0 })));
         }
         match info.role {
             Role::Effect => device.process(&context, block),
@@ -131,7 +105,7 @@ fn peak(preset: &Preset) -> Result<f32, String> {
                 device.process(&context, block);
             }
             Role::MidiEffect => {
-                let mut out = [(0, NoteEvent::AllNotesOff); 64];
+                let mut out = [(0, NoteEvent::AllNotesOff); 256];
                 let written = device.process_events(&context, BLOCK, &notes, &mut out);
                 played |= out[..written].iter().any(|(_, note)| matches!(note, NoteEvent::On { .. }));
             }
@@ -272,6 +246,7 @@ fn a_faulty_stock_preset_is_told_by_its_field() {
     let mut good: serde_json::Value =
         serde_json::from_slice(&write_preset_file("utility", "Mine", None, &[]).unwrap()).unwrap();
     good["tags"] = serde_json::json!(["plain"]);
+    good["author"] = "me".into();
     let check = |change: &dyn Fn(&mut serde_json::Value)| {
         let mut file = good.clone();
         change(&mut file);
@@ -285,16 +260,18 @@ fn a_faulty_stock_preset_is_told_by_its_field() {
         let faults = check(change);
         assert!(faults.len() == 1 && faults[0].contains(said), "{said}: {faults:?}");
     };
-    one(&|file| file["name"] = "Other".into(), "name is \"Other\"");
+    one(&|file| file["name"] = "Other".into(), "name: is \"Other\"");
     one(&|file| file["tags"] = serde_json::json!([]), "tags");
+    one(&|file| file["author"] = "".into(), "author");
+    one(&|file| file["description"] = "d".repeat(501).into(), "description");
     one(&|file| file["params"][id] = (first.max + 1.0).into(), id);
     one(&|file| drop(file["params"].as_object_mut().unwrap().remove(id)), &format!("{id} is missing"));
-    one(&|file| file["params"]["nothing"] = 0.into(), "has no nothing");
+    one(&|file| file["params"]["nothing"] = 0.into(), "has no \"nothing\"");
     one(&|file| file["role"] = "instrument".into(), "effect");
     one(&|file| file["version"] = (PRESET_VERSION + 1).into(), "version");
 
     let elsewhere = faults("delay/mine", "presets/delay/Mine.delay.preset.suhina", &good.to_string());
-    assert!(elsewhere.iter().any(|fault| fault.contains("device is \"utility\"")), "{elsewhere:?}");
+    assert!(elsewhere.iter().any(|fault| fault.contains("device: is \"utility\"")), "{elsewhere:?}");
 }
 
 /// The render is what finds a preset nobody would hear and one that clips.
@@ -304,16 +281,16 @@ fn a_silent_and_a_clipping_stock_preset_are_told() {
         let mut file: serde_json::Value =
             serde_json::from_slice(&write_preset_file(device, "Mine", None, values).unwrap()).unwrap();
         file["tags"] = serde_json::json!(["plain"]);
+        file["author"] = "me".into();
         faults(&format!("{device}/mine"), &format!("presets/{device}/Mine.{device}.preset.suhina"), &file.to_string())
     };
     assert_eq!(rendered("utility", &[]), Vec::<String>::new());
-    assert_eq!(rendered("pitch", &[("lowest", 36.0), ("range", 12.0)]), Vec::<String>::new(), "it plays some keys");
+    for lowest in [0.0, 61.0, 127.0] {
+        let one_key = rendered("pitch", &[("lowest", lowest), ("range", 0.0)]);
+        assert_eq!(one_key, Vec::<String>::new(), "it plays key {lowest} alone");
+    }
     let lowest_gain = info("utility").unwrap().params.iter().find(|param| param.id == "gain").unwrap().min;
-    for silent in [
-        rendered("utility", &[("gain", lowest_gain)]),
-        rendered("pitch", &[("lowest", 127.0), ("range", 0.0)]),
-        rendered("fm-synth", &[("volume", -70.0)]),
-    ] {
+    for silent in [rendered("utility", &[("gain", lowest_gain)]), rendered("fm-synth", &[("volume", -70.0)])] {
         assert!(silent.len() == 1 && silent[0].contains("silence"), "{silent:?}");
     }
     let loud = rendered("utility", &[("gain", 20.0)]);

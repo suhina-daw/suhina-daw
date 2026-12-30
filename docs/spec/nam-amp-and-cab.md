@@ -366,7 +366,7 @@ Everything the user does is one of the existing device commands plus one new `Ed
     the working folder: a file of the user's own in a folder shaped like the pack's place is
     stored by its absolute path. One undo step, as `device.setParam` takes.
 - `device.savePreset{track, device, name}` — the device's values, and the file it selects, into
-  the library's `Presets/<device id>/<name>.<device id>.preset.suhina`
+  the library's `Presets/<device id>/User/<name>.<device id>.preset.suhina`
   ([ADR 0036] › 5, [ADR 0014]'s format with its `file` field). A same-name preset is replaced.
   A state the library's move carried — the file in the library now, the state still naming the
   old folder — saves by the file's library-relative place ([ADR 0014] › Amendment); a file
@@ -416,10 +416,10 @@ the file's key carries alongside the trimming values ([issue 1279]; the pack's f
   cuts around whatever impulse response the user loads.
 
 `device.savePreset{name}` ([ADR 0036] › 5) saves one device's values — and, with the file it
-selects, one file reference — into the library's `Presets/<device id>/` as
+selects, one file reference — into the library's `Presets/<device id>/User/` as
 `<name>.<device id>.preset.suhina` ([ADR 0014]'s format), a preset of the same name replaced.
 The device panel has **Save as preset…** on it; the name is typed into the panel's menu field.
-The browser lists the library's presets beside the stock ones, under their device.
+The browser lists them under *My presets*, and beside the stock ones under their device.
 
 ## The panels
 

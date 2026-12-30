@@ -787,6 +787,31 @@ impl Library {
         Ok(())
     }
 
+    /// Files that moved: what is kept for each file `moved` names a new place for goes there, in
+    /// one write. Returns how many files that was. A failed write leaves the store as it was, so a
+    /// later call tries again. The folders are not read again: call it before [`Library::start`].
+    pub fn relocate_all(&mut self, moved: impl Fn(&Path) -> Option<PathBuf>) -> Result<usize, String> {
+        self.load();
+        let items: std::collections::BTreeSet<String> = self.store.kept_items().cloned().collect();
+        let mut store = self.store.clone();
+        let mut count = 0;
+        for key in items {
+            let Some(Item::File(from)) = Item::parse(&key) else { continue };
+            let Some(to) = moved(&from) else { continue };
+            count += usize::from(store.relocate(&key, &Item::File(to).key()));
+        }
+        if count == 0 {
+            return Ok(0);
+        }
+        let previous = std::mem::replace(&mut self.store, store);
+        if let Err(error) = self.save() {
+            self.store = previous;
+            return Err(error);
+        }
+        self.tag_revision = self.tag_revision.wrapping_add(1);
+        Ok(count)
+    }
+
     /// Forgets an item that is gone: its pin, its recent places and its color tags are removed
     /// from `browser.json`. A file moved keeps them with [`Library::relocate`]. A failed save
     /// leaves the store and its revision as they were, so a later call tries again.

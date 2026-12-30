@@ -370,8 +370,33 @@ pub fn locate(file: &str, absolute: Option<&str>, project_dir: &Path, trusted: &
     let root = std::path::absolute(project_dir).ok()?;
     inside(file, absolute, &root).or_else(|| {
         let from_root = joined(&root, file);
-        [absolute.map(PathBuf::from), from_root].into_iter().flatten().find_map(|path| trusted.find(&path))
+        let named: Vec<PathBuf> = [absolute.map(PathBuf::from), from_root].into_iter().flatten().collect();
+        named.iter().find_map(|path| trusted.find(path)).or_else(|| {
+            // The project may name a preset's asset by its place before the `User` folder. A single
+            // file trusted there is the same file here.
+            named.iter().find_map(|path| {
+                let moved = moved_preset_asset(path)?;
+                trusted.find(&moved).or_else(|| (trusted.files.contains(path) && moved.is_file()).then_some(moved))
+            })
+        })
     })
+}
+
+/// The folder below `Presets/<device>/` of the library that the person's own presets are in.
+pub const USER_PRESETS_FOLDER: &str = "User";
+
+/// Where a preset's asset is now, for a path that names it as `Presets/<device>/<name>.assets/…`:
+/// a preset saved before the `User` folder moved into it with its assets (ADR 0036 › Amendment:
+/// the preset folders Suhina and User), and a device added from it keeps the old path. `None` for
+/// any other path; nothing is read.
+pub fn moved_preset_asset(path: &Path) -> Option<PathBuf> {
+    let parts: Vec<_> = path.components().collect();
+    let at = parts.windows(4).rposition(|w| {
+        matches!(w, [std::path::Component::Normal(presets), _, std::path::Component::Normal(assets), _]
+            if *presets == "Presets" && Path::new(assets).extension().is_some_and(|e| e == "assets"))
+    })?;
+    let (before, after) = parts.split_at_checked(at + 2)?;
+    Some(before.iter().collect::<PathBuf>().join(USER_PRESETS_FOLDER).join(after.iter().collect::<PathBuf>()))
 }
 
 /// [`locate`]'s part inside the project's folder `root`.
