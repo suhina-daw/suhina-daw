@@ -830,7 +830,7 @@ pub fn show(ui: &mut Ui, area: Rect, plugins: &mut PluginsView) -> ManagerOut {
     top_bar(ui, &painter, parts.top, plugins, &counts, &mut out);
     if let Some(sidebar) = parts.sidebar {
         let shown = Counts::shown(&all, plugins, &plugins.manager);
-        library(ui, &painter, sidebar.shrink(PAD * 1.5), plugins, &shown);
+        library(ui, &painter, sidebar.shrink(PAD * 1.5), plugins, &shown, counts.attention() > 0);
     }
     let lines = lines_of(all_lines(plugins), plugins, &plugins.manager);
     if plugins.manager.locations {
@@ -890,12 +890,50 @@ fn top_bar(ui: &Ui, painter: &egui::Painter, rect: Rect, plugins: &PluginsView, 
 }
 
 /// The library sidebar: the shelves with their counts, the type, format and vendor filters, then
-/// Scan locations and Reset filters at the bottom.
-fn library(ui: &mut Ui, painter: &egui::Painter, rect: Rect, plugins: &mut PluginsView, counts: &Counts) {
-    // The vendor list is made from every plug-in found, whatever the filters keep.
-    let names = vendors(plugins);
+/// Scan locations and Reset filters at the bottom. `attention` is whether any file needs
+/// attention, whatever the filters keep.
+fn library(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    plugins: &mut PluginsView,
+    counts: &Counts,
+    attention: bool,
+) {
+    // At the bottom: the folders scans look in (Settings › Plug-ins), and the filters undone. They
+    // keep their place; the lines above scroll where a short window has no room for all (#1496).
+    let reset = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 20.0), rect.max);
+    let locations =
+        Rect::from_min_max(Pos2::new(rect.left(), reset.top() - 34.0), Pos2::new(rect.right(), reset.top() - 6.0));
+    let list = Rect::from_min_max(rect.min, Pos2::new(rect.right(), (locations.top() - 8.0).max(rect.top())));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("plugin-manager-library")
+            .auto_shrink([false, false])
+            .show(ui, |ui| library_lines(ui, plugins, counts, attention));
+    });
     let folders = plugins.folders.iter().filter(|f| f.enabled).count();
     let state = &mut plugins.manager;
+    let id = Id::unique("manager-scan-locations");
+    let label = "Scan locations: the folders scans look in";
+    let response = widgets::button_with_id(ui, painter, locations, id, "Scan locations", label, state.locations);
+    let response = response.on_hover_text(format!("{folders} folders are scanned"));
+    if response.clicked() {
+        state.locations = !state.locations;
+    }
+    let id = Id::unique("manager-reset");
+    if link(ui, painter, reset, id, "Reset filters", "Reset filters", Align2::CENTER_CENTER) {
+        state.reset_filters();
+    }
+}
+
+/// The sidebar's lines above its two buttons: the shelves, then the filters.
+fn library_lines(ui: &mut Ui, plugins: &mut PluginsView, counts: &Counts, attention: bool) {
+    // The vendor list is made from every plug-in found, whatever the filters keep.
+    let names = vendors(plugins);
+    let state = &mut plugins.manager;
+    let rect = ui.available_rect_before_wrap();
+    let painter = &ui.painter().clone();
     let mut y = rect.top();
     let row = |y: &mut f32, height: f32| {
         let r = Rect::from_min_size(Pos2::new(rect.left(), *y), Vec2::new(rect.width(), height));
@@ -919,8 +957,9 @@ fn library(ui: &mut Ui, painter: &egui::Painter, rect: Rect, plugins: &mut Plugi
             state.locations = false;
         }
     }
-    // The two kinds of file that need attention, under it.
-    if counts.attention() > 0 {
+    // The two kinds of file that need attention, under it: also when the filters hide them all, so
+    // the lines below stay where they are (#1496).
+    if attention {
         for (shelf, text, count) in
             [(Shelf::Failed, "Failed", counts.failed), (Shelf::Incompatible, "Other processor", counts.incompatible)]
         {
@@ -996,32 +1035,8 @@ fn library(ui: &mut Ui, painter: &egui::Painter, rect: Rect, plugins: &mut Plugi
     });
     let vendor_label = format!("Vendor: {}", state.vendor.as_deref().unwrap_or("All vendors"));
     combo.inner.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &vendor_label));
-
-    // At the bottom: the folders scans look in (Settings › Plug-ins), and the filters undone.
-    let reset = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 20.0), rect.max);
-    let locations =
-        Rect::from_min_max(Pos2::new(rect.left(), reset.top() - 34.0), Pos2::new(rect.right(), reset.top() - 6.0));
-    if locations.top() > y + 8.0 {
-        let id = Id::unique("manager-scan-locations");
-        let label = "Scan locations: the folders scans look in";
-        let lit = state.locations;
-        let response = widgets::button_with_id(ui, painter, locations, id, "Scan locations", label, lit);
-        let response = response.on_hover_text(format!("{folders} folders are scanned"));
-        if response.clicked() {
-            state.locations = !state.locations;
-        }
-        if link(
-            ui,
-            painter,
-            reset,
-            Id::unique("manager-reset"),
-            "Reset filters",
-            "Reset filters",
-            Align2::CENTER_CENTER,
-        ) {
-            state.reset_filters();
-        }
-    }
+    // The height the list scrolls through.
+    ui.expand_to_include_rect(Rect::from_min_max(rect.min, Pos2::new(rect.right(), y)));
 }
 
 /// The folders scans look in, in the middle in the table's place: each on or off, the added ones

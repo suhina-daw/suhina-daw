@@ -132,7 +132,7 @@ pub const ENTRIES: [Entry; 24] = [
     Entry {
         info: &suhina_device_utility::INFO,
         make: |rate| boxed(suhina_device_utility::Utility::with_rate(rate)),
-        layout: LayoutSource::Generated,
+        layout: LayoutSource::Json(include_str!("../../../devices/utility/panel.json")),
         file: None,
     },
     Entry {

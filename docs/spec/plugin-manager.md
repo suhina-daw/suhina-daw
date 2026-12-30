@@ -3,7 +3,7 @@ description: The plug-in manager and the plug-in folders: every plug-in and ever
 read_when: plug-in manager, which plug-in opens a preset, plugin.setPresetPlugin, owned plug-ins, mark as owned, plugin.setOwned, manage plug-ins, switch a plug-in off, disable plug-in, blocklist, plug-in folders, VST2 folder, folder format, scan again, failed plug-ins, incompatible architecture, Intel plug-in on Apple silicon, plugin.setEnabled, plugin.setFolderEnabled, plugin.scanFile, Audio Unit, AU, AUv3
 type: spec
 status: current
-last_verified: 2026-12-29
+last_verified: 2026-12-30
 covers:
   - crates/ui/src/settings/plugin_manager.rs
   - crates/ui/src/settings/plugin_manager_tests.rs
@@ -44,7 +44,8 @@ or rows. Switching a plug-in off or on refreshes both the count and the manager'
   found). A type or a vendor leaves the files out, since they have neither. At the bottom
   **Scan locations**, which
   shows the folders scans look in in the table's place (below), and **Reset filters**, which
-  shows every row again (the search too). The
+  shows every row again (the search too); both keep their place, and the lines above them scroll
+  where the window is too short for all. The
   counts beside the shelves follow the type, format and vendor filters and the search, so a
   shelf never says more rows than it shows.
 - **In the middle:** the search field; under it, when files failed or are built for another

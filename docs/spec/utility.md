@@ -3,7 +3,7 @@ description: The built-in utility effect - its parameters, its signal path, the 
 read_when: utility, gain, gain knob, gain taper, balance, width, mid/side, mono, bass mono, phase invert, channel select, DC filter, mute, Scale::Gain, gain smoothing, Glide, importing Live's Utility, StereoGain
 type: spec
 status: current
-last_verified: 2026-10-24
+last_verified: 2026-12-30
 covers:
   - devices/utility/**
   - crates/device-api/src/lib.rs
@@ -42,6 +42,47 @@ Values are plain values in their unit (ADR 0004). Ids are stable.
 | 10 | `dcFilter` | DC Filter | off/on | off | toggle |
 | 11 | `mute` | Mute | off/on | off | toggle |
 | 12 | `bassMonoListen` | Bass Mono Listen | off/on | off | toggle |
+
+## Panel
+
+The compact panel shows all thirteen parameters at once. The top row selects the channels,
+inverts polarity for each side, switches the DC filter and mutes the output. Balance, Mid/Side
+and Mono sit between Width and Gain. Gain points straight up at 0 dB. The bottom row groups
+Bass Mono and Listen with a logarithmic crossover slider and its frequency readout.
+The sliders use the active theme's text and accent colors.
+
+Click a slider or its number to focus it without changing the value. Type a number and press
+Enter to apply it or Escape to cancel. Balance takes −100 to 100 and the crossover takes Hz.
+Mid/Side shows and accepts −100% (mid only) to 100% (side only). Typing `50` sets the stored
+value to 0.5. Both `-51.5` and `-51,5` set it to −0.515.
+
+Drag anywhere on a slider to move from its current value, or drag its number vertically.
+On a focused slider, Left and Down decrease the value and Right and Up increase it.
+Double-click to reset. A normal drag snaps to C for Balance, 0% for Mid/Side, 120 Hz for the
+crossover, 100% for Width and 0 dB for Gain. Keep dragging to go past the default, or hold
+Shift to make a fine adjustment beside it.
+
+The arrow keys step from the displayed value. Choose each step in **Settings › Keys › Arrow key steps**.
+Balance, Width and Bass Mono frequency use **Whole numbers**. Mid/Side uses **Decimals**.
+The number field and slider use the same step. A drag still uses the full precision of the parameter.
+
+| Control | Arrow | Shift and arrow |
+|---|---|---|
+| Balance | 5 | 1 |
+| Width | 5 percentage points | 1 percentage point |
+| Bass Mono frequency | 5 Hz | 1 Hz |
+| Mid/Side | 1 percentage point | 0.1 percentage points |
+
+Track pan shares the whole-number settings. Its scale runs from 50L to 50R, so one press of
+Right from center shows 5R on both track pan and Balance, even though their stored values differ.
+
+The controller's default knob order starts with Width and Gain, followed by Balance, Mid/Side
+and Bass Mono Frequency.
+
+These examples show Bass Mono on, with Balance and Mid/Side moved away from center.
+[Studio](../design/reference/utility-suhina-studio.png) ·
+[Light](../design/reference/utility-suhina-light.png) ·
+[High Contrast](../design/reference/utility-high-contrast.png)
 
 ## Signal path
 
@@ -94,9 +135,5 @@ motion is followed 1.3 ms behind. While the knob rests, the gain is worked out o
 
 ## Known differences
 
-- **The panel's Gain slider moves evenly in dB.** The generated parameter list draws every
-  continuous parameter as a slider over its range (linear or logarithmic); it has no control
-  with the gain law yet, so the slider's travel is not the knob's. The value, the lane and the
-  sound follow the law.
 - **The jump lands later**, as above.
 - **Mute and balance** ramp over 20 ms; Live's times are not measured.

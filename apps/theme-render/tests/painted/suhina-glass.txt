@@ -2,12 +2,12 @@
 # digest`, written by `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted`
 # (tests/painted.rs).
 agent-dialog suhina-glass afae9c25b5d62c8f
-arrangement suhina-glass f4f1f58da705b3c6
-arrangement-scrolled suhina-glass fac35d2661928d8c
+arrangement suhina-glass 00f353cf7833045e
+arrangement-scrolled suhina-glass fe347f76d5c0f542
 browser suhina-glass 8462376b3d5c36ba
 browser-plug-ins suhina-glass 306697d77b4209e1
 browser-search suhina-glass ee16276501865988
-clip-audio suhina-glass 2c87d1b4c1a62871
+clip-audio suhina-glass e457fa131aa03495
 clip-midi suhina-glass f3eec582381e2baf
 color-menu-saved suhina-glass 0a010b2c66dde3fb
 color-picker suhina-glass 11cd14a61b5e810b
@@ -16,9 +16,9 @@ context-menu suhina-glass 48c7fd00468fe301
 control-bar-toggles suhina-glass 164526b0096a774f
 count-in-menu suhina-glass cc3af9a6d7465628
 cpu suhina-glass 03b16af5e460330d
-detail-beside suhina-glass cd5a6a256f59eda2
-device-group suhina-glass 937c0e14f16368c3
-devices suhina-glass 3dc16abcc61b2fa5
+detail-beside suhina-glass 28293b4c881611bd
+device-group suhina-glass a25060a96c8726d1
+devices suhina-glass a93200ebbbf04f0c
 empty-space-menu suhina-glass be38193d01fdfd0d
 expanded-cello suhina-glass d9c4e6d9e7ea166a
 expanded-delay suhina-glass 189fb6bfc448258e
@@ -31,12 +31,12 @@ expanded-instrument-sample suhina-glass 6488ab2ba3e74faf
 expanded-lfo suhina-glass 7fa49482d5586014
 expanded-multiband suhina-glass 878b576af1967990
 expanded-reverb suhina-glass 4715d8ae51a29f0a
-expanded-subtractive suhina-glass 818213dd4f53c9eb
+expanded-subtractive suhina-glass 8a80f68de9d44dc5
 expanded-vinyl-distortion suhina-glass 2ddb1c4de6fc5d75
 expanded-viola suhina-glass cdba162e1f396155
 expanded-violin suhina-glass cba86d973e55fdee
 export-dialog suhina-glass cbdc8258d7fba590
-grid-menu suhina-glass 3783eacf9e17a708
+grid-menu suhina-glass 9487be997e95db12
 instrument-instrument suhina-glass 8a0b5b99e3e53cbd
 instrument-sampler suhina-glass 6673b440624fe495
 launcher suhina-glass 1cbb82b62460ec0d
@@ -47,7 +47,7 @@ launcher-toggles suhina-glass 6b46fb81d12c4442
 menu suhina-glass 5cae57e796a8d2ac
 missing-files suhina-glass 6357d443c8a19b6f
 new-theme-dialog suhina-glass 41b836344d648ec8
-piano-roll suhina-glass 201346fddbc1fe26
+piano-roll suhina-glass 69410cf0ab2d64fe
 project-dialog suhina-glass 42e590ec49232663
 quantize-menu suhina-glass f257821ef72710e9
 quick-add suhina-glass 67e4f7f601d31d0d
@@ -59,7 +59,7 @@ settings-appearance suhina-glass 0d850a3865fc2806
 settings-audio suhina-glass e237ce1f4a205448
 settings-browser suhina-glass dd3db2d1726a03b6
 settings-devices suhina-glass 2e1fa4190e777611
-settings-keys suhina-glass 763eb8dc6bf8fbfb
+settings-keys suhina-glass bf131d57c891d499
 settings-launcher suhina-glass e0038a56210badd4
 settings-menu suhina-glass 856e455702321e67
 settings-midi suhina-glass 3727f44ae035cf55

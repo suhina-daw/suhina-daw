@@ -347,6 +347,22 @@ pub(crate) fn modulatable_control(control: ParameterControl) -> bool {
 }
 
 impl GraphParameter {
+    /// Whether a continuous drag should show and write the exact default. Positions are
+    /// normalized on the control's own scale. Keep the raw position for the next frame.
+    pub(crate) fn drag_at_default(&self, position: f64, default: f64, travel: f64, fine: bool) -> bool {
+        // Four points either side, capped at 2% of travel (0.04 on a -1..1 pan).
+        let near = (4.0 / travel).min(0.02);
+        !fine
+            && self.ui.step == 0.0
+            && self.travel != ParameterTravel::Integer
+            && modulatable_control(self.control)
+            && self.min < self.default
+            && self.default < self.max
+            && position > 0.0
+            && position < 1.0
+            && (position - default).abs() <= near + f64::EPSILON
+    }
+
     /// The parameter's shape, for normalizing and interpreting modulation values.
     pub(crate) fn shape(&self) -> suhina_device_api::ParamShape {
         use suhina_device_api::{Scale, ShapeKind, Unit};

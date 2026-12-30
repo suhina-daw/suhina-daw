@@ -180,3 +180,23 @@ fn editor_blocks_returned_system_files_and_partial_browser_selections() {
     assert!(app.browser.drag.is_none() && app.take_drag_out().is_none());
     assert_eq!(app.session().unwrap().project(), &before);
 }
+
+#[test]
+fn release_refreshes_a_faust_role_cached_during_hover() {
+    let path = std::env::temp_dir().join(format!("suhina-drop-role-{}.dsp", std::process::id()));
+    std::fs::File::create_new(&path).unwrap();
+    let item = drop::system_file(&path).unwrap();
+    let items = std::slice::from_ref(&item);
+    let app = covered_lane(items);
+    egui::Context::default()
+        .run_ui(egui::RawInput::default(), |ui| {
+            std::fs::write(&path, "process = _;").unwrap();
+            assert_eq!(pad_item_role(&item), Some(PadItemRole::Effect));
+            std::fs::write(&path, r#"declare role "instrument"; process = _;"#).unwrap();
+            app.pointer_drop_target(ui, items, None, true);
+            assert_eq!(pad_item_role(&item), Some(PadItemRole::Instrument));
+        })
+        .textures_delta
+        .clear();
+    std::fs::remove_file(path).unwrap();
+}

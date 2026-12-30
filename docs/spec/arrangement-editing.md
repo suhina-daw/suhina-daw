@@ -3,7 +3,7 @@ description: How arrangement clips behave when moved (along a lane, to another t
 read_when: start marker, clip offset, loop start, moving clips, clip.move, overlapping clips, clip stacking, trimming, splitting, clip.split, clip.splitAtTransients, split at transients, slice a loop, split at playhead, cut a clip, consolidate, clip.consolidate, join clips, render a range, bounce, allow sample stacking, allow MIDI stacking, fades, fade-in, fade-out, clip.setFades, fade handles, fade shape, fade curve, curve handle, inShape, outShape, inCurve, outCurve, linear, equal_power, fast, slow, s_curve, FadeShape, FadeCurve, play position, play start marker, ruler click, transport.setPosition, stop returns, playhead, grid, grid lines, snapping, snap to grid, launcher.setQuantization, quantisation, Alt, off the grid, markers, locators, marker row, marker.add, marker.move, marker.rename, marker.delete, marker.jump, project.markers, fold, folded group, unfold, group triangle, group lane, volume, pan, mute, solo, mixer controls, knob, the wheel over a value, deselect, click on empty space, clip note preview, short lane
 type: spec
 status: draft
-last_verified: 2026-12-26
+last_verified: 2026-12-30
 covers:
   - crates/session/src/commands.rs
   - crates/session/src/colors.rs
@@ -306,7 +306,9 @@ Return tracks, along the bottom, have a track's header: volume and pan, the on s
 the menu, automation lanes under them (shown with the header's button), a click to select them
 (the detail area shows their devices) and a top edge that sets their height (tall enough for
 volume and pan by default): the fixed rows sit along the bottom, so they grow upward, as the
-pointer goes. The main track's row has a volume bar that a drag sets (`mixer.setMainVolume`, heard
+pointer goes. In a short view they take at most half the room under the rulers: Main's row and
+lanes keep the bottom, and the wheel over the returns scrolls them in the room above it (#1798).
+The main track's row has a volume bar that a drag sets (`mixer.setMainVolume`, heard
 while dragging, one undo step), and its top edge sets its height the same way. A click on its
 header selects Main, so the detail area shows its devices, and a double-click also opens a hidden
 detail area on them, as a track's header does (#1800); devices dropped on the row go onto it;

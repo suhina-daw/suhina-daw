@@ -3,7 +3,7 @@ description: Self-contained device canvases, image assets, drawing expressions a
 read_when: custom SDK control, device background, icon, photo, texture, XY pad, drawing API, image asset
 type: spec
 status: current
-last_verified: 2026-12-28
+last_verified: 2026-12-30
 covers:
   - crates/device-sdk/src/builtin.rs
   - crates/device-registry/src/lib.rs
@@ -249,11 +249,30 @@ cover, with UV crop, RGBA tint and optional tile size. Repetition uses texture w
 unbounded loop of drawing operations. Vector icons are paths/lines/circles, raster icons can
 use PNG transparency. Photos and patterns are original assets supplied by the author.
 
-Gestures: drag (relative X/Y), position (Y upward: a click sets the value at the pointer; a drag
-starts at the press and moves the value as far as the pointer moves, Shift for precision, with
-the pointer hidden and held still as a slider's handle does, and back on the value's place on
-release), toggle, momentary.
+The `drag` gesture uses relative X/Y motion. A click on a `position` control sets the value
+at the pointer, and a drag starts at the press. Y increases upward. A `slide` control binds
+one axis and supplies its own drawing. A click focuses it for typing without setting a value,
+and a drag starts from the current value. The control's length covers the full range.
+On a horizontal slider Left and Right work like Down and Up. A slider with no readout of its
+own takes typed numbers in the format of the first visible number field for its parameter.
+
+During a `position` or `slide` drag the host hides the pointer, holds it still and returns it
+to the handle on release. Single-axis continuous `drag`, `slide` and `position` controls share
+the generated knobs' and sliders' [default stop](../design/components.md#default-stops).
+Shift skips it for fine adjustment. Buttons can use `toggle` or `momentary`.
 Bindings map normalized coordinates to parameter units with optional logarithmic mapping.
+For a gain parameter, bindings and normalized drawings always use the parameter's gain scale.
+A continuous canvas parameter can set `ui.arrow_unit` to follow **Settings › Keys › Arrow key steps**.
+The **Whole numbers** choices cover `whole` for values such as Hz and `percent` for whole
+percentages stored as fractions. **Decimals** covers `tenth_percent` for percentages shown
+to one decimal place. The readout and the arrow keys round the same way at half steps.
+Keyboard edits start from the displayed value, so a preceding drag can leave a fraction
+without adding it to every step.
+The choice applies to every control bound to that parameter. It leaves typing, pointer motion,
+automation and the underlying range unchanged. Discrete controls, semitones and an explicit
+`ui.step` keep their own steps. Omitting `arrow_unit` keeps the standard keyboard behavior.
+
+The first arrow step up from silence reaches at least 0.1 dB above the minimum, even with Shift.
 Keyboard arrows edit axes, Shift provides fine adjustment, double click resets defaults; on a
 parameter in semitones (unit `st`, a pitch or a transpose) an arrow steps one semitone and Shift
 with it an octave. A value control takes the keys once clicked, as every value control in the
@@ -309,9 +328,9 @@ Edits dispatch `device.setParam` with a shared gesture id so a two-axis drag is 
 A parameter id cannot start with `#`, which names the host's values. All bindings reference declared parameter ids, and values use their range/discrete clamping.
 A control's widget id belongs to its canvas, so a compact panel and an expanded one drawn together can
 both have a control of the same id. While a `drag` control moves a discrete parameter (integer, choice,
-toggle), the host keeps the unrounded drag position until the button is released, so a slow drag adds up
-across frames instead of being rounded back to the old value. The pointer is hidden while a `drag`
-control or a knob is dragged. A value that rounds to zero shows no minus sign (`0`, not `-0`).
+toggle) or a gain parameter, the host keeps the unrounded position until the button is released.
+Small movements add up across frames, even in the part of a gain dial that reads as silence.
+The pointer is hidden while a `drag` control or a knob is dragged. A value that rounds to zero shows no minus sign (`0`, not `-0`).
 
 A canvas may hide stock parameter rows with `hidden_parameters`; this only changes presentation.
 All hidden values remain available through commands and project state. UI resources do not run
@@ -342,7 +361,8 @@ A value expression uses `op`: `parameter` has `parameter` (id), `normalized` (fa
 (false); `add`, `multiply`, `min` and `max` have `a` and `b`; `readout` has `index` (0 – 34) and reads the device's live value of that index ([ADR 0032](../decisions/0032-device-readouts.md)), 0 while it hands none; drawings and `visible_when` may also name `#r0` … `#r34` `#expanded` (1 while the device's expanded panel is open) as parameters, bindings never; `sin` and `cos` have `value` (radians).
 The `equal` expression has `a` and `b` and returns 1 when their difference is less than 0.0001, otherwise 0; use it for selected segment highlights.
 The parameter expression returns raw units unless `normalized` is true. Use the same
-`logarithmic` flag on bindings and normalized drawings.
+`logarithmic` flag on bindings and normalized drawings. A gain parameter uses its gain scale
+regardless of that flag.
 
 A serialized control referencing a declared continuous `cutoff` parameter:
 
@@ -562,6 +582,9 @@ presentation only and does not add executable code to an SDK device file.
 small heading. An empty label gives a backdrop without a heading. Panel controls
 have no parameter bindings and the host skips input interaction for them, so
 numeric fields, menus and graph handles can be placed above a section surface.
+
+A `percent` readout multiplies the stored value by 100. Its `decimals` sets the maximum
+number of fractional digits (up to three). Whole percentages display without a decimal point.
 
 Vertical/horizontal `drag` controls traverse the normalized parameter range over
 400 logical pixels, independently of their rectangle's height/width. Shift keeps

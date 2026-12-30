@@ -681,7 +681,7 @@ fn channel_device_state(harness: &Harness<'static, App>, index: usize) -> String
 /// A built-in effect and a MIDI effect show their parameters as controls a click changes, each
 /// change one `device.setParam` that undo takes back (#679).
 #[test]
-fn a_built_in_devices_generated_panel_edits_its_parameters() {
+fn a_built_in_devices_panel_edits_its_parameters() {
     let mut project = project();
     project.channels[0].devices = vec![device("Pitch"), device("Utility")];
     let mut harness = arrangement();

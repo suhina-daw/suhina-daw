@@ -4455,6 +4455,13 @@ fn own_preset_state(
     Ok(None)
 }
 
+impl Session {
+    /// Resolve a preset against the same catalog as device.add without loading the plug-in.
+    pub fn plugin_preset_is_instrument(&self, path: &std::path::Path) -> Result<bool, CommandError> {
+        plugin_of_preset(self, path).map(|(plugin, _)| crate::is_instrument(&plugin))
+    }
+}
+
 pub(crate) type PluginPreset = (suhina_plugins::scan::PluginInfo, Option<suhina_plugins::SavedState>);
 
 /// The installed plug-in that opens the preset file at `path`, and the state the file gives it

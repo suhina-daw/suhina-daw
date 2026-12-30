@@ -180,7 +180,9 @@ impl App {
             }
             "view.automation" => {
                 if let Some((_, _, timeline)) = self.timeline.as_ref() {
-                    let tracks: Vec<TrackId> = timeline.lanes.iter().map(|l| l.track).collect();
+                    // Main has a row of its own, which is not among the lanes (#1798).
+                    let lanes = timeline.lanes.iter().map(|l| l.track);
+                    let tracks: Vec<TrackId> = lanes.chain([TrackId::MAIN]).collect();
                     self.arrangement.automation.toggle_all(&tracks, &timeline.automation);
                 }
             }

@@ -173,9 +173,21 @@ pub struct ParameterLink {
     pub peer: String,
 }
 
+/// The displayed unit a continuous control uses for keyboard steps. Pointer edits keep
+/// the parameter's full resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArrowUnit {
+    Whole,
+    Percent,
+    TenthPercent,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ParameterUi {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arrow_unit: Option<ArrowUnit>,
     /// Mirror edits to this peer while the named toggle is enabled.
     pub link: Option<ParameterLink>,
     pub tooltip: String,
@@ -199,6 +211,7 @@ pub struct ParameterUi {
 impl Default for ParameterUi {
     fn default() -> Self {
         Self {
+            arrow_unit: None,
             link: None,
             tooltip: String::new(),
             group: String::new(),

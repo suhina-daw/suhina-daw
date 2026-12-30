@@ -1875,10 +1875,10 @@ fn a_region_s_variables_reach_the_launcher_s_and_the_mixer_s_parts() {
     }
 }
 
-/// Keys with a Utility, grouped when `group`, its panel shown in the detail area.
-fn keys_with_utility(group: bool) -> Harness<'static, App> {
+/// Keys with the given device, grouped when `group`, its panel shown in the detail area.
+fn keys_with_device(id: &str, group: bool) -> Harness<'static, App> {
     let mut session = suhina_session::Session::new(demo_project());
-    assert!(session.execute("device.add", &serde_json::json!({ "track": "Keys", "id": "utility" })).is_ok());
+    assert!(session.execute("device.add", &serde_json::json!({ "track": "Keys", "id": id })).is_ok());
     if group {
         assert!(session.execute("device.group", &serde_json::json!({ "track": "Keys", "device": 0 })).is_ok());
     }
@@ -1931,12 +1931,12 @@ fn a_theme_rule_beats_the_base_sheet_s_rules_for_the_detail_area_and_the_browser
         ),
         (
             "a device",
-            keys_with_utility(false),
+            keys_with_device("utility", false),
             vec![("device-header", "background-color"), ("device-header", "color"), ("device-control", "color")],
         ),
         (
             "a device group",
-            keys_with_utility(true),
+            keys_with_device("utility", true),
             vec![("device-row", "color"), ("separator[kind=\"group\"]", "color")],
         ),
         (
@@ -2033,6 +2033,16 @@ fn words_under(h: &mut Harness<'static, App>, css: String, words: &str) -> Vec<e
     found
 }
 
+#[test]
+fn utility_uses_the_device_s_text_and_accent_for_its_sliders() {
+    let mut h = keys_with_device("utility", false);
+    let labels = words_under(&mut h, format!("device {{ --text-primary: {}; }}", hex(odd(224))), "Balance");
+    assert!(labels.contains(&odd(224)), "balance label: {labels:?}");
+    let slider = h.get_by_label("Bass Mono Frequency").rect();
+    let accent = under(&mut h, format!("device {{ --accent: {}; }}", hex(odd(225))), |h| painted_at(h, odd(225)));
+    assert!(accent.iter().any(|r| slider.contains_rect(*r)), "frequency fill: {accent:?} in {slider:?}");
+}
+
 /// Coloring a region goes through its variables: `--text-value` given to the piano roll reaches
 /// its ruler's bar numbers, given to a device's panel its values, which the base sheet
 /// colors with that variable; `--browser-text-secondary` given to the browser its secondary words
@@ -2042,7 +2052,7 @@ fn a_region_s_variables_reach_the_ruler_s_numbers_a_device_s_values_and_the_brow
     let mut h = walk_picked();
     let numbers = words_under(&mut h, format!("piano-roll {{ --text-value: {}; }}", hex(odd(221))), "2");
     assert!(numbers.contains(&odd(221)), "the ruler's bar numbers: {numbers:?}");
-    let mut h = keys_with_utility(false);
+    let mut h = keys_with_device("saturator", false);
     let values = words_under(&mut h, format!("device {{ --text-value: {}; }}", hex(odd(222))), "0.00 dB");
     assert!(!values.is_empty() && values.iter().all(|c| *c == odd(222)), "a device's value: {values:?}");
     let mut h = browser_with_chips();
@@ -2195,7 +2205,7 @@ fn the_signature_s_numbers_and_arrow_and_the_piano_roll_ruler_s_line_take_their_
 /// `border-color` once it is off.
 #[test]
 fn a_rule_for_every_button_reaches_a_device_s_on_switch() {
-    let mut h = keys_with_utility(false);
+    let mut h = keys_with_device("utility", false);
     let switch = h.get_by_label("Bypass Utility").rect();
     let css = format!("button {{ background-color: {}; border-color: {}; }}", hex(odd(255)), hex(odd(249)));
     let lit = under(&mut h, css.clone(), |h| painted_at(h, odd(255)));

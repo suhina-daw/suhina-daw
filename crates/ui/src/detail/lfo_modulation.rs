@@ -190,7 +190,7 @@ pub(crate) fn canvas_control_mappable(control: &suhina_device_sdk::ui::CustomCon
     match &control.widget {
         Some(Widget::Knob { .. } | Widget::Dial { .. } | Widget::Number { .. } | Widget::Stepper { .. }) => true,
         Some(_) => false,
-        None => matches!(control.gesture, UiGesture::Drag | UiGesture::Position),
+        None => matches!(control.gesture, UiGesture::Drag | UiGesture::Slide | UiGesture::Position),
     }
 }
 

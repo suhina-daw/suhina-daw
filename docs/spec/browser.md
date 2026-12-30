@@ -3,7 +3,7 @@ description: How the browser behaves: places, categories, search, the tree, prev
 read_when: browser, quick add, quick-add palette, Ctrl+P, add by name, library, samples, drag from the browser, drop files, preview, audition, search, folders, pinned, recent, color tags, tag folders, tag ids, collapsible sections, section order, track.add, clip.addFiles, library commands, preview.play, MIDI file import, .mid, presets, .syx, .sd, new track, empty area
 type: spec
 status: draft
-last_verified: 2026-12-28
+last_verified: 2026-12-30
 covers:
   - crates/library/**
   - crates/media/src/midi.rs
@@ -438,7 +438,7 @@ a new one.
 
 | Dropped on | Result |
 |---|---|
-| A track (its header, an Arrangement lane, a Launcher slot, the detail area showing its chain) | The device is added to that track's chain: an instrument first, an effect last. An instrument on an audio track is refused with a message. A track plays one instrument: an instrument added to a track that has one takes its place (effects after it stay), as one undo step. |
+| A track (its header, an Arrangement lane, a Launcher slot, the detail area showing its chain) | Drop effects on the first half of a device panel or mixer row to insert before it, or the second half to insert after it. A line marks the insertion point for effects and their presets, including installed plug-ins. For an instrument on a MIDI track it marks the fixed slot after the MIDI effects. Moving an existing device also shows the destination in both horizontal and stacked chains. On the track header or away from the list an effect goes last. MIDI effects still precede the instrument and audio effects follow it. An instrument on an audio track is refused with a message. A track plays one instrument: an instrument added to a track that has one takes its place (effects after it stay), as one undo step. |
 | The empty area | A new track with the device: a note track for an instrument, an audio track for an effect, named after the device. |
 
 A **preset** is its device with the preset's values: a DX7 voice is the FM synth playing that
