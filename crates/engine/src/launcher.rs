@@ -1445,6 +1445,9 @@ impl Renderer {
     /// at the start of each [`Renderer::process`] call. Calling this again replaces the queue,
     /// and the MIDI output queue too: the receiver an earlier controller handed out
     /// ([`Controller::take_midi_out`]) gets nothing more and reports itself abandoned.
+    /// Replacing the controller also discards unapplied graph updates, including a staged
+    /// swap that belongs to the old controller's message sequence. The current graph keeps
+    /// playing. Resubmit the current project with [`Controller::update`] if edits are pending.
     pub fn controller(&mut self) -> Controller {
         let (producer, consumer) = rtrb::RingBuffer::new(QUEUE_CAPACITY);
         self.graph.launcher.control = Some(consumer);

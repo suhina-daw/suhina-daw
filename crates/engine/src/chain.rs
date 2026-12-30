@@ -2183,6 +2183,23 @@ impl Chain {
         }
     }
 
+    /// Takes a parameter message `value` that this chain was built after ([`Chain::set_param`]'s
+    /// `position` and `param`): the device gets the value the chain holds, as an undo can have
+    /// come after the message. Never allocates.
+    pub(crate) fn set_covered_param(&mut self, position: usize, param: usize, value: f64) {
+        let Some(index) = self.positions.iter().position(|&p| p == position) else { return };
+        if let Some(DeviceSlot::Plugin(plugin)) = self.slots.get_mut(index) {
+            if let Ok(id) = u32::try_from(param) {
+                plugin.params.set_covered(id, value);
+            }
+            return;
+        }
+        let Some(&held) = self.params.get(index).and_then(|values| values.get(param)) else { return };
+        // A retrigger pressed and let go between two blocks still counts.
+        self.modulation.note_param_set(position, param, value);
+        self.set_param(position, param, held);
+    }
+
     /// Takes the running devices of `old` for the same track, with this chain's parameter
     /// values and plug-in settings and `old`'s held notes. When `old` holds the same devices
     /// under the same ids in the same order, all of them; otherwise each device of this chain that `old` runs under

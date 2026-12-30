@@ -63,6 +63,16 @@ notes are left out. Each pair has the track, the shared span (`start`, `end`, in
 there were more. ARA's first version refuses such overlaps for the clips it edits
 ([ADR 0033](../decisions/0033-ara-hosting.md)); ordinary stacking is unaffected.
 
+## Elapsed time
+
+When a tempo map is available and the fixed rows still fit in half the space below the rulers, a clock ruler
+below the tracks shares the bar ruler's horizontal scroll and zoom. Its ticks follow the tempo
+map, including ramps. The readout follows playback or the start position, and follows the
+pointer over the ticks. Hours appear after an hour, and the detailed readout includes
+milliseconds. The project length appears alongside the position when there is room.
+Hover for both values. The clock ruler never seeks or changes the selection. Pulling the
+editor up to show just the edited track hides the clock so the whole lane stays visible.
+
 ## One drag at a time
 
 The view runs one drag at a time (#1158): a clip moved, a clip's edge, a fade or its curve, a clip's
@@ -375,6 +385,17 @@ waveform while the clip panel's Envelope switch is on (› Gain envelope there).
 
 A time selection over a clip and empty time, consolidated (Ctrl+J), becomes one clip over the
 whole span, its empty part silent.
+
+## Fitting the timeline
+
+Right-click the bar ruler and choose **Show all clips** to fit the song horizontally without
+moving playback or the start marker. While stopped, double-clicking the bar ruler also fits
+the song and restores the marker to its position before the first click. During playback
+the first click sends the seek immediately, subject to launch quantization. The second
+click of a double-click does nothing during playback. Both clicks must land on the same control,
+even when the window receives both clicks in one frame. In that case, while stopped, the ruler
+fits the song without moving the marker at all. A click on the brace and a click on the ruler
+each act separately. These clicks and the fitting menu also work on a time-signature change line.
 
 ## Time selection
 
@@ -941,7 +962,7 @@ uses (Alt held: free) and turns looping on. Dragging within 10 px of an end of t
 third of its width, so a short brace keeps a middle), moves that end, and the pointer is a two-way arrow there; dragging its middle moves the whole
 region, keeping its length, and the pointer is the four-way move arrow there. A
 click on the brace selects its span in time over every track (a click beside it does nothing);
-it never turns looping on or off. While a drag moves the brace or an end of it, the time selection
+a double-click turns looping off and keeps the brace in place. While a drag moves the brace or an end of it, the time selection
 follows it, on the tracks the selection is on (the selected tracks, with none). A click on the
 brace and a drag that moves it also take the play start marker to the loop's start, as a time
 selection made on the ruler takes it to its start, so the next play and a paste (Ctrl+V) begin
