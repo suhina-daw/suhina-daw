@@ -1103,6 +1103,35 @@ impl Device {
     /// The extension key (format `"suhina"`) that keeps a renamed plug-in's own name.
     pub const PLUGIN_NAME: &'static str = "pluginName";
 
+    /// The extension key (format `"suhina"`) that keeps the device's own name when it was added
+    /// from a preset, whose name it shows instead: the header's hover text reads "Preset of …".
+    pub const PRESET_OF: &'static str = "presetOf";
+
+    /// The device's own name when it was added from a preset ([`Device::PRESET_OF`]); `None` for
+    /// a device added without one.
+    pub fn preset_of(&self) -> Option<&str> {
+        let data = &self.extensions.0.iter().find(|e| e.format == "suhina" && e.key == Self::PRESET_OF)?.data;
+        (!data.is_empty() && data.len() <= 1024).then(|| std::str::from_utf8(data).ok()).flatten()
+    }
+
+    /// Records the device's own name before a preset named it. An empty name clears the marker.
+    pub fn set_preset_of(&mut self, name: &str) {
+        self.clear_preset_of();
+        let name = name.trim();
+        if !name.is_empty() {
+            self.extensions.0.push(Extension {
+                format: "suhina".into(),
+                key: Self::PRESET_OF.into(),
+                data: name.as_bytes().to_vec(),
+            });
+        }
+    }
+
+    /// Removes the preset-origin marker ([`Device::PRESET_OF`]).
+    pub fn clear_preset_of(&mut self) {
+        self.extensions.0.retain(|e| !(e.format == "suhina" && e.key == Self::PRESET_OF));
+    }
+
     /// The extension key (format `"suhina"`, no data) of a plug-in switched from clip host to
     /// insert (`device.setAra` off, ADR 0033 › Amendment: several ARA plug-ins on a track): its
     /// state keeps its ARA edits for when it is switched on again, but they do not bind it.

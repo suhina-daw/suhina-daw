@@ -907,11 +907,16 @@ fn a_preset_adds_the_fm_synth_with_its_voice() {
     let channel = session.project().channel(ChannelId(1)).unwrap();
     let device = &channel.devices[0];
     assert_eq!(device.kind, DeviceKind::Builtin("fm-synth".into()));
+    assert_eq!(device.name, "TUBULAR", "the voice's name is the device's shown name");
+    assert_eq!(device.preset_of(), Some("FM Synth"), "the voice came from an FM Synth preset");
     assert!(!device.params.is_empty());
 
     // As a new track.
     let out = run(&mut session, "track.add", json!({ "preset": text(&bank) })).unwrap();
     assert_eq!((out["kind"].as_str(), out["name"].as_str()), (Some("midi"), Some("bank")));
+    let added = TrackId(out["track"].as_u64().unwrap() as u32);
+    let channel = session.project().track(added).and_then(|t| t.channel).unwrap();
+    assert_eq!(session.project().channel(channel).unwrap().devices[0].name, "TUBULAR");
 
     for bad in [
         json!({ "track": 2, "preset": text(&bank), "voice": 33 }),
@@ -934,16 +939,21 @@ fn an_instrument_preset_names_its_track_after_the_preset() {
     let mut session = Session::new(blank_project());
     run(&mut session, "device.add", json!({ "track": 1, "stock": "fm-synth/warm-fm-bass" })).unwrap();
     assert_eq!(names(session.project())[0], "1 Warm FM Bass");
+    let device = &session.project().channel(ChannelId(1)).unwrap().devices[0];
+    assert_eq!((device.name.as_str(), device.preset_of()), ("Warm FM Bass", Some("FM Synth")));
     // Undo puts the name back with the device, one step.
     run(&mut session, "edit.undo", json!({})).unwrap();
     assert_eq!(names(session.project())[0], "1 MIDI");
-    // The same instrument without a preset names the track after the device.
+    // The same instrument without a preset names the track and device after the device.
     run(&mut session, "device.add", json!({ "track": 1, "id": "fm-synth" })).unwrap();
     assert_eq!(names(session.project())[0], "1 FM Synth");
-    // A name the user chose stays.
+    let device = &session.project().channel(ChannelId(1)).unwrap().devices[0];
+    assert_eq!((device.name.as_str(), device.preset_of()), ("FM Synth", None));
+    // A track name the user chose stays, and the preset names the device.
     run(&mut session, "track.rename", json!({ "track": 2, "name": "Lead" })).unwrap();
     run(&mut session, "device.add", json!({ "track": 2, "stock": "fm-synth/warm-fm-bass" })).unwrap();
     assert_eq!(names(session.project())[1], "Lead");
+    assert_eq!(session.project().channel(ChannelId(2)).unwrap().devices[0].name, "Warm FM Bass");
 }
 
 #[test]
@@ -951,8 +961,12 @@ fn a_stock_preset_and_a_preset_file_add_their_device_with_their_values() {
     let dir = temp_dir("stock-preset");
     let mut session = Session::new(blank_project());
     let out = run(&mut session, "device.add", json!({ "track": 1, "stock": "fm-synth/warm-fm-bass" })).unwrap();
-    assert_eq!((out["id"].as_str(), out["preset"].as_str()), (Some("fm-synth"), Some("Warm FM Bass")));
+    assert_eq!(
+        (out["id"].as_str(), out["name"].as_str(), out["preset"].as_str()),
+        (Some("fm-synth"), Some("Warm FM Bass"), Some("Warm FM Bass"))
+    );
     let device = &session.project().channel(ChannelId(1)).unwrap().devices[0];
+    assert_eq!((device.name.as_str(), device.preset_of()), ("Warm FM Bass", Some("FM Synth")));
     assert!(device.params.contains(&suhina_model::DeviceParam::new("op2.level", 86.0)));
 
     let added = run(&mut session, "track.add", json!({ "stock": "fm-synth/struck-fm-keys" })).unwrap();
@@ -960,6 +974,7 @@ fn a_stock_preset_and_a_preset_file_add_their_device_with_their_values() {
     let track = TrackId(added["track"].as_u64().unwrap() as u32);
     let devices = &session.project().channel_of_track(track).unwrap().devices;
     assert_eq!(devices.len(), 1, "the stock preset's instrument is on the new track");
+    assert_eq!(devices[0].name, "Struck FM Keys");
     assert!(matches!(&devices[0].kind, DeviceKind::Builtin(id) if id == "fm-synth"), "{:?}", devices[0].kind);
 
     let file = dir.join("Mine.fm-synth.preset.suhina");
@@ -970,6 +985,9 @@ fn a_stock_preset_and_a_preset_file_add_their_device_with_their_values() {
     .unwrap();
     let added = run(&mut session, "track.add", json!({ "preset": text(&file) })).unwrap();
     assert_eq!(added["name"], "Mine");
+    let track = TrackId(added["track"].as_u64().unwrap() as u32);
+    let device = &session.project().channel_of_track(track).unwrap().devices[0];
+    assert_eq!((device.name.as_str(), device.preset_of()), ("Mine", Some("FM Synth")));
 
     for bad in [
         json!({ "track": 1, "stock": "fm-synth/nothing" }),
@@ -1939,6 +1957,8 @@ fn a_drum_kit_preset_names_its_track_and_replaces_the_tracks_instrument() {
     assert_eq!((added["kind"].as_str(), added["name"].as_str()), (Some("midi"), Some("Kit A")));
     let added_id = TrackId(u32::try_from(added["track"].as_u64().unwrap()).unwrap());
     assert_eq!(session.project().shown_track_name(added_id), "Kit A");
+    let kit = &session.project().channel_of_track(added_id).unwrap().devices[0];
+    assert_eq!((kit.name.as_str(), kit.preset_of()), ("Kit A", Some("Drum Kit")));
 
     // Adding the preset to a track with an instrument replaces it, keeps the effects after it,
     // and names the track after the preset when it had followed the instrument.
@@ -1954,6 +1974,8 @@ fn a_drum_kit_preset_names_its_track_and_replaces_the_tracks_instrument() {
     let channel = other.project().track(TrackId(track as u32)).and_then(|t| t.channel).unwrap();
     let devices = &other.project().channel(channel).unwrap().devices;
     assert!(devices[0].as_group().is_some_and(|group| group.drum_kit));
+    assert_eq!((devices[0].name.as_str(), devices[0].preset_of()), ("Kit A", Some("Drum Kit")));
+    assert_eq!(loaded["name"], "Kit A");
     assert_eq!(devices[1].name, "Utility", "the effect after the old instrument stays");
     assert_eq!(
         other.project().track(TrackId(track as u32)).unwrap().name,

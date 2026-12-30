@@ -433,6 +433,9 @@ state. Which files a device reads follows its format:
 - **As a new device.** `device.add` and `track.add` take such a file as their `preset`: they
   add the installed plug-in the file is for with the file's state as the state it starts on, in
   one undo step; an instrument replaces the track's instrument, as `device.addPlugin` does.
+  The new device is named after the preset file (its file name without the extension), which its
+  header shows; hovering its title says "Preset of <plug-in>". The plug-in's own name stays what
+  finds it among the installed plug-ins.
   Dragging the file from the browser or the system's file manager to a track does this, and the
   desktop app then opens the plug-in's editor once it runs, whatever *Open editor when added* says
   (except for the instrument described under *Serum 2 presets*). A preset

@@ -206,6 +206,45 @@ fn a_devices_menu_saves_a_preset_under_the_typed_name() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A device added from a preset shows the preset's name in its header; the device added without
+/// one keeps its own name.
+#[test]
+fn a_device_header_shows_the_presets_name() {
+    let mut session = Session::new(suhina_session::blank_project());
+    session.execute("device.add", &json!({ "track": 1, "stock": "fm-synth/warm-fm-bass" })).unwrap();
+    session.execute("device.add", &json!({ "track": 2, "id": "fm-synth" })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Track 1 Warm FM Bass").click();
+    harness.run();
+    assert!(harness.query_by_label("Device Warm FM Bass").is_some(), "the preset's name is the header");
+    assert!(harness.query_by_label("Device FM Synth").is_none());
+    let panel = harness.get_by_label("Device Warm FM Bass").rect();
+    harness.hover_at(egui::pos2(panel.left() + 50.0, panel.top() + 10.0));
+    for _ in 0..8 {
+        harness.step();
+    }
+    harness.run();
+    assert!(
+        harness.query_by_label("Preset of FM Synth").is_some(),
+        "hovering the title says which device the preset is for"
+    );
+    harness.get_by_label("Track 2 FM Synth").click();
+    harness.run();
+    assert!(harness.query_by_label("Device FM Synth").is_some(), "a device without a preset keeps its name");
+    let panel = harness.get_by_label("Device FM Synth").rect();
+    harness.hover_at(egui::pos2(panel.left() + 50.0, panel.top() + 10.0));
+    for _ in 0..8 {
+        harness.step();
+    }
+    harness.run();
+    assert!(
+        harness.query_by_label_contains("Preset of").is_none(),
+        "a device added without a preset has no preset hover text"
+    );
+}
+
 #[test]
 fn clicking_a_second_device_moves_the_selection_so_delete_takes_it() {
     use suhina_engine::model::{Device, DeviceKind, DeviceParam, Extensions};
