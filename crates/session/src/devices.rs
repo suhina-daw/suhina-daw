@@ -3052,7 +3052,7 @@ pub(crate) fn save_parameter_map_config(session: &mut Session, params: &Value) -
         let dials = suhina_device_registry::mapped_dials(&candidates, &current);
         (path_on_disk, path_value(&path), current, dials, before, after)
     };
-    session.stage_disk_change(crate::history::DiskChange { path: path_on_disk.clone(), before, after });
+    session.stage_disk_change(crate::history::DiskChange { path: path_on_disk.clone(), before, after: Some(after) });
     Ok(json!({
         "device": device_path,
         "name": name,
@@ -3136,7 +3136,7 @@ pub(crate) fn delete_parameter_map_config(session: &mut Session, params: &Value)
         session.stage_disk_change(crate::history::DiskChange {
             path: path_on_disk.clone(),
             before: Some(before),
-            after,
+            after: Some(after),
         });
     }
     let mut result = json!({

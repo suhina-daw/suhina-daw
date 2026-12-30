@@ -44,6 +44,7 @@ mod clip_edges;
 mod clip_edits;
 mod clip_shape;
 mod clipboards;
+mod collections;
 pub mod colors;
 mod commands;
 mod demo;
@@ -97,6 +98,7 @@ mod relink;
 pub use instrument_presets::{InstrumentPresetReference, instrument_preset_references};
 mod reverse;
 pub use reverse::{REVERSED_FOLDER, is_reversed};
+mod preset_export;
 mod preset_trial;
 mod presets;
 mod sample_audition;
@@ -126,6 +128,7 @@ pub use audio::{AudioSystem, InputChoice, LiveOutput, OutputChoice, OutputInfo, 
 pub use automation_range::{SHAPES as AUTOMATION_SHAPES, shape_points as automation_shape};
 pub use blank::{blank_project, blank_project_with};
 pub use clip_audio::{clip_tempo_candidates, transient_seconds};
+pub use collections::{Collection, CollectionPreset, ListedCollection, MAX_COLLECTION_PRESETS};
 pub use commands::{
     After, Agents, CommandKind, CommandSpec, Effect, Param, ParamType, PathKind, Policy, Recent, Run, Target, commands,
     parse_quantization,
@@ -158,6 +161,7 @@ pub use note_expression::{Lfo, Wave as LfoWave};
 pub use notes::{MAX_NOTES_PER_CLIP, MAX_NOTES_PER_COMMAND, midi_velocity};
 pub use player::{OutputHandle, Player};
 pub use plugins::{device_plugin, plugin_commands};
+pub use preset_export::ExportFault;
 pub use preset_trial::TriedPreset;
 pub use presets::{HeldPreset, PresetSource};
 pub use projects::{DeviceInputs, MAX_DEVICE_INPUTS};

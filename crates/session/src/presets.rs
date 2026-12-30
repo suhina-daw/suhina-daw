@@ -238,6 +238,31 @@ impl Session {
         Some(HeldPreset { source, name, changed, own })
     }
 
+    /// Lets the devices that hold the preset `old` hold `new`, its file's new place. Not an edit:
+    /// the devices are as they were.
+    pub(crate) fn follow_preset_file(&mut self, old: &PresetSource, new: &PresetSource) {
+        let mut followed = false;
+        for channel in &mut self.project.channels {
+            suhina_model::visit_devices_mut(&mut channel.devices, &mut |device| {
+                let Some(mut record) = Record::of(device).filter(|record| record.source == *old) else { return };
+                record.source = new.clone();
+                if let Some(path) = new.path(Some(Path::new(""))) {
+                    let name = shown(&path);
+                    if device.name == record.name {
+                        device.name.clone_from(&name);
+                    }
+                    record.name = name;
+                }
+                device.set_preset_data(record.write());
+                followed = true;
+            });
+        }
+        // Unsaved, and no undo step: the devices sound as they did.
+        if followed {
+            self.history.changes = self.history.changes.wrapping_add(1);
+        }
+    }
+
     /// The person's own preset `source` names, when its file is there.
     fn own_preset(&self, source: &PresetSource) -> Option<crate::UserPreset> {
         let base = self.library_base()?;

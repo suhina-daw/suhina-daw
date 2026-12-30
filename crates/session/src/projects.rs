@@ -79,6 +79,8 @@ pub(crate) struct Browser {
     /// The Trash a deleted user preset and its assets go to (`device.deletePreset`): the
     /// system's when `None`, or a stand-in in tests that touches no real Trash.
     pub(crate) preset_trash: Option<crate::library::PresetTrash>,
+    /// The changes to presets and collections `preset.undo` takes back.
+    pub(crate) preset_history: crate::collections::PresetHistory,
 }
 
 /// How many audio devices keep an input and a default track input of their own.
@@ -1244,6 +1246,11 @@ impl Projects {
         }
     }
 
+    /// Every open project's session.
+    pub(crate) fn sessions_mut(&mut self) -> impl Iterator<Item = &mut Session> {
+        self.tabs.open.iter_mut().map(|open| &mut open.session)
+    }
+
     /// The browser's library.
     pub fn file_library_mut(&mut self) -> &mut suhina_library::Library {
         &mut self.browser.files
@@ -1696,6 +1703,8 @@ fn projects_commands() -> impl Iterator<Item = &'static CommandSpec<Projects>> {
         .iter()
         .chain(plugin_commands())
         .chain(crate::library_commands())
+        .chain(crate::collections::COMMANDS)
+        .chain(crate::preset_export::COMMANDS)
         .chain(crate::sound_map_commands())
         .chain(crate::audio_commands())
         .chain(crate::backup::backup_commands())

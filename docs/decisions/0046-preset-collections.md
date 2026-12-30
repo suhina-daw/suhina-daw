@@ -7,6 +7,8 @@ built: partly
 last_verified: 2026-12-30
 covers:
   - crates/session/src/presets.rs
+  - crates/session/src/collections.rs
+  - crates/session/src/preset_export.rs
 ---
 
 # 0046: Preset collections and their export

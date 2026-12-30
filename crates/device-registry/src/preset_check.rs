@@ -222,7 +222,12 @@ fn texts(file: &Map<String, Value>, info: &DeviceInfo, faults: &mut Vec<PresetFa
     }
 }
 
-/// What is wrong with a text people read, whichever field it is in.
+/// What is wrong with a text people read, whichever field it is in: the words that follow the
+/// field's name in a message.
+pub fn preset_text_fault(text: &str) -> Option<String> {
+    text_fault(text)
+}
+
 fn text_fault(text: &str) -> Option<String> {
     if let Some(hidden) = text.chars().find(|c| is_hidden(*c)) {
         return Some(format!("has a control or hidden character, U+{:04X}", u32::from(hidden)));

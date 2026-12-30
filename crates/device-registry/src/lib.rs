@@ -24,7 +24,8 @@ pub use instrument_preset::{
     PresetSourceScope, portable_relative_path,
 };
 pub use preset_check::{
-    MAX_SHARED_PRESET_BYTES, MAX_SHARED_PRESETS, PresetFault, check_shared_preset, preset_rules, printable,
+    MAX_SHARED_PRESET_BYTES, MAX_SHARED_PRESETS, PresetFault, check_shared_preset, preset_rules, preset_text_fault,
+    printable,
 };
 pub use suhina_dsp::modal::profile::ModalProfile;
 

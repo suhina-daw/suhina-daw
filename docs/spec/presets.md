@@ -6,6 +6,8 @@ status: draft
 last_verified: 2026-12-30
 covers:
   - crates/session/src/presets.rs
+  - crates/session/src/collections.rs
+  - crates/session/src/preset_export.rs
   - crates/session/src/preset_trial.rs
 ---
 
@@ -149,7 +151,9 @@ off, the track sounds as before.
 | `preset.endTry` | | ends the trial with the old sound |
 | `preset.tryState` | | the trial, if there is one |
 | `preset.editMany` | `presets`, `artist?`, `addTags?`, `removeTags?` | changes the artist and tags of own presets together |
+| `preset.rename` | `preset`, `name` | gives an own preset another name; its collections, pins, tags and the devices that hold it follow |
 | `preset.undo`, `preset.redo` | | takes back, or makes again, the last change to details or collections |
+| `preset.check` | `preset?`, `collection?` | every fault that keeps one from being exported, with its preset and field |
 | `preset.export` | `preset`, `path` | checks a preset and writes it to `path` |
 | `preset.import` | `path` | adds the presets of a preset file or an exported collection |
 | `collection.list` | | the collections, their details and presets, with the missing ones marked |
@@ -171,6 +175,14 @@ open to an agent.
 | An exported collection | 16 MiB, and 16 MiB unpacked | refused |
 | Presets edited at once | 1 000 | refused |
 | Steps `preset.undo` keeps | 100 | the oldest go |
+
+## Not yet
+
+- A drum kit preset's plug-ins are silent while it is tried, and heard once it is kept. A plug-in's
+  own change inside a kit does not mark the kit as changed.
+- An Instrument preset that keeps its sample in a folder beside it is not renamed; it is saved under
+  a new name from the device.
+- Drum kit presets are not exported ([rules](preset-rules.md)).
 
 ## Not decided yet
 
