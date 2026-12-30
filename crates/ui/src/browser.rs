@@ -400,6 +400,8 @@ pub struct BrowserState {
     pub(crate) preset_delete_confirm: Option<String>,
     /// The preset whose texts are open for editing in the strip at the bottom.
     preset_edit: Option<preset_strip::Edit>,
+    /// Presets whose fields closed on a text that was refused.
+    preset_refused: Vec<preset_strip::Edit>,
     /// What the presets' texts were before each edit made there, the newest last.
     preset_undo: Vec<preset_strip::Undo>,
     /// The row menu open in the last results frame, so a menu opened afresh starts unarmed
@@ -540,6 +542,7 @@ impl Default for BrowserState {
             preset_delete_confirm: None,
             preset_edit: None,
             preset_undo: Vec::new(),
+            preset_refused: Vec::new(),
             open_row_menu: None,
             tag_counts: Arc::new(HashMap::new()),
             tag_counts_revision: None,
@@ -656,6 +659,11 @@ impl BrowserState {
         }
         let Item::File(path) = item.item()? else { return None };
         suhina_session::user_preset(self.library.as_deref()?, &path).ok()
+    }
+
+    /// The preset file `key` was deleted: what the strip kept for it goes too.
+    pub(crate) fn preset_deleted(&mut self, key: &str) {
+        preset_strip::forget(self, key);
     }
 
     /// The rows build again after a user's own preset saved into the library.

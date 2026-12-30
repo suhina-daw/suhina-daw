@@ -2738,6 +2738,7 @@ fn row_menu(
                 if let Some(reply) = run_reply(projects, "device.deletePreset", json!({ "preset": item.key }), out) {
                     let name = reply["name"].as_str().unwrap_or(&preset.name);
                     out.status = Some(Status::Done(format!("Moved preset {name} to the Trash")));
+                    state.preset_deleted(&item.key);
                     state.relist();
                     ui.close();
                 }

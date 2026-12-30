@@ -579,6 +579,7 @@ impl App {
                 Ok(reply) => {
                     let name = reply["name"].as_str().map(str::to_owned).unwrap_or_else(|| key.clone());
                     self.status = Status::Done(format!("Moved preset {name} to the Trash"));
+                    self.browser.preset_deleted(&key);
                     self.browser.relist();
                     // A search prepared before the deletion still holds the preset: end it and
                     // search again so its older answer cannot bring the row back.

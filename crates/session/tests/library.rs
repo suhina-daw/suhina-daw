@@ -42,6 +42,12 @@ fn names(result: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// How many times a search lists the item `key`.
+fn times(p: &mut Projects, search: Value, key: &str) -> usize {
+    let found = run(p, "library.search", search).unwrap();
+    found["items"].as_array().unwrap().iter().filter(|item| item["item"] == key).count()
+}
+
 /// A preset the user saved into the library's Presets folder finds a search like the stock
 /// ones do, so search and quick-add find what the browser's tree lists ([ADR 0036] › 5).
 #[test]
@@ -1316,10 +1322,7 @@ fn a_presets_details_are_saved_kept_found_and_edited() {
     let saved = save(&mut p, told).unwrap();
     let key = saved["preset"].as_str().unwrap().to_string();
     assert_eq!(PathBuf::from(&key), settings.join("Presets/utility/User/Hush.utility.preset.suhina"));
-    let finds = |p: &mut Projects, text: &str| {
-        let found = run(p, "library.search", json!({ "text": text, "category": "presets" })).unwrap();
-        names(&found).iter().filter(|n| *n == "Hush").count()
-    };
+    let finds = |p: &mut Projects, text: &str| times(p, json!({ "text": text, "category": "presets" }), &key);
     for text in ["aino", "night bus", "dry vocal", "voice", "utility soft"] {
         assert_eq!(finds(&mut p, text), 1, "{text}");
     }
@@ -1405,15 +1408,14 @@ fn a_shipped_presets_copy_is_read_only_and_listed_once() {
     p.test_set_preset_trash(fake_trash);
     assert!(suhina_session::unpack_stock_presets(&library) > 0);
     run(&mut p, "device.add", json!({ "track": 3, "id": "utility" })).unwrap();
-    run(&mut p, "device.savePreset", json!({ "track": 3, "device": 0, "name": "Telephone Mine" })).unwrap();
+    let saved = run(&mut p, "device.savePreset", json!({ "track": 3, "device": 0, "name": "Telephone" })).unwrap();
     run(&mut p, "library.addFolder", json!({ "folder": library.display().to_string() })).unwrap();
-    let found = run(&mut p, "library.search", json!({ "text": "telephone", "category": "presets" })).unwrap();
-    // Other presets that ship may be found too.
-    let mut listed = names(&found);
-    listed.retain(|name| ["Telephone", "Telephone Mine"].contains(&name.as_str()));
-    listed.sort();
-    assert_eq!(listed, ["Telephone", "Telephone Mine"], "{found}");
-    let copy = library.join("Presets/eq/Suhina/Telephone.eq.preset.suhina");
+    let copy = library.join("Presets").join("eq").join("Suhina").join("Telephone.eq.preset.suhina");
+    // By their items: a preset of another device may have the name too.
+    let search = json!({ "text": "telephone", "category": "presets" });
+    assert_eq!(times(&mut p, search.clone(), "stock:eq/telephone"), 1);
+    assert_eq!(times(&mut p, search.clone(), saved["preset"].as_str().unwrap()), 1);
+    assert_eq!(times(&mut p, search, &copy.display().to_string()), 0);
     for key in [copy.display().to_string(), "stock:eq/telephone".to_string()] {
         assert!(run(&mut p, "device.setPresetDetails", json!({ "preset": key, "author": "me" })).is_err(), "{key}");
         assert!(run(&mut p, "device.deletePreset", json!({ "preset": key })).is_err(), "{key}");
@@ -1503,5 +1505,43 @@ fn a_new_preset_gets_the_author_last_given() {
     assert_eq!(author(&mut p, &second), "Aino", "saved again, it keeps its own");
     let fourth = save(&mut p, "Fourth");
     assert_eq!(author(&mut p, &fourth), "");
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
+/// The lists of the sidebar (pinned, recent, a color tag) find a preset by what it says about
+/// itself, as the search of everything does, and keep their order.
+#[test]
+fn a_search_in_a_list_finds_a_preset_by_its_details() {
+    let settings = temp("preset-details-listed");
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    run(&mut p, "device.add", json!({ "track": 3, "id": "utility" })).unwrap();
+    let mut save = |name: &str, artist: &str| {
+        let params = json!({ "track": 3, "device": 0, "name": name, "artist": artist });
+        run(&mut p, "device.savePreset", params).unwrap()["preset"].as_str().unwrap().to_string()
+    };
+    let (own, other) = (save("Aamu", "Kivi"), save("Ilta", "Someone"));
+    let stock = suhina_device_registry::stock_presets()
+        .iter()
+        .find(|s| s.details.tags.iter().any(|tag| !s.preset.name.to_lowercase().contains(tag)))
+        .unwrap();
+    let tag = stock.details.tags.iter().find(|tag| !stock.preset.name.to_lowercase().contains(*tag)).unwrap();
+    let stock = format!("stock:{}", stock.key);
+    let keys = [other.clone(), own.clone(), stock.clone()];
+    run(&mut p, "library.setTag", json!({ "name": "Fav", "color": "#336699" })).unwrap();
+    for key in &keys {
+        run(&mut p, "library.pin", json!({ "item": key })).unwrap();
+        run(&mut p, "library.tag", json!({ "item": key, "tag": "Fav", "on": true })).unwrap();
+        p.file_library_mut().record(Group::Presets, key).unwrap();
+    }
+    for place in ["pinned", "recent:presets", "tag:Fav"] {
+        let search = |text: &str| json!({ "text": text, "place": place, "category": "presets" });
+        assert_eq!(times(&mut p, search("kivi"), &own), 1, "{place}");
+        assert_eq!(times(&mut p, search("kivi"), &other), 0, "{place}");
+        assert_eq!(times(&mut p, search(tag), &stock), 1, "{place}: {tag}");
+    }
+    let pinned = run(&mut p, "library.search", json!({ "place": "pinned", "category": "presets" })).unwrap();
+    let listed: Vec<&str> = pinned["items"].as_array().unwrap().iter().map(|i| i["item"].as_str().unwrap()).collect();
+    assert_eq!(listed, keys, "with nothing searched for, the pins' own order");
     let _ = std::fs::remove_dir_all(&settings);
 }

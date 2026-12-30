@@ -256,9 +256,12 @@ cut by the panel's width is shown whole by pointing at it. **Edit**, there for t
 presets only, opens a field for the author, the artist name, the description and the tags (with
 commas between them), and the strip grows to hold them. A text is saved as its field is left, by
 Enter, Tab or a click elsewhere, another item in the list included; Escape in the field puts back
-what the preset has. A text that is refused stays in its field, and the status line says why.
-**Undo** takes back the last saved edit of the preset, one at a time, until Suhina is closed, and
-**Done** closes the fields. Each edit runs `device.setPresetDetails`.
+what the preset has. A text that is refused stays in its field, also when another item is
+selected and the fields are opened again later, and the status line says why. **Undo** takes back
+the last saved edit of the preset, one at a time, whatever was edited after it, until Suhina is
+closed or the preset deleted. **Done** closes the fields, unless a text in them was refused: that
+one is corrected, or put back with Escape, first. A search on screen is run again when the fields
+close, so the preset does not leave the list while it is being edited. Each edit runs `device.setPresetDetails`.
 
 - **Preview selected file** (Settings › Browser › Preview selected file, on by default): selecting a sample
   or MIDI file previews it. Off, previewing takes the play button or a click on the waveform.
