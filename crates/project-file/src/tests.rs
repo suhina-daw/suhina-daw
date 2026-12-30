@@ -1238,6 +1238,16 @@ fn found_on_disk(from: PathBuf) -> impl Fn(&str, Option<&str>) -> Option<PathBuf
 }
 
 #[test]
+fn saving_to_a_bare_filename_keeps_media_relative_to_the_current_directory() {
+    let mut project = everything();
+    let to = Path::new("Song.suhina").parent().unwrap();
+    let file = std::env::current_dir().unwrap().join("Samples/loop.wav");
+    rebase_audio(&mut project, Path::new("."), to, &|_, _| Some(file.clone()));
+    let LaneData::Audio(region) = &project.contents[1].lanes[0].data else { panic!("missing audio fixture") };
+    assert_eq!(region.file, "Samples/loop.wav");
+}
+
+#[test]
 fn audio_paths_follow_a_project_saved_elsewhere() {
     let base = std::env::temp_dir().join(format!("suhina-project-file-rebase-{}", std::process::id()));
     let samples = base.join("old").join("Samples");
@@ -3043,6 +3053,30 @@ fn a_device_lanes_fingerprint_survives_a_round_trip() {
     });
     let back = from_json(&to_json(&project)).unwrap();
     assert_eq!(back.channels[0].devices[0].automation[0].fingerprint(), lane.fingerprint());
+}
+
+#[test]
+fn faust_paths_round_trip_beside_a_bare_project_filename() {
+    let folder = Path::new("Song.suhina").parent().unwrap();
+    let source = std::env::current_dir().unwrap().join("Devices/gain.dsp");
+    let mut project = Project {
+        channels: vec![Channel {
+            devices: vec![
+                Device::new("Gain", DeviceKind::Faust { path: source.display().to_string() }),
+                Device::new("Outside", DeviceKind::Faust { path: "../hidden.dsp".into() }),
+            ],
+            ..Channel::new(ChannelId(1), "C")
+        }],
+        ..Project::default()
+    };
+    rebase_faust(&mut project, folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(path, "Devices/gain.dsp");
+    resolve_faust(&mut project, folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(Path::new(path), source);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[1].kind else { panic!() };
+    assert_eq!(path, "../hidden.dsp");
 }
 
 #[test]
