@@ -148,9 +148,6 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant 5: unmaintained, Linux D-Bus for rtkit and accesskit; waits for accesskit on zbus 6" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names 4: unmaintained, Linux D-Bus for rtkit and accesskit; waits for accesskit on zbus 6" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5: unmaintained, Linux D-Bus for rtkit and accesskit; waits for accesskit on zbus 6" },
-    # RUSTSEC-2026-0724 (zbus) is not ignored: third_party/zbus carries the fix. cargo-deny matches
-    # advisories by crates.io source and skips that local copy, so check new zbus advisories
-    # against it by hand (third_party/zbus/VENDORED.md).
     # bincode 1.3.3 is unmaintained, not vulnerable: its team calls the version complete. It
     # comes from lrpar, which builds faust-rs's parser tables; nothing of it reaches the audio
     # path or a project file. Remove this when faust-rs's parser moves to a maintained generator.
