@@ -3905,7 +3905,8 @@ fn preset_voices_files_and_sdk_instruments_drop_on_pad_targets() {
     app.drop_items(std::slice::from_ref(&fm), target, false);
     let group = app.session().unwrap().project().channels[0].devices[0].as_group().unwrap();
     assert_eq!(group.branches[0].devices.len(), 1);
-    assert_eq!(group.branches[0].devices[0].name, "FM Synth");
+    assert_eq!(group.branches[0].devices[0].name, "Bass");
+    assert_eq!(group.branches[0].devices[0].preset_of(), Some("FM Synth"));
     assert_eq!(group.branches[0].key_low, 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
