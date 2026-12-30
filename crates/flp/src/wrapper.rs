@@ -93,7 +93,7 @@ pub(crate) fn decode(source: &Device) -> Option<Device> {
         }
     } else {
         let id = u32::from_le_bytes(records.get(51)?.try_into().ok()?);
-        device.kind = DeviceKind::Vst2 { id };
+        device.kind = DeviceKind::Vst2 { id, inputs: None };
         device.state = Some(vst2_state(id, bytes)?.into());
     }
     device.extensions.0.push(Extension { format: "flp".into(), key: "wrapper".into(), data: original.to_vec() });

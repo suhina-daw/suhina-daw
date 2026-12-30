@@ -334,6 +334,20 @@ fn parameter_changes_are_ramped_without_steps_and_independent_of_block_size() {
 }
 
 #[test]
+fn arrow_units_are_optional_and_reject_unknown_scales() {
+    use suhina_device_sdk::ArrowUnit;
+    let mut g = graph(K::Gain { parameter: "amount".into() });
+    assert!(!g.to_sd().unwrap().contains("arrow_unit"));
+    for unit in [ArrowUnit::Whole, ArrowUnit::Percent, ArrowUnit::TenthPercent] {
+        g.parameters[0].ui.arrow_unit = Some(unit);
+        let text = g.to_sd().unwrap();
+        assert_eq!(DeviceGraph::from_sd(&text).unwrap(), g);
+    }
+    let text = g.to_sd().unwrap().replace("tenth_percent", "unknown_unit");
+    assert!(DeviceGraph::from_sd(&text).is_err());
+}
+
+#[test]
 fn customized_controls_round_trip_and_reject_invalid_choice_metadata() {
     use suhina_device_sdk::ParameterControl::*;
     for control in [Slider, LogSlider, Integer, Toggle, Knob, LogKnob, Number, VerticalSlider, Button, Choice, Radio] {

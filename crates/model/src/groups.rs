@@ -111,6 +111,10 @@ pub struct MacroMapping {
     /// Positions on the parameter's 0..1 travel; `min > max` inverts the mapping.
     pub min: f64,
     pub max: f64,
+    /// A mapping saved before project version 33 that targets a bowed-string articulation or
+    /// harmonic control, whose travel stays on the old choice scale so it selects the same
+    /// stroke or harmonic setting.
+    pub legacy_controls: bool,
 }
 
 /// Which device a macro mapping moves.

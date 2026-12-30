@@ -181,6 +181,60 @@ fn the_exact_vst2_plug_in_comes_before_a_vst3_found_by_name() {
     assert_eq!(found(catalog.match_vst2(id, name)).map(|(_, how)| how), Some(How::SameName));
 }
 
+/// Older projects use file order, while a saved build requires the same width.
+#[test]
+fn a_mono_and_a_stereo_build_sharing_an_id_are_one_product() {
+    let (id, name) = (0x5368_544D, "Suhina Squeeze");
+    let shape = if cfg!(target_os = "macos") {
+        "Squeeze.vst"
+    } else if cfg!(windows) {
+        "Squeeze.dll"
+    } else {
+        "Squeeze.so"
+    };
+    let entry = |folder: &str, features: &[&str]| {
+        json!({
+            "path": PathBuf::from(format!("/{folder}/{shape}")).display().to_string(), "modified": 1, "size": 1,
+            "plugins": [{ "id": format!("{id:08X}"), "name": name, "vendor": "Suhina", "version": "1", "features": features, "replaces": [] }],
+        })
+    };
+    let stand_in = json!({
+        "path": PathBuf::from("/vst3/Squeeze.vst3").display().to_string(), "modified": 1, "size": 1,
+        "plugins": [vst3("FEDCBA9876543210FEDCBA9876543210", name, "Suhina", &[])],
+    });
+    let build =
+        |entries: Vec<serde_json::Value>| Catalog::from_json(&json!({ "version": 2, "entries": entries }).to_string());
+    let (mono, stereo) = (["audio-effect", "mono"], ["audio-effect", "stereo"]);
+    for (first, second) in [(mono, stereo), (stereo, mono)] {
+        let catalog = build(vec![entry("a", &first), entry("b", &second), stand_in.clone()]);
+        let matched = catalog.match_vst2(id, name);
+        assert_eq!(found(matched).map(|(_, how)| how), Some(How::Itself));
+        assert_eq!(matched.map(|m| m.plugin.features.clone()), Some(first.map(String::from).to_vec()));
+        let openers = catalog.preset_openers(PresetType::Vst2(id));
+        assert_eq!(openers.iter().map(|p| p.build_inputs()).collect::<Vec<_>>(), [Some(2), Some(1)]);
+        for (inputs, features) in [(1, mono), (2, stereo)] {
+            let matched = catalog.match_vst2_build(id, inputs).unwrap();
+            assert_eq!(matched.how, How::Itself);
+            assert_eq!(matched.plugin.features, features);
+        }
+    }
+    let only_mono = build(vec![entry("a", &mono), entry("b", &mono), stand_in.clone()]);
+    assert_eq!(found(only_mono.match_vst2(id, name)).map(|(_, how)| how), Some(How::Itself));
+    assert!(only_mono.match_vst2_build(id, 2).is_none());
+    let mut unrelated = entry("b", &stereo);
+    unrelated["plugins"][0]["vendor"] = json!("Another maker");
+    let collision = build(vec![entry("a", &mono), unrelated]);
+    assert_eq!(collision.preset_openers(PresetType::Vst2(id))[0].features, mono);
+    let mut declared = stand_in.clone();
+    declared["plugins"][0]["replaces"] = json!([vst2_class_id(id, name)]);
+    let replacement = build(vec![entry("a", &stereo), declared]);
+    assert_eq!(replacement.match_vst2(id, name).unwrap().how, How::Declared);
+    assert_eq!(replacement.match_vst2_build(id, 2).unwrap().how, How::Itself);
+    assert!(replacement.match_vst2_build(id, 1).is_none());
+    let other_kind = build(vec![entry("a", &mono), entry("b", &["instrument"]), stand_in]);
+    assert_eq!(found(other_kind.match_vst2(id, name)).map(|(_, how)| how), Some(How::SameName));
+}
+
 #[test]
 fn a_version_inside_the_name_finds_the_newer_module() {
     // A suite's modules put the version between the brand and the module's name.
@@ -358,4 +412,52 @@ fn a_32_bit_copy_changes_no_match() {
     let catalog = Catalog::from_json(&json!({ "version": 2, "entries": entries }).to_string());
     assert_eq!(path(catalog.match_vst2(id, name)), None);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn shared_presets_classify_each_plugin_once_and_keep_the_single_lookup_order() {
+    let mut catalog = Catalog::new();
+    for id in (1..=16).rev() {
+        let pair = vst2_catalog(id, "Test", true);
+        for mut plugin in pair.plugins().cloned() {
+            plugin.path = PathBuf::from(id.to_string()).join(plugin.path.file_name().unwrap());
+            catalog.insert(plugin.path.clone(), vec![plugin]);
+        }
+    }
+    let mut calls = 0;
+    let groups: Vec<_> = catalog
+        .shared_openers_by(|plugin| {
+            calls += 1;
+            preset_types(plugin)
+        })
+        .collect();
+    assert_eq!(calls, 32);
+    assert_eq!(groups.len(), 16);
+    for (id, (kind, openers)) in (1..=16).zip(groups) {
+        assert_eq!(kind, PresetType::Vst2(id));
+        assert_eq!(openers, catalog.preset_openers(kind));
+    }
+}
+
+#[test]
+fn a_bridged_copy_is_not_a_second_preset_choice_when_a_native_copy_exists() {
+    if !cfg!(target_arch = "x86_64") {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("suhina-preset-architectures-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut catalog = Catalog::new();
+    let pair = vst2_catalog(42, "Test", false);
+    let plugin = pair.plugins().next().unwrap();
+    for (name, machine) in [("bridge", 0x014c), ("native", 0x8664)] {
+        let mut copy = plugin.clone();
+        copy.path = dir.join(name).with_extension(plugin.path.extension().unwrap());
+        std::fs::write(&copy.path, pe(machine)).unwrap();
+        catalog.insert(copy.path.clone(), vec![copy]);
+    }
+    let openers = catalog.preset_openers(PresetType::Vst2(42));
+    assert_eq!(openers.len(), 1);
+    assert_eq!(openers[0].path.file_stem().unwrap(), "native");
+    assert_eq!(catalog.shared_preset_openers().count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
 }

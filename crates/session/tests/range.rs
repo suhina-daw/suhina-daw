@@ -206,7 +206,7 @@ fn inserting_time_renews_imported_lane_marks_and_undo_restores_them() {
         enabled: true,
     };
     let mark = lane.fingerprint();
-    let mut device = Device::new("Gain", DeviceKind::Vst2 { id: 1 });
+    let mut device = Device::new("Gain", DeviceKind::Vst2 { id: 1, inputs: None });
     device.automation.push(lane);
     device.extensions.0.push(Extension {
         format: "als".into(),

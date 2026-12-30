@@ -617,7 +617,6 @@ pub struct App {
     waveforms: std::sync::Arc<crate::kit::waveform::Waveforms>,
     /// The plug-in library as Settings shows it, and a scan running in the background.
     plugins: PluginsView,
-    plugins_read: bool,
     scan: Option<RunningScan>,
     rendering_ara: Option<RenderingAra>,
     ara_cache: ara_cache::Cache,
@@ -1023,7 +1022,6 @@ impl App {
             touched_lanes: Vec::new(),
             waveforms: std::sync::Arc::default(),
             plugins: PluginsView::default(),
-            plugins_read: false,
             scan: None,
             rendering_ara: None,
             ara_cache: ara_cache::Cache::default(),
@@ -1971,6 +1969,7 @@ impl App {
         self.projects.set_implicit_tones(settings.implicit_tones);
         motion::set_enabled(ctx, settings.animations);
         crate::kit::widgets::set_drag_hides_pointer(ctx, settings.drag_hides_pointer);
+        settings.arrow_steps.install(ctx);
         self.arrangement.headers_left = headers_left(settings.track_headers);
         self.arrangement.returns_hidden = settings.view.returns_hidden;
         self.arrangement.waveform_zoom = settings.view.waveform_zoom as f32 / 100.0;

@@ -491,6 +491,12 @@ pub(super) fn parameter_widget(
     }
 }
 
+/// Position on a generated knob or slider, including its default stop.
+fn parameter_position(parameter: &GraphParameter, value: f64, logarithmic: bool) -> f64 {
+    let (min, max) = (parameter.min, parameter.max);
+    if logarithmic { (value / min).ln() / (max / min).ln() } else { (value - min) / (max - min).max(f64::EPSILON) }
+}
+
 /// A click or drag on a vertical slider: a click sets the value at the pointer unless the control
 /// is mapped (where a plain click opens its mapping menu), and a drag moves the value to the
 /// pointer position, rounded to the parameter's step.
@@ -506,7 +512,14 @@ fn vertical_slider_gesture(
     }
     let Some(pointer) = hit.interact_pointer_pos() else { return false };
     let position = f64::from(((rect.bottom() - pointer.y) / rect.height().max(1.0)).clamp(0.0, 1.0));
-    let mut next = parameter.min + position * (parameter.max - parameter.min);
+    let default = parameter_position(parameter, parameter.default, false);
+    let mut next = if hit.dragged()
+        && parameter.drag_at_default(position, default, f64::from(rect.height()), hit.ctx.input(|i| i.modifiers.shift))
+    {
+        parameter.default
+    } else {
+        parameter.min + position * (parameter.max - parameter.min)
+    };
     if parameter.ui.step > 0.0 {
         next = (parameter.min + ((next - parameter.min) / parameter.ui.step).round() * parameter.ui.step)
             .clamp(parameter.min, parameter.max);
@@ -542,12 +555,9 @@ fn slider_gesture(
     let at_pointer = |x: f32| f64::from(((x - rect.left() - handle / 2.0) / travel).clamp(0.0, 1.0));
     let held_id = hit.id.with("position");
     let dragging = hit.dragged_by(egui::PointerButton::Primary);
+    let mut stopped = false;
     let position = if dragging {
-        let current = if logarithmic {
-            (*value / min).ln() / (max / min).ln()
-        } else {
-            (*value - min) / (max - min).max(f64::EPSILON)
-        };
+        let current = parameter_position(parameter, *value, logarithmic);
         let held = ui.ctx().data(|d| d.get_temp::<f64>(held_id)).filter(|_| !hit.drag_started());
         let from = held.unwrap_or_else(|| {
             let press = ui.input(|i| i.pointer.press_origin()).map_or(rect.center().x, |p| p.x);
@@ -560,6 +570,9 @@ fn slider_gesture(
         let moved = f64::from(widgets::value_drag_delta(ui, hit).x / travel) * fine;
         let position = (from + moved).clamp(0.0, 1.0);
         ui.ctx().data_mut(|d| d.insert_temp(held_id, position));
+        let default = parameter_position(parameter, parameter.default, logarithmic);
+        stopped = parameter.drag_at_default(position, default, f64::from(travel), fine < 1.0);
+        let position = if stopped { default } else { position };
         let back = rect.left() + handle / 2.0 + travel * position as f32;
         widgets::value_drag_returns_to(ui.ctx(), Pos2::new(back, rect.center().y));
         position
@@ -571,7 +584,13 @@ fn slider_gesture(
     } else {
         return false;
     };
-    let mut next = if logarithmic { min * (max / min).powf(position) } else { min + position * (max - min) };
+    let mut next = if stopped {
+        parameter.default
+    } else if logarithmic {
+        min * (max / min).powf(position)
+    } else {
+        min + position * (max - min)
+    };
     if step > 0.0 {
         next = (min + ((next - min) / step).round() * step).clamp(min, max);
     }
@@ -602,16 +621,12 @@ fn themed_slider_widget(
     value: &mut f64,
 ) -> egui::Response {
     use crate::kit::skin::{self, State};
-    let (min, max) = (parameter.min, parameter.max);
-    let logarithmic = control == ParameterControl::LogSlider && min > 0.0 && max > min;
+    let logarithmic = control == ParameterControl::LogSlider && parameter.min > 0.0 && parameter.max > parameter.min;
     let height = ui.spacing().interact_size.y.min(rect.height()).max(8.0);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(rect.width(), height), Sense::click_and_drag());
     // `slider[kind="parameter"]`: the parts it is drawn from are inside it.
     let slider_el = crate::kit::element::SLIDER.attribute("kind", "parameter").response(&response).enter();
     widgets::value_drag_pointer(ui.ctx(), &response, &slider_el);
-    let to_position = |v: f64| {
-        if logarithmic { (v / min).ln() / (max / min).ln() } else { (v - min) / (max - min).max(f64::EPSILON) }
-    };
     let handle_width = {
         let handle = crate::kit::element::SLIDER_HANDLE.enter();
         handle.style().and_then(|c| c.width).unwrap_or(8.0).clamp(2.0, rect.width().max(2.0))
@@ -619,7 +634,7 @@ fn themed_slider_widget(
     let travel = (rect.width() - handle_width).max(1.0);
     let step = if control == ParameterControl::Integer { 1.0 } else { parameter.ui.step };
     slider_gesture(ui, &response, rect, handle_width, parameter, logarithmic, step, value);
-    let position = to_position(*value).clamp(0.0, 1.0) as f32;
+    let position = parameter_position(parameter, *value, logarithmic).clamp(0.0, 1.0) as f32;
     let state = State::response(&response, false);
     let painter = ui.painter_at(rect);
     let rail = {
@@ -738,12 +753,23 @@ pub(super) fn knob(
         *value = number.clamp(min, max);
         response.mark_changed();
     }
-    let mut position = if logarithmic { (*value / min).ln() / (max / min).ln() } else { (*value - min) / (max - min) };
+    let mut position = parameter_position(parameter, *value, logarithmic);
     if response.dragged() {
         let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
         let delta = f64::from(widgets::value_drag_delta(ui, &response).y) / widgets::PARAMETER_DRAG_PIXELS * fine;
-        position = (position - delta).clamp(0.0, 1.0);
-        *value = if logarithmic { min * (max / min).powf(position) } else { min + position * (max - min) };
+        let held_id = response.id.with("position");
+        let held = ui.data(|d| d.get_temp::<f64>(held_id)).filter(|_| !response.drag_started());
+        position = (held.unwrap_or(position) - delta).clamp(0.0, 1.0);
+        ui.data_mut(|d| d.insert_temp(held_id, position));
+        let default = parameter_position(parameter, parameter.default, logarithmic);
+        *value = if parameter.drag_at_default(position, default, widgets::PARAMETER_DRAG_PIXELS, fine < 1.0) {
+            position = default;
+            parameter.default
+        } else if logarithmic {
+            min * (max / min).powf(position)
+        } else {
+            min + position * (max - min)
+        };
         response.mark_changed();
     }
     let center = rect.center();

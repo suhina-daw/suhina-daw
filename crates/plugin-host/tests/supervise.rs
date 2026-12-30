@@ -274,6 +274,19 @@ fn a_clap_plugin_gets_every_audio_port_it_declares() {
 }
 
 #[test]
+fn a_mono_plugin_hears_both_sides_of_a_stereo_link() {
+    // Right only, left only, identical and opposite channels. The CLAP plug-in passes
+    // its input through and the VST3 plug-in applies its default half gain.
+    for (plugin, gain) in [("test:clap-mono", 1.0), ("test:vst3-mono", 0.5)] {
+        let (_plugin, mut audio) = start(plugin);
+        let input = [0.0, 1.0, 1.0, 0.0, 0.75, 0.75, 1.0, -1.0];
+        let mut output = [9.0; 8];
+        assert_eq!(audio.process(&input, &mut output, PATIENT), Outcome::Done, "{plugin}");
+        assert_eq!(output, [0.5, 0.5, 0.5, 0.5, 0.75, 0.75, 0.0, 0.0].map(|s| s * gain), "{plugin}");
+    }
+}
+
+#[test]
 fn a_mono_link_plays_through_a_stereo_plugin_in_both_formats() {
     // The link's one channel reaches both of a stereo plug-in's inputs in CLAP and in VST3
     // alike (#767), and the plug-in's first output channel comes back on it. The `-mix` gains'

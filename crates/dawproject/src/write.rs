@@ -380,7 +380,7 @@ impl<'a> Writer<'a> {
         };
         let id = self.id();
         let plugin_id = match &device.kind {
-            DeviceKind::Vst2 { id } => id.to_string(),
+            DeviceKind::Vst2 { id, .. } => id.to_string(),
             DeviceKind::Vst3 { id } => vst3_uuid(id),
             DeviceKind::Clap { id } => id.clone(),
             _ => String::new(),

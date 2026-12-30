@@ -204,6 +204,9 @@ pub struct ArrangementViewState {
     /// The tracks whose rows are returns: their height starts from the return setting and is
     /// stored apart from the ordinary lanes' default height.
     pub(super) return_tracks: HashSet<TrackId>,
+    /// How far the return rows are scrolled down, in points, where a short view has no room for all
+    /// of them above Main's row (#1798).
+    pub(super) returns_scroll: f32,
     /// The Arrangement's own grid, which its lines are drawn from and clips, fades, points and
     /// ruler clicks snap to: adaptive or fixed, triplets, snap on or off, as the piano roll's.
     /// It is apart from the control bar's launch quantisation.
@@ -430,6 +433,7 @@ impl Default for ArrangementViewState {
             viewport_width: 0.0,
             fit_beat_width: 0.0,
             return_tracks: HashSet::new(),
+            returns_scroll: 0.0,
             beat_width: DEFAULT_BEAT_WIDTH,
             clip_parts: ClipPartsCache::default(),
             in_lane: false,

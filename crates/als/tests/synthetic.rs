@@ -406,7 +406,7 @@ fn reads_plugins_and_placeholders() {
         panic!("expected four devices: {:?}", channel.devices)
     };
 
-    assert_eq!(vst2.kind, DeviceKind::Vst2 { id: u32::MAX - 1 });
+    assert_eq!(vst2.kind, DeviceKind::Vst2 { id: u32::MAX - 1, inputs: None });
     assert_eq!(vst2.name, "Thing");
     // The chunk becomes a standard VST2 bank: CcnK, size, FBCh, version 2, id, plug-in version,
     // programs, current program, 124 zero bytes, chunk size, chunk.

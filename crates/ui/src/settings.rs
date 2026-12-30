@@ -432,8 +432,13 @@ pub enum FreezeSpace {
 /// The least and the most GB of [`Settings::freeze_space_custom`].
 pub const FREEZE_SPACE_CUSTOM: (u32, u32) = (1, 1000);
 
+/// The choices shown in Keys and accepted in settings.txt. The second list counts tenths.
+pub(crate) const WHOLE_STEPS: [(&str, u8); 5] = [("1", 1), ("2", 2), ("3", 3), ("5", 5), ("10", 10)];
+pub(crate) const TENTH_STEPS: [(&str, u8); 5] = [("0.1", 1), ("0.2", 2), ("0.5", 5), ("1", 10), ("5", 50)];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
+    pub arrow_steps: crate::kit::widgets::ArrowSteps,
     /// User-owned PNG beneath translucent surfaces; never captures the desktop.
     pub background_image: String,
     pub animations: bool,
@@ -623,6 +628,7 @@ impl Default for Settings {
         Self {
             animations: true,
             drag_hides_pointer: true,
+            arrow_steps: Default::default(),
             setting_descriptions: Descriptions::Tooltip,
             background_image: String::new(),
             track_headers: None,

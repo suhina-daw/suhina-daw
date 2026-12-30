@@ -19,7 +19,7 @@ crate-type = ["rlib", "cdylib"]
 [features]
 default = ["vst2"]
 vst2 = []
-device-exports = ["dep:suhina-device-api", "dep:suhina-device-registry", "clack-extensions/note-ports"]
+device-exports = ["dep:suhina-device-api", "dep:suhina-device-registry", "dep:suhina-model", "clack-extensions/note-ports"]
 
 [dependencies]
 # Faust devices (ADR 0043): the compiler and interpreter, pinned to the revision the ADR
@@ -43,6 +43,7 @@ suhina-realtime.workspace = true
 suhina-brand.workspace = true
 suhina-device-api = { workspace = true, optional = true }
 suhina-device-registry = { workspace = true, optional = true }
+suhina-model = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # A preset file handed to an editor as a drop on its window: OLE's drop target and the shell's

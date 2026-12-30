@@ -489,6 +489,13 @@ fn the_main_input_bus_hears_the_sound_and_a_sidechain_hears_the_key() {
     }
     assert_eq!(left, [2.0, 6.0, 10.0, 14.0, 18.0, 22.0, 26.0, 30.0], "the sidechain hears channels 3 and 4");
     assert_eq!(right, [3.0, 7.0, 11.0, 15.0, 19.0, 23.0, 27.0, 31.0]);
+
+    // SAFETY: the first buffer still covers eight frames. Offer it as a mono main bus.
+    unsafe {
+        (*list_pointer).mNumberBuffers = 1;
+        input_callback(user, NonNull::from(&mut flags), NonNull::from(&mut timestamp), 0, 8, list_pointer);
+    }
+    assert_eq!(left, [0.5, 4.5, 8.5, 12.5, 16.5, 20.5, 24.5, 28.5], "only the main pair is averaged");
 }
 
 #[test]

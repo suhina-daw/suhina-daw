@@ -3,7 +3,7 @@ description: How Suhina hosts plug-ins in detail - host processes and instances,
 read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, rtkit, MMCSS, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, generated parameter panel, Configure, hidden parameters, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit, AUv3, preset file, fxp, SerumPreset, drop a preset
 type: spec
 status: current
-last_verified: 2026-12-28
+last_verified: 2026-12-29
 covers:
   - crates/plugins/**
   - crates/plugin-host/**
@@ -441,8 +441,9 @@ state. Which files a device reads follows its format:
   or bank opens in a VST3 that stands in for that VST2 plug-in (it names the id in
   `IPluginCompatibility`, or its class id is derived from it) and, where there is none, in the
   VST2 itself; a program of plain parameter values goes to the VST2 first, since its numbers
-  follow that plug-in's own parameter list. When more than one installed plug-in opens a type,
-  the person chooses ([plug-in manager](plugin-manager.md) › Which plug-in opens a preset).
+  follow that plug-in's own parameter list. When the same product has separate mono and stereo
+  VST2 builds for that id, the stereo build comes first. An explicit choice in the
+  [plug-in manager](plugin-manager.md) takes priority over both defaults.
 - **Loading is not an undo step.** The plug-in's state changes as it does when the person turns a knob in
   its editor: the project becomes unsaved, and the state is saved with the project.
 - **Finding the files** is the browser's job: `.fxp`, `.fxb` and `.vstpreset` files in a folder
@@ -521,12 +522,16 @@ CLAP first, then VST3, on the same boundary. CLAP goes through `clack-host`:
 the instance stays on the host's main thread (with the plug-in's main-thread callbacks), the
 started audio processor on its audio thread. Every audio port the plug-in declares gets a
 buffer with the channels it declared (a plug-in may read them all, and one given fewer can
-crash, #327); the link goes through the main ports and the rest get silence, by one channel
-rule for both formats (`audio::feed_main` and `audio::collect_main` in
-`crates/plugin-host/src/audio.rs`, #767): a channel of the main input the link has none for
-repeats the link's last channel, so a mono source reaches both sides of a stereo input; a
-channel of the link the main output has none for repeats the output's last, so a mono output
-reaches both sides of a stereo link. Every format keeps a block's buffers in one
+crash, #327). The host maps the link to the main ports by the same rule across formats
+(`audio::feed_main` and `audio::collect_main` in `crates/plugin-host/src/audio.rs`).
+A mono main input receives the average of the stereo pair, `(L + R) / 2`. Equal signals
+keep their level, a signal on one side alone comes through at half amplitude, and opposite
+signals of equal strength cancel. Channels 3 and 4 carry the [sidechain](sidechain.md#plug-in-buses)
+and stay out of this average. Unused inputs receive silence. A wider main input repeats
+the link's last channel, so a mono source reaches both sides of a stereo input. A wider link
+repeats the last output channel, so a mono output reaches both sides of a stereo link.
+
+Every format keeps a block's buffers in one
 `planar::Planar` (buses × channels × the most frames a block has, allocated once, with the
 channel pointer arrays VST3 and VST2 pass). CLAP and VST3 keep the parameter values waiting
 for the next block in one `planar::ParamQueue`, which the audio thread takes from without
@@ -542,7 +547,7 @@ thread (connected through their connection points, the controller given the comp
 state; the host makes the messages and attribute lists they send each other,
 `IHostApplication::createInstance` in `crates/plugin-host/src/vst3/message.rs`, without which
 some plug-ins crash as soon as they are connected and others when given a state), `setProcessing` and `process` on the audio thread, the link on the main buses (by the rule above) and
-silent buffers for any other bus. A plug-in is named `vst3:<bundle or file>[#<class id>]`;
+separate buffers for auxiliary buses. A plug-in is named `vst3:<bundle or file>[#<class id>]`;
 in a bundle, the executable is looked up per system: `Contents/<arch>-win/<name>` on Windows,
 `Contents/<arch>-linux/<stem>.so` on Linux (`aarch64-linux` on 64-bit Arm, `x86_64-linux`
 otherwise; `arch::LINUX_BUNDLE_FOLDER`; a bundle with code only in the other processor's
@@ -630,8 +635,8 @@ in `Cargo.toml`, and only `crates/plugin-host` depends on it.
 
 ## VST2 projects
 
-A project that names a VST2 plug-in is opened with the installed VST3 that declares it
-replaces it, and the saved VST2 state is handed to it. Without such a VST3, the scanned VST2
+When a project identifies a VST2 plug-in by id alone, the installed VST3 that declares it
+replaces that plug-in gets its saved state. Without such a VST3, the scanned VST2
 plug-in with the project's id runs through the VST2 host with its saved state
 ([ADR 0022](../decisions/0022-vst2-interface-description.md),
 [the VST2 interface](plugin-vst2.md)); without that, a VST3 whose class id is derived from
@@ -639,12 +644,17 @@ its id. Without those either, a VST3 found by name or as a newer
 version may stand in, or the device stays in the project as a *missing plug-in* with its state
 intact, and the user can relink it by hand to a VST3 or CLAP version (ADR 0006 decision 8).
 
-*Finding the replacement* (`crates/plugins/src/matching.rs`, `plugin.check`). The catalog is
-searched in order of how sure the answer is: the same id; an installed VST3 that declares it
-replaces the plug-in (`Compatibility` in `moduleinfo.json`, or the module's
-`Plugin Compatibility Class`, which the scanner asks through `IPluginCompatibility`); the
-scanned VST2 plug-in itself, by its id, when exactly one has it (installation copies with
-identical name, vendor, version and features count as one, chosen by stable path order); a
+*Finding the replacement* (`crates/plugins/src/matching.rs`, `plugin.check`). A VST2 effect
+added with a known input count of one or two keeps that count alongside its id. Playback,
+rendering and the plug-in check require that VST2 id and input count. If the build is missing,
+the device keeps its state until the build is available again.
+
+For devices without a saved width, the catalog is searched in order of how sure the answer is:
+the same id; an installed VST3 that declares it replaces the plug-in (`Compatibility` in
+`moduleinfo.json`, or the module's `Plugin Compatibility Class`, which the scanner asks through
+`IPluginCompatibility`); the scanned VST2 plug-in itself, by its id, when exactly one has it
+(installation copies with identical name, vendor, version and features count as one, chosen
+by stable path order, ignoring the channel words `mono` and `stereo`); a
 VST3 whose class id is derived from the VST2 id by the SDK's convention (`VST`, the 4-byte id,
 the first nine bytes of the name in lower case; the name part is not compared, as a project
 keeps the name its host showed), which promises no state conversion: one answered a saved
@@ -746,12 +756,24 @@ The exception is a 32-bit Windows plug-in when the 32-bit host is installed: it 
 by that host's workers and listed like any other ([32-bit plug-ins on Windows](#32-bit-plug-ins-on-windows)),
 and a file settled as `incompatible` before the 32-bit host was there is read again (and one
 read through it, once it is gone).
-The catalog (format 6) keeps when each file was last read; a catalog in format 2 is read
-as it is. A catalog from before format 6 reads its `incompatible` VST3 entries again, so a
+The catalog (format 7) keeps when each file was last read; a catalog in format 2 is read
+as it is. A catalog from before format 7 reads its VST2 files that hold plug-ins again, to learn
+which effects are mono; one from before format 6 reads its `incompatible` VST3 entries again, so a
 Linux bundle cached as built for another processor is settled with the current processor's
 folder; format 5 clears the ambiguous VST3 ARA marks of format 4 and reads those files again;
 one from before format 4 reads its VST3 plug-in files again for ARA support. A failure's
 reason is kept to its first line (a loader can list every path it tried).
+- A VST2 effect's features name its channels from the input count it declares
+(`numInputs`): `mono` for one input, `stereo` for two, CLAP's words for them; an instrument,
+or an effect of another width, gets neither. Some vendors install a plug-in's mono build as a
+library of its own that reports the stereo one's name, sometimes even the same id.
+When the same vendor, format, role and name have both a mono and a stereo build, lists show
+`<name> (Mono)` and `<name> (Stereo)` (#1816). A lone build keeps its name. A VST3 sub-category
+or CLAP feature can identify a build too. A plug-in supporting several widths, surround or
+ambisonics keeps its plain name. `plugin.list` supplies the display name in `shown_name` and
+the reported name in `name`. Projects, specs and owned marks keep their original names.
+Adding by name alone prefers the stereo build of the same product when both are available.
+A file spec or an exact display name selects that build.
 - Each added folder is for one format (VST3, CLAP, VST2, or AU on macOS) or for every format
   Suhina hosts, and any folder, standard or added, can be switched off without removing it; its
   plug-ins leave the catalog with the next scan. A folder for every format takes `.clap` and `.vst3` files

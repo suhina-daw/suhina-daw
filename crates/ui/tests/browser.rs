@@ -120,8 +120,7 @@ fn window_at_size(settings: &Path, folder: &Path, size: (f32, f32), adding: bool
     harness
 }
 
-/// A plug-in catalog as a scan leaves one, in the settings' plug-in library: two effects of
-/// one vendor and an instrument of another.
+/// One vendor has a reverb and two builds of a delay. Another has an instrument.
 fn catalog(settings: &Path) {
     let text = serde_json::json!({
         "version": 2,
@@ -129,7 +128,9 @@ fn catalog(settings: &Path) {
             { "path": "/VST3/Alpha Verb.vst3", "modified": 1_760_000_000, "size": 10, "plugins": [
                 { "id": "ABCDEF019182FAEB49746D78426E6477", "name": "Alpha Verb", "vendor": "Alpha", "version": "1.0", "features": ["Fx", "Reverb"], "replaces": [] }] },
             { "path": "/VST3/Alpha Delay.vst3", "modified": 1_760_100_000, "size": 10, "plugins": [
-                { "id": "ABCDEF019182FAEB49746D78426E6476", "name": "Alpha Delay", "vendor": "Alpha", "version": "1.0", "features": ["Fx", "Delay"], "replaces": [] }] },
+                { "id": "ABCDEF019182FAEB49746D78426E6476", "name": "Alpha Delay", "vendor": "Alpha", "version": "1.0", "features": ["Fx", "Delay", "Mono"], "replaces": [] }] },
+            { "path": "/VST3/Alpha Delay S.vst3", "modified": 1_760_100_000, "size": 10, "plugins": [
+                { "id": "ABCDEF019182FAEB49746D78426E6475", "name": "Alpha Delay", "vendor": "Alpha", "version": "1.0", "features": ["Fx", "Delay", "Stereo"], "replaces": [] }] },
             { "path": "/CLAP/Zeta Synth.clap", "modified": 1_760_200_000, "size": 10, "plugins": [
                 { "id": "ABCDEF019182FAEB49746D78426E6478", "name": "Zeta Synth", "vendor": "Zeta", "version": "2.0", "features": ["instrument", "synthesizer"], "replaces": [] }] },
         ],
@@ -1442,10 +1443,11 @@ fn the_plug_ins_category_lists_the_instruments_or_the_effects_by_name_and_format
     harness.get_by_label("Show plug-in effects").click();
     harness.run();
     assert!(harness.query_by_label(&row("Zeta Synth")).is_none(), "an instrument");
-    assert!(row_y(&harness, "Alpha Delay") < row_y(&harness, "Alpha Verb"));
+    assert!(row_y(&harness, "Alpha Delay (Stereo)") < row_y(&harness, "Alpha Delay (Mono)"));
+    assert!(row_y(&harness, "Alpha Delay (Mono)") < row_y(&harness, "Alpha Verb"));
     harness.get_by_label("Sort by Name").click();
     harness.run();
-    assert!(row_y(&harness, "Alpha Verb") < row_y(&harness, "Alpha Delay"), "the same column again reverses");
+    assert!(row_y(&harness, "Alpha Verb") < row_y(&harness, "Alpha Delay (Mono)"), "the same column again reverses");
     // The choice is kept for the next start: it is a library command, not the window's.
     let mut view = Library::new(Some(settings.to_path_buf()));
     assert_eq!(view.plugins_view(), suhina_library::store::PluginsView::Effects);
@@ -1563,6 +1565,8 @@ fn the_plug_in_manager_switches_a_plug_in_off_and_the_browser_no_longer_offers_i
     // Every plug-in in one table, sortable by its columns.
     assert!(harness.query_by_label("Sort the plug-ins by Vendor").is_some());
     assert!(harness.query_by_label("Use Alpha Verb").is_some());
+    assert!(harness.query_by_label("Use Alpha Delay (Mono)").is_some());
+    assert!(harness.query_by_label("Use Alpha Delay (Stereo)").is_some());
     // Each row's switch sits a whole row below the one before: a switch takes no room of its
     // own, so the rows after it are not drawn over it.
     let alpha = harness.get_by_label("Use Alpha Verb").rect();
@@ -1695,6 +1699,7 @@ fn a_plugin_drags_to_a_track_from_every_view() {
     harness.get_by_label(&row("Alpha")).click();
     harness.run();
     let before = devices(harness.state());
+    assert!(row_y(&harness, "Alpha Delay (Stereo)") < row_y(&harness, "Alpha Delay (Mono)"));
     let from = harness.get_by_label(&row("Alpha Verb")).rect().center();
     drag(&mut harness, from, to);
     assert!(until(&mut harness, |app| devices(app) == before + 1), "from the tree");

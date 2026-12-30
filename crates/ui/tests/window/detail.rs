@@ -6,6 +6,96 @@
 use super::*;
 
 #[test]
+fn utility_arrow_steps_use_displayed_units_and_follow_settings() {
+    use egui_kittest::kittest::NodeT;
+    let mut app = App::new();
+    app.set_session(Session::new(project_with_a_device()), &[]);
+    let mut h = window(app);
+    h.get_by_label("Track Drums").click();
+    h.run();
+    let value =
+        |h: &Harness<'static, App>, label: &str| h.get_by_label(label).accesskit_node().numeric_value().unwrap();
+    let check = |h: &mut Harness<'static, App>, label: &str, key, normal, fine| {
+        h.get_by_label(label).click();
+        h.run();
+        h.key_press(key);
+        h.run();
+        assert_eq!(value(h, label), normal, "{label} arrow");
+        h.key_press_modifiers(Modifiers::SHIFT, key);
+        h.run();
+        assert_eq!(value(h, label), fine, "{label} with Shift");
+    };
+    check(&mut h, "Balance", Key::ArrowRight, 0.05, 0.06);
+    check(&mut h, "Mid/Side", Key::ArrowLeft, -0.01, -0.011);
+    check(&mut h, "Width", Key::ArrowUp, 1.25, 1.26);
+    check(&mut h, "Crossover", Key::ArrowDown, 115., 114.);
+
+    // A change in the Settings window takes effect on an open device and is handed out for saving.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    h.run();
+    h.get_by_label("Settings page: Keys").click();
+    h.run();
+    for label in ["Whole numbers: 10", "Whole numbers with Shift: 2", "Decimals: 0.5", "Decimals with Shift: 0.2"] {
+        h.get_by_label(label).click();
+        h.run();
+    }
+    let saved = h.state_mut().take_changed_settings().unwrap().to_text();
+    let (settings, warnings) = suhina_ui::settings::Settings::from_text(&saved);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(&settings, h.state().settings());
+    h.get_by_label("Close settings").click();
+    h.run();
+    check(&mut h, "Balance value", Key::ArrowDown, -0.04, -0.06);
+    check(&mut h, "Mid/Side value", Key::ArrowUp, -0.006, -0.004);
+    check(&mut h, "Bass Mono Frequency", Key::ArrowRight, 124., 126.);
+
+    // At a half step the readout rounds to -51.6%. A custom 0.2 point step must reach -51.4%.
+    h.get_by_label("Mid/Side").click();
+    h.run();
+    h.event(egui::Event::Text("-51.55".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(value(&h, "Mid/Side"), -0.5155);
+    // Enter ends number entry. Click again to focus the slider for arrow edits.
+    h.get_by_label("Mid/Side").click();
+    h.run();
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+    h.run();
+    assert_eq!(value(&h, "Mid/Side"), -0.514);
+}
+
+#[test]
+fn utility_crossover_takes_all_four_arrows_and_typed_hertz_in_the_docked_panel() {
+    use egui_kittest::kittest::NodeT;
+    let mut app = App::new();
+    app.set_session(Session::new(project_with_a_device()), &[]);
+    let mut h = window(app);
+    h.get_by_label("Track Drums").click();
+    h.run();
+    let label = "Bass Mono Frequency";
+    let frequency = |h: &Harness<'static, App>| h.get_by_label(label).accesskit_node().numeric_value().unwrap();
+    let start = frequency(&h);
+    h.get_by_label(label).click();
+    h.run();
+    assert_eq!(frequency(&h), start);
+    for (key, steps) in [(Key::ArrowRight, 1), (Key::ArrowLeft, 0), (Key::ArrowUp, 1), (Key::ArrowDown, 0)] {
+        h.key_press(key);
+        h.run();
+        let wanted = start + f64::from(steps) * 5.;
+        assert!((frequency(&h) - wanted).abs() < 1e-6, "{key:?} gave {} instead of {wanted}", frequency(&h));
+    }
+    h.event(egui::Event::Text("185".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(frequency(&h), 185.);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert!((frequency(&h) - start).abs() < 1e-6);
+}
+
+#[test]
 fn a_devices_menu_removes_it_and_undo_brings_it_back() {
     let device_count =
         |h: &Harness<'static, App>| h.state().session().map(|s| s.project().channels[0].devices.len()).unwrap_or(0);
@@ -498,7 +588,7 @@ fn a_launcher_header_click_after_a_device_pick_gives_delete_to_the_track() {
 }
 
 /// `project` with every device of Drums' channel folded to a strip, so the whole chain shows in the
-/// window: a Utility's panel is wide enough that only two fit.
+/// window even with several devices.
 #[allow(clippy::expect_used)] // a test helper outside #[test] functions
 fn folded(mut project: suhina_engine::model::Project) -> suhina_engine::model::Project {
     project.assign_ids().expect("the demo's ids");

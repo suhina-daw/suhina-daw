@@ -4,9 +4,9 @@
 //! Running a VST3 plug-in, through the `vst3` bindings to the VST 3 SDK (MIT since 3.8).
 //!
 //! The component and its controller live on the host's main thread, the audio processor's
-//! `process` calls on the audio thread, as the SDK asks. Audio is stereo in and out on the main
-//! buses; other buses (side-chains, extra outputs) get silent buffers of their own, so plug-ins
-//! that expect every bus to have one get it. The state handed to the engine is the component's
+//! `process` calls on the audio thread, as the SDK asks. The host requests stereo on the main
+//! buses and uses the layout the processor accepts (see [`crate::audio::feed_main`]).
+//! Other buses get buffers of their own. The state handed to the engine is the component's
 //! (the controller is brought in step with it on load).
 //!
 //! A plug-in whose latency changes while it runs says so through the component handler
@@ -469,7 +469,7 @@ fn shared_module(key: PathBuf, open: impl FnOnce() -> Result<ModuleFile, String>
 
 /// Whether `spec` names a VST3 plug-in built into the host for tests.
 pub(crate) fn is_test(spec: &str) -> bool {
-    matches!(spec, "test:vst3" | "test:vst3-mix" | "test:vst3-gate" | "test:vst3-late")
+    matches!(spec, "test:vst3" | "test:vst3-mix" | "test:vst3-mono" | "test:vst3-gate" | "test:vst3-late")
 }
 
 /// The module and class a plug-in name points at.

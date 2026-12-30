@@ -193,6 +193,11 @@ jobs:
         run: python3 scripts/license_header.py --check
       - name: No long test modules inside source files (scripts/inline_tests.py)
         run: python3 scripts/inline_tests.py --check
+      # A works-now bullet's links are written for ROADMAP.md (docs/works-now/README.md), so the link
+      # check reads the bullets there, folded in as after the merge. Only this job's checkout changes:
+      # keep this and the link check last.
+      - name: Fold the works-now bullets into ROADMAP.md for the link check
+        run: python3 scripts/works_now.py fold
       # third_party/ is vendored unchanged; its README links artwork that was left out on purpose.
       # The generated files are rewritten on main after the merge, so a link they still hold to a
       # document a pull request deletes is mended there; the pull request may not edit them.

@@ -124,6 +124,16 @@ impl PluginEnv {
         values: bool,
     ) -> Option<&PluginInfo> {
         let openers = self.catalog.preset_openers(kind);
+        self.choose_opener(kind, values, &openers)
+    }
+
+    /// Use the same saved choice and fallback when the manager already has the ordered list.
+    pub(crate) fn choose_opener<'a>(
+        &self,
+        kind: suhina_plugins::preset_file::PresetType,
+        values: bool,
+        openers: &[&'a PluginInfo],
+    ) -> Option<&'a PluginInfo> {
         let chosen = self.presets.get(&kind.key());
         openers
             .iter()
@@ -2256,7 +2266,7 @@ impl Rack {
                 }
                 _ => {
                     let Some((matched, instrument)) = find(&env.catalog, device) else {
-                        missing.push(device.name.clone());
+                        missing.push(missing_name(device));
                         self.instances.insert(found.key, Instance::new(PluginStatus::Missing, None, 0));
                         continue;
                     };
