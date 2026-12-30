@@ -185,6 +185,6 @@ builds them in, so every system builds the same list; Cargo runs it again when a
   has a tag, it gives every parameter of its device in range and no other, a file it names is a
   shipped one, and its render is heard (a peak over -50 dBFS) and stays under full scale. An effect
   gets four seconds of noise and a low tone at -13 dBFS, an instrument a held middle C, and a MIDI
-  effect must play one of the notes it gets.
+  effect every key, of which it must play at least one.
 - **A golden render of a preset is optional.** The EQ's first eight keep theirs, which guard its
   sound against an unmeant change; a new preset needs none.

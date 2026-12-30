@@ -19,9 +19,7 @@ const SECONDS: usize = 4;
 /// The quietest peak that counts as heard, -50 dBFS.
 const HEARD: f32 = 0.003;
 /// The note an instrument holds: middle C, which every bowed string reaches.
-const NOTE: &[u8] = &[60];
-/// The notes a MIDI effect gets, one an octave: it may let only some of the keys through.
-const NOTES: &[u8] = &[24, 36, 48, 60, 72, 84, 96];
+const NOTE: u8 = 60;
 
 /// What is wrong with the preset file at `path` whose key is `key` and whose text is `text`, each
 /// fault naming its field; empty for one that can ship.
@@ -112,16 +110,17 @@ fn peak(preset: &Preset) -> Result<f32, String> {
         Role::Effect => test_signal(frames).iter().map(|sample| sample * 0.25).collect(),
         Role::Instrument | Role::MidiEffect => vec![0.0; frames * 2],
     };
-    let keys = if info.role == Role::MidiEffect { NOTES } else { NOTE };
+    // A MIDI effect gets every key: it may let only one of them through.
+    let keys = if info.role == Role::MidiEffect { 0..=127 } else { NOTE..=NOTE };
     let mut played = false;
     for (n, block) in buffer.chunks_mut(BLOCK * 2).enumerate() {
         let frame = n * BLOCK;
         let context = ProcessContext { tempo: 120.0, beat: frame as f64 / f64::from(RATE) * 2.0, playing: true };
         let mut notes = Vec::new();
         if frame == 0 {
-            notes.extend(keys.iter().map(|&key| (0, NoteEvent::On { key, velocity: 0.8 })));
+            notes.extend(keys.clone().map(|key| (0, NoteEvent::On { key, velocity: 0.8 })));
         } else if (frame..frame + BLOCK).contains(&released) {
-            notes.extend(keys.iter().map(|&key| (0, NoteEvent::Off { key, velocity: 0.0 })));
+            notes.extend(keys.clone().map(|key| (0, NoteEvent::Off { key, velocity: 0.0 })));
         }
         match info.role {
             Role::Effect => device.process(&context, block),
@@ -131,7 +130,7 @@ fn peak(preset: &Preset) -> Result<f32, String> {
                 device.process(&context, block);
             }
             Role::MidiEffect => {
-                let mut out = [(0, NoteEvent::AllNotesOff); 64];
+                let mut out = [(0, NoteEvent::AllNotesOff); 256];
                 let written = device.process_events(&context, BLOCK, &notes, &mut out);
                 played |= out[..written].iter().any(|(_, note)| matches!(note, NoteEvent::On { .. }));
             }
@@ -307,13 +306,12 @@ fn a_silent_and_a_clipping_stock_preset_are_told() {
         faults(&format!("{device}/mine"), &format!("presets/{device}/Mine.{device}.preset.suhina"), &file.to_string())
     };
     assert_eq!(rendered("utility", &[]), Vec::<String>::new());
-    assert_eq!(rendered("pitch", &[("lowest", 36.0), ("range", 12.0)]), Vec::<String>::new(), "it plays some keys");
+    for lowest in [0.0, 61.0, 127.0] {
+        let one_key = rendered("pitch", &[("lowest", lowest), ("range", 0.0)]);
+        assert_eq!(one_key, Vec::<String>::new(), "it plays key {lowest} alone");
+    }
     let lowest_gain = info("utility").unwrap().params.iter().find(|param| param.id == "gain").unwrap().min;
-    for silent in [
-        rendered("utility", &[("gain", lowest_gain)]),
-        rendered("pitch", &[("lowest", 127.0), ("range", 0.0)]),
-        rendered("fm-synth", &[("volume", -70.0)]),
-    ] {
+    for silent in [rendered("utility", &[("gain", lowest_gain)]), rendered("fm-synth", &[("volume", -70.0)])] {
         assert!(silent.len() == 1 && silent[0].contains("silence"), "{silent:?}");
     }
     let loud = rendered("utility", &[("gain", 20.0)]);
