@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
-use suhina_device_api::Role;
+use suhina_device_api::{DeviceInfo, Role};
 
 #[test]
 fn pending_state_is_immediately_visible_and_applied_before_automation() {
@@ -177,6 +177,116 @@ fn state_round_trips_all_parameters_and_rejects_partial_invalid_input_atomically
         assert!(state::load(&destination, &non_finite).is_err());
         assert_eq!(state::save(&destination), bytes);
     }
+}
+
+/// Exported bowed-string devices keep the old host-facing ranges, exact host values (including
+/// collapsed aliases) and version 1 state values, which stay readable by older binaries.
+#[test]
+fn bowed_string_legacy_host_mapping_and_state_are_preserved() {
+    let info = suhina_device_registry::DEVICES.iter().find(|info| info.id == "violin").unwrap();
+    let articulation_index = info.param_index("articulation").unwrap();
+    let harmonic_index = info.param_index("harmonic").unwrap();
+    let (articulation, harmonic) = (&info.params[articulation_index], &info.params[harmonic_index]);
+    assert_eq!(host_bounds(&info.id, articulation), (0.0, 5.0));
+    assert_eq!(host_steps(&info.id, articulation), 5);
+    assert_eq!(host_bounds(&info.id, harmonic), (0.0, 6.0));
+    assert_eq!(host_steps(&info.id, harmonic), 6);
+    assert_eq!(host_plain_from_normalized(&info.id, articulation, 0.4), 2.0);
+    assert_eq!(host_normalized_from_plain(&info.id, articulation, 2.0), 0.4);
+    let parameters = Parameters::new(info).unwrap();
+    let articulation_id = parameters.id(articulation_index).unwrap();
+    parameters.set_host(articulation_id, 2.0);
+    assert_eq!(parameters.value(articulation_index), Some(1.0), "old Martele maps to Martele");
+    assert_eq!(parameters.host_value(articulation_index), Some(2.0), "host reads back Martele");
+    assert_eq!(host_plain_from_device(&info.id, articulation, 1.0), 2.0);
+    assert_eq!(device_from_host_normalized(&info.id, articulation, 0.6), 2.0, "old Spiccato");
+    assert_eq!(device_from_host_normalized(&info.id, articulation, 1.0), 0.0, "old Retake maps to Arco");
+    assert_eq!(device_from_host_normalized(&info.id, harmonic, 1.0), 1.0, "any old harmonic interval is on");
+    assert_eq!(device_from_host_normalized(&info.id, harmonic, 0.0), 0.0, "old Off is off");
+    // Every legacy step keeps its compact device value, its host-facing value and the normalized
+    // conversion in both directions.
+    for old in 0..=5 {
+        let plain = f64::from(old);
+        let loaded = Parameters::new(info).unwrap();
+        state::load(&loaded, &v1_state(info, &[("articulation", plain)])).unwrap();
+        assert_eq!(
+            loaded.value(articulation_index),
+            suhina_model::string_legacy_value(&info.id, "articulation", plain)
+        );
+        assert_eq!(loaded.host_value(articulation_index), Some(plain), "articulation host value {old}");
+        assert_eq!(
+            host_plain_from_normalized(
+                &info.id,
+                articulation,
+                host_normalized_from_plain(&info.id, articulation, plain)
+            ),
+            plain
+        );
+        let saved = state::save(&loaded);
+        assert_eq!(&saved[..6], b"SHDV\x01\x00");
+        let again = Parameters::new(info).unwrap();
+        state::load(&again, &saved).unwrap();
+        assert_eq!(again.value(articulation_index), loaded.value(articulation_index));
+        assert_eq!(again.host_value(articulation_index), Some(plain));
+    }
+    for old in 0..=6 {
+        let plain = f64::from(old);
+        let loaded = Parameters::new(info).unwrap();
+        state::load(&loaded, &v1_state(info, &[("harmonic", plain)])).unwrap();
+        assert_eq!(loaded.value(harmonic_index), suhina_model::string_legacy_value(&info.id, "harmonic", plain));
+        assert_eq!(loaded.host_value(harmonic_index), Some(plain), "harmonic host value {old}");
+        assert_eq!(
+            host_plain_from_normalized(&info.id, harmonic, host_normalized_from_plain(&info.id, harmonic, plain)),
+            plain
+        );
+        let saved = state::save(&loaded);
+        assert_eq!(&saved[..6], b"SHDV\x01\x00");
+        let again = Parameters::new(info).unwrap();
+        state::load(&again, &saved).unwrap();
+        assert_eq!(again.value(harmonic_index), loaded.value(harmonic_index));
+        assert_eq!(again.host_value(harmonic_index), Some(plain));
+    }
+    // A state saved with the old values stays readable by the old binary byte for byte: its
+    // articulation is 4 (Tremolo) and its harmonic is 6 (Artificial 15th).
+    let bytes = v1_state(info, &[("articulation", 4.0), ("harmonic", 6.0)]);
+    let loaded = Parameters::new(info).unwrap();
+    state::load(&loaded, &bytes).unwrap();
+    assert_eq!(loaded.value(articulation_index), Some(3.0), "old Tremolo");
+    assert_eq!(loaded.value(harmonic_index), Some(1.0), "old Artificial 15th is on");
+    assert_eq!(loaded.host_value(articulation_index), Some(4.0));
+    assert_eq!(loaded.host_value(harmonic_index), Some(6.0));
+    let saved = state::save(&loaded);
+    assert_eq!(&saved[..6], b"SHDV\x01\x00");
+    let reloaded = Parameters::new(info).unwrap();
+    state::load(&reloaded, &saved).unwrap();
+    assert_eq!(reloaded.value(articulation_index), Some(3.0));
+    assert_eq!(reloaded.value(harmonic_index), Some(1.0));
+    assert_eq!(reloaded.host_value(articulation_index), Some(4.0));
+    assert_eq!(reloaded.host_value(harmonic_index), Some(6.0));
+    // Compact values set through the device API save as the old choices an older binary reads.
+    let fresh = Parameters::new(info).unwrap();
+    fresh.set(articulation_id, 2.0);
+    let fresh_harmonic = fresh.id(harmonic_index).unwrap();
+    fresh.set(fresh_harmonic, 1.0);
+    let saved = state::save(&fresh);
+    let reader = Parameters::new(info).unwrap();
+    state::load(&reader, &saved).unwrap();
+    assert_eq!(reader.host_value(articulation_index), Some(3.0), "Spiccato saves as old Spiccato");
+    assert_eq!(reader.host_value(harmonic_index), Some(1.0), "Harmonic on saves as old Natural Octave");
+    assert_eq!(reader.value(articulation_index), Some(2.0));
+}
+
+fn v1_state(info: &DeviceInfo, values: &[(&str, f64)]) -> Vec<u8> {
+    let mut bytes = b"SHDV\x01\x00".to_vec();
+    bytes.extend_from_slice(&(info.id.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(info.id.as_bytes());
+    bytes.extend_from_slice(&(values.len() as u32).to_le_bytes());
+    for (id, value) in values {
+        bytes.extend_from_slice(&(id.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(id.as_bytes());
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]

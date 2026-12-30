@@ -139,7 +139,7 @@ fn a_device_preset_file_is_read_and_a_bad_one_refused() {
         file(r#""params": { "volume": "loud" }"#),
         file(r#""nothing": 1"#),
         good.replace("suhina-preset", "other"),
-        good.replace(r#""version": 1"#, r#""version": 3"#),
+        good.replace(r#""version": 1"#, r#""version": 4"#),
         good.replace(r#""version": 1"#, r#""version": 0"#),
         good.replace(r#""fm-synth""#, r#""nothing""#),
         good.replace(r#""instrument""#, r#""effect""#),
@@ -174,6 +174,26 @@ fn an_eq_preset_of_version_1_takes_the_cut_slopes() {
     assert_eq!(value(&new, "a2Type"), Some(3.0), "a notch");
     let written = write_preset_file("eq", "New", None, &[("a1Type", 0.0)]).unwrap();
     assert!(String::from_utf8_lossy(&written).contains(&format!(r#""version": {PRESET_VERSION}"#)));
+}
+
+/// A bowed-string preset before version 3 holds the old articulation and harmonic choices:
+/// they move onto the compact controls, and a version 3 preset is read as it is.
+#[test]
+fn strings_presets_before_version_3_take_the_compact_controls() {
+    let file = |version: u32, params: &str| {
+        format!(
+            r#"{{ "format": "suhina-preset", "version": {version}, "device": "violin", "role": "instrument", "name": "Old", "params": {{ {params} }} }}"#
+        )
+    };
+    let read = preset(file(2, r#""articulation": 2, "harmonic": 5, "volume": -3.0"#).as_bytes(), 1).unwrap();
+    let value = |id: &str| read.params.iter().find(|(p, _)| *p == id).map(|p| p.1);
+    assert_eq!(value("articulation"), Some(1.0), "Martele");
+    assert_eq!(value("harmonic"), Some(1.0), "any old harmonic interval is on");
+    assert_eq!(value("volume"), Some(-3.0), "other parameters are unchanged");
+    let current = preset(file(3, r#""articulation": 2, "harmonic": 1"#).as_bytes(), 1).unwrap();
+    assert_eq!(current.params.iter().find(|(p, _)| *p == "articulation").map(|p| p.1), Some(2.0), "Spiccato");
+    assert!(preset(file(2, r#""harmonic": 7"#).as_bytes(), 1).is_err(), "an old value past its range is refused");
+    assert!(preset(file(2, r#""articulation": -1"#).as_bytes(), 1).is_err());
 }
 
 /// An EQ preset that holds the audition is read with none: no band is heard alone once it loads.
@@ -498,10 +518,32 @@ fn every_device_has_a_panel_with_its_parameters() {
         }
     }
     // A device without a layout gets the generated list; MIDI effects get a panel too.
-    assert!(panel("utility").is_some_and(|p| p.ui.is_none()));
+    assert!(panel("saturator").is_some_and(|p| p.ui.is_none()));
     assert!(panel("pitch").is_some_and(|p| p.ui.is_some()));
     assert!(panel("sampler").is_some_and(|p| p.ui.is_some()));
     assert!(panel("no-such-device").is_none());
+}
+
+#[test]
+fn utility_shows_every_parameter_in_one_compact_panel() {
+    let panel = panel("utility").unwrap();
+    let ui = panel.ui.as_ref().unwrap();
+    assert_eq!(ui.size, [builtin::COMPACT_WIDTH, builtin::COMPACT_HEIGHT]);
+    for p in &panel.parameters {
+        assert!(ui.hidden_parameters.contains(&p.id), "extra list row for {}", p.id);
+        assert!(
+            ui.controls.iter().any(|c| c.visible_when.is_none() && c.x.iter().chain(&c.y).any(|b| b.parameter == p.id)),
+            "missing {}",
+            p.id
+        );
+    }
+    for (i, c) in ui.controls.iter().enumerate() {
+        let [x, y, w, h] = c.bounds;
+        for other in &ui.controls[..i] {
+            let [u, v, a, b] = other.bounds;
+            assert!(x + w <= u || u + a <= x || y + h <= v || v + b <= y, "{} overlaps {}", c.id, other.id);
+        }
+    }
 }
 
 #[test]
@@ -729,8 +771,7 @@ fn the_nam_panels_keep_the_same_shared_style_rules() {
     );
 }
 
-/// A controller's knobs follow the compact panel's dials left to right and top to bottom, not
-/// the parameter order; a generated panel follows the parameter order.
+/// A controller follows the compact panel's dials, then its other continuous parameters.
 #[test]
 fn the_panel_dials_follow_their_control_positions() {
     assert_eq!(
@@ -740,8 +781,8 @@ fn the_panel_dials_follow_their_control_positions() {
     );
     assert_eq!(
         dials("utility"),
-        ["gain", "balance", "width", "midSide", "bassMonoFrequency"],
-        "the generated list's continuous parameters, in order"
+        ["width", "gain", "balance", "midSide", "bassMonoFrequency"],
+        "the two Utility dials, then the sliders"
     );
     // A compact panel with no native dial yet keeps its continuous parameters, in order.
     let band = dials("multiband");

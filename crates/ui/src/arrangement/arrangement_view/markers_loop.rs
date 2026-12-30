@@ -150,8 +150,8 @@ pub(super) fn dragged_loop(
 /// The loop brace in its row under the ruler: a bar from the loop start to the loop end, bright
 /// while looping is on. Dragging on the row draws a new region and turns looping on; dragging an
 /// end of the brace moves that end, dragging its middle moves it (on the ruler's grid; Alt:
-/// free); a click on it selects its span in time over every track, ready to be dragged, and never
-/// turns looping on or off (Ctrl+L and the row's right-click menu do;
+/// free); a click on it selects its span in time over every track, ready to be dragged, and a
+/// double click turns looping off without losing the range (Ctrl+L toggles it;
 /// `docs/spec/arrangement-editing.md` › Loop region).
 pub(super) fn loop_brace(
     ui: &Ui,
@@ -160,6 +160,7 @@ pub(super) fn loop_brace(
     actions: &mut Vec<Action>,
     row: Rect,
     x_of: &dyn Fn(f64) -> f32,
+    previous: Option<PreviousClick>,
 ) {
     let painter = ui.painter_at(row);
     let free = ui.input(|i| i.modifiers.alt);
@@ -267,6 +268,17 @@ pub(super) fn loop_brace(
         && part(pointer.x).is_some()
         && let Some(brace) = timeline.loop_brace
     {
+        let hits_brace = |pos: Pos2| row.contains(pos) && part(pos.x).is_some();
+        let double = match previous {
+            Some(PreviousClick::Earlier(RowClick::Brace)) => true,
+            Some(PreviousClick::ThisFrame { first, second }) => hits_brace(first) && hits_brace(second),
+            _ => false,
+        };
+        if !double {
+            state.row_click = Some((RowClick::Brace, pointer, ui.input(|i| i.time)));
+        } else if brace.enabled {
+            actions.push(Action::new("transport.setLoopEnabled", json!({ "enabled": false })));
+        }
         let tracks = timeline.lanes.iter().map(|l| l.track).collect();
         state.set_time_selection(Some(TimeSelection { tracks, start: brace.start, end: brace.end, row: None }));
         // And the play start marker to the loop's start, as for a moved brace.

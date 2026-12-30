@@ -47,7 +47,8 @@ fn both_canvases_expose_every_parameter_without_laying_out_unused_controls() {
                 && control.drawings().iter().any(|drawing| matches!(drawing, Draw::Value { .. }))
         });
         assert!(expression, "Expression value graph missing");
-        let toggle_names = [("mute", "Mute"), ("pizzicato", "Pizzicato"), ("post_on", "Room / Finish")];
+        let toggle_names =
+            [("mute", "Mute"), ("pizzicato", "Pizzicato"), ("harmonic", "Harmonic"), ("post_on", "Room / Finish")];
         let toggles: Vec<_> = canvas.controls.iter().filter(|c| c.gesture == UiGesture::Toggle).collect();
         assert_eq!(toggles.len(), toggle_names.len());
         for (id, caption) in toggle_names {

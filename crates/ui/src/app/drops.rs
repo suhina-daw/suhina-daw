@@ -9,6 +9,66 @@ use std::collections::HashMap;
 use super::*;
 use suhina_engine::model::DeviceId;
 
+pub(super) fn browser_over_editor(
+    ui: &Ui,
+    remote: Option<RemoteDrag>,
+    live: impl FnOnce() -> bool,
+    at: impl FnOnce((i32, i32)) -> bool,
+) -> bool {
+    let release = remote.map_or_else(|| ui.input(release_position), |d| d.release);
+    release.map_or_else(live, at)
+}
+
+/// Reserve only a fresh, unmodified press for a local sample drag, before the key map runs.
+pub(super) fn manual_handoff(ui: &Ui, items: Option<&[BrowserItem]>) -> bool {
+    if !cfg!(windows)
+        || !ui.input(|i| i.key_pressed(Key::F4))
+        || !items.is_some_and(|items| !items.is_empty() && drag_out_files(items).len() == items.len())
+    {
+        return false;
+    }
+    ui.input_mut(|i| {
+        let mut fresh = false;
+        i.events.retain(|event| {
+            if let egui::Event::Key { key: Key::F4, pressed: true, repeat, modifiers, .. } = event
+                && modifiers.is_none()
+            {
+                fresh |= !repeat;
+                return false;
+            }
+            true
+        });
+        fresh
+    })
+}
+
+/// Native drops may arrive without a pointer event. Trust the receiving window in that
+/// case, since the live cursor may already be over a different window.
+pub(super) fn system_over_editor(
+    ui: &Ui,
+    dropped: bool,
+    live: impl FnOnce() -> bool,
+    at: impl FnOnce((i32, i32)) -> bool,
+) -> bool {
+    if dropped { ui.input(release_position).is_some_and(at) } else { live() }
+}
+
+/// The recorded release remains authoritative if the cursor moves before the next frame.
+pub(super) fn release_position(i: &egui::InputState) -> Option<(i32, i32)> {
+    let p = (i.viewport().inner_rect?.min + release_point(i)?.to_vec2()) * i.pixels_per_point();
+    Some((p.x.round() as i32, p.y.round() as i32))
+}
+
+pub(super) fn release_point(i: &egui::InputState) -> Option<Pos2> {
+    if i.pointer.primary_down() {
+        return None;
+    }
+    i.events.iter().rev().find_map(|event| match event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(*pos),
+        _ => None,
+    })
+}
+
 /// Whether `device` is a MIDI effect, from the model alone (no session or plug-in catalog needed).
 fn model_midi_effect(device: &suhina_engine::model::Device) -> bool {
     match &device.kind {
@@ -147,6 +207,10 @@ fn faust_role(path: &Path) -> Option<PadItemRole> {
 }
 
 fn preset_role(path: &Path) -> Option<PadItemRole> {
+    // Plug-in presets require the session catalog. Do not cache a failed built-in lookup.
+    if suhina_media::info::kind_of(path) == Some(suhina_media::info::FileKind::PluginPreset) {
+        return None;
+    }
     let name = path.file_name()?.to_string_lossy();
     if name.ends_with(".drum-kit.preset.suhina") || name.ends_with(".syx") {
         return Some(PadItemRole::Instrument);
@@ -322,12 +386,28 @@ impl App {
         })
     }
 
+    fn clear_browser_drag(&mut self, ui: &Ui) {
+        ui.ctx().stop_dragging();
+        self.browser.drag = None;
+        self.map_window.drag = None;
+        self.browser.drop_folder = None;
+        self.browser.drop_tag = None;
+        self.view.drop = None;
+        self.arrangement.drop = None;
+        self.system_separate = None;
+    }
+
     /// While items are dragged from the browser: the label beside the pointer, Escape to stop,
     /// and the drop when the button is let go.
-    pub(super) fn browser_drag(&mut self, ui: &Ui) {
+    pub(super) fn browser_drag(&mut self, ui: &Ui, over_editor: bool, manual: bool) {
         let Some(items) = self.browser.drag.clone() else { return };
         let (mut released, mut escape, mut ctrl, mut pointer) = ui.input(|i| {
-            (!i.pointer.primary_down(), i.key_pressed(Key::Escape), i.modifiers.command, i.pointer.latest_pos())
+            (
+                !i.pointer.primary_down(),
+                i.key_pressed(Key::Escape),
+                i.modifiers.command,
+                release_point(i).or_else(|| i.pointer.latest_pos()),
+            )
         });
         let shift = ui.input(|i| i.modifiers.shift);
         // A drag from the map's own window: that window has the pointer until the button is let go.
@@ -336,8 +416,26 @@ impl App {
             pointer = self.drag_pointer(ui.ctx());
         }
         if escape {
-            self.browser.drag = None;
-            self.map_window.drag = None;
+            self.clear_browser_drag(ui);
+            return;
+        }
+        // Transfer ownership before entering the nested Windows drag loop. A rejected
+        // or canceled drag must never resume on a folder, tag, pad or lane underneath.
+        let manual = self.map_window.drag.map_or(manual, |d| d.manual);
+        if over_editor || manual {
+            let files = drag_out_files(&items);
+            let unsupported = files.is_empty() || files.len() != items.len();
+            if unsupported && !released {
+                return;
+            }
+            self.clear_browser_drag(ui);
+            if unsupported {
+                self.status = Status::Hint("Only local samples can be dragged into a plug-in".into());
+            } else if released {
+                self.status = Status::Hint("Hold the mouse button until the file drag starts".into());
+            } else {
+                self.drag_out = Some(files);
+            }
             return;
         }
         if released {
@@ -460,7 +558,7 @@ impl App {
                 return;
             }
         }
-        let target = self.drop_target(&items, pointer);
+        let target = self.pointer_drop_target(ui, &items, pointer, released);
         // Samples on a MIDI track that holds clips, or MIDI files on such an audio track, are
         // refused, with the pointer saying so (#945).
         let refused = self.refused_drop(&items, target.clone());
@@ -685,9 +783,17 @@ impl App {
     /// Samples and MIDI files from the system over the window: the label beside the pointer while
     /// they hover, and the drop where the views say. Without a pointer position (an OS drag on a
     /// platform that does not report one) they go where Enter puts them.
-    pub(super) fn system_drag(&mut self, ui: &Ui, items: Vec<BrowserItem>, dropped: bool) {
+    pub(super) fn system_drag(&mut self, ui: &Ui, items: Vec<BrowserItem>, dropped: bool, over_editor: bool) {
+        // A system drag can come back through the main window's drop target. Never
+        // dispatch that event to the lane behind a native editor.
+        if over_editor {
+            self.system_separate = None;
+            self.view.drop = None;
+            self.arrangement.drop = None;
+            return;
+        }
         let pointer = self.drag_pointer(ui.ctx());
-        let target = self.drop_target(&items, pointer);
+        let target = self.pointer_drop_target(ui, &items, pointer, dropped);
         let separate = ui.input(|i| i.modifiers.command) != self.settings.drop_separate;
         if !dropped {
             self.system_separate = Some(separate);
@@ -717,6 +823,88 @@ impl App {
         self.session()
             .and_then(|s| s.project().channel_of_track(track).and_then(|ch| ch.devices.get(device)))
             .is_some_and(|d| matches!(&d.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "instrument"))
+    }
+
+    fn chain_role(&self, item: &BrowserItem) -> Option<PadItemRole> {
+        if item.kind == drop::ItemKind::Preset
+            && let Some(path) = item.path()
+            && suhina_media::info::kind_of(&path) == Some(suhina_media::info::FileKind::PluginPreset)
+        {
+            return cached_file_role(&path, |path| {
+                Some(if self.session()?.plugin_preset_is_instrument(path).ok()? {
+                    PadItemRole::Instrument
+                } else {
+                    PadItemRole::Effect
+                })
+            });
+        }
+        pad_item_role(item)
+    }
+
+    // Show the nearest legal gap. The instrument command chooses its own fixed slot.
+    fn chain_position(&self, track: TrackId, items: &[BrowserItem], slot: usize) -> Option<(usize, PadItemRole)> {
+        let role = self.chain_role(items.first()?)?;
+        if items[1..].iter().any(|item| self.chain_role(item) != Some(role)) {
+            return None;
+        }
+        let session = self.session()?;
+        let devices = &session.project().channel_of_track(track)?.devices;
+        let midi = devices.iter().take_while(|device| model_midi_effect(device)).count();
+        let position = match role {
+            PadItemRole::Instrument => {
+                if items.len() != 1 || !session.project().track(track)?.content.notes {
+                    return None;
+                }
+                midi
+            }
+            PadItemRole::MidiEffect => slot.min(midi),
+            PadItemRole::Effect => {
+                slot.max(midi + usize::from(session.device_is_instrument(track, &[midi]).unwrap_or(false)))
+            }
+        };
+        Some((position, role))
+    }
+
+    /// Only a drop on the actual device list chooses a position. Elsewhere (including a
+    /// track header or an empty chain), keep the usual add-to-track behaviour.
+    fn pointer_drop_target(
+        &self,
+        ui: &Ui,
+        items: &[BrowserItem],
+        pointer: Option<Pos2>,
+        dropped: bool,
+    ) -> Option<DropTarget> {
+        // A file may have changed role since hover. Choose the final slot from its current contents.
+        if dropped {
+            FILE_PAD_ROLES.with(|cache| cache.borrow_mut().clear());
+        }
+        let target = self.drop_target(items, pointer)?;
+        if let DropTarget::Chain(track) | DropTarget::Track(track) = target
+            && items.iter().all(|item| item.kind.is_device())
+            && let Some(pointer) = pointer
+            && let Some(list) = drop::device_slots_under(ui.ctx(), track, pointer)
+            && list.pass == ui.ctx().cumulative_pass_nr()
+            && let Some(slot) = list.at(pointer)
+            && let Some((position, role)) = self.chain_position(track, items, slot.max(list.host_floor.unwrap_or(0)))
+        {
+            let painter = ui.painter().with_clip_rect(list.area);
+            let color = crate::kit::element::DROP_TARGET.attribute("kind", "insert").look().color();
+            let stroke = egui::Stroke::new(2.0, color);
+            let before = list.slots.iter().find(|(i, _)| *i == position);
+            if let Some((_, rect)) = before.or_else(|| list.slots.last()) {
+                if list.vertical {
+                    let y = if before.is_some() { rect.top() } else { rect.bottom() };
+                    painter.hline(list.area.x_range(), y, stroke);
+                } else {
+                    let x = if before.is_some() { rect.left() } else { rect.right() };
+                    painter.vline(x, list.area.y_range(), stroke);
+                }
+            }
+            if role != PadItemRole::Instrument {
+                return Some(DropTarget::Insert { track, position });
+            }
+        }
+        Some(target)
     }
 
     /// The target the views found under the pointer, or the detail area's track for devices.
@@ -1773,3 +1961,8 @@ pub(super) fn pill(ctx: &egui::Context, pointer: Pos2, text: &str, accent: bool)
     widgets::paint_text(&painter, rect.min + Vec2::new(PAD, 3.0), galley, ink);
     ctx.request_repaint();
 }
+
+// Keep the native hit explicit so these tests never depend on the desktop cursor.
+#[cfg(test)]
+#[path = "drops_tests.rs"]
+mod editor_drag_tests;

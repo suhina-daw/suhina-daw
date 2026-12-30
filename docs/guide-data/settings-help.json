@@ -2313,6 +2313,142 @@
       "docs/shortcuts.md"
     ]
   },
+  "Keys/Arrow key steps/arrow_whole": {
+    "sourceFingerprint": "d6b99e646952b112f6e8ebb888cd8c68b250d0ee06d99aef61736b4c715bccf5",
+    "description": "An arrow moves five whole units by default. This setting applies to track pan in the mixer and Arrangement, and to Balance, Width and the Bass Mono frequency in Utility. The unit is a position on the pan or balance scale, a percentage point of Width or one hertz. Mouse movement keeps its original precision.",
+    "options": [
+      {
+        "name": "1",
+        "description": "Move one displayed unit per press."
+      },
+      {
+        "name": "2",
+        "description": "Move two displayed units per press."
+      },
+      {
+        "name": "3",
+        "description": "Move three displayed units per press."
+      },
+      {
+        "name": "5",
+        "description": "Move five displayed units per press."
+      },
+      {
+        "name": "10",
+        "description": "Move ten displayed units per press."
+      }
+    ],
+    "whenToChange": "Choose a small step for precise panning or a larger step to cover the stereo field in fewer presses.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/kit/widgets.rs::ArrowSteps",
+      "crates/ui/src/detail/device_canvas.rs",
+      "devices/utility/panel.json",
+      "docs/spec/utility.md"
+    ]
+  },
+  "Keys/Arrow key steps/arrow_whole_shift": {
+    "sourceFingerprint": "f27e4b39818682f397c3aa7e6e81bdfffd2737579645a6a5f5a1a458d5d4e83f",
+    "description": "Hold Shift and press an arrow to move one whole unit by default. This setting applies to track pan in the mixer and Arrangement, and to Balance, Width and the Bass Mono frequency in Utility. The unit is a position on the pan or balance scale, a percentage point of Width or one hertz. Mouse movement keeps its original precision.",
+    "options": [
+      {
+        "name": "1",
+        "description": "Move one displayed unit per press."
+      },
+      {
+        "name": "2",
+        "description": "Move two displayed units per press."
+      },
+      {
+        "name": "3",
+        "description": "Move three displayed units per press."
+      },
+      {
+        "name": "5",
+        "description": "Move five displayed units per press."
+      },
+      {
+        "name": "10",
+        "description": "Move ten displayed units per press."
+      }
+    ],
+    "whenToChange": "Choose a small step for precise panning or a larger step to cover the stereo field in fewer presses.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/kit/widgets.rs::ArrowSteps",
+      "crates/ui/src/detail/device_canvas.rs",
+      "devices/utility/panel.json",
+      "docs/spec/utility.md"
+    ]
+  },
+  "Keys/Arrow key steps/arrow_percent": {
+    "sourceFingerprint": "44f0d8de123987da75722afd4f16d7137eeaadfdd0b19b2e5dfd8a1a87bfd2e2",
+    "description": "An arrow moves a decimal value by one unit by default, keeping the tenths. For example, Right takes Utility’s Mid/Side slider from −51.5% to −50.5%. This applies to controls that use decimal steps. Mouse movement, typed values and controls with their own step stay unchanged.",
+    "options": [
+      {
+        "name": "0.1",
+        "description": "Move one tenth of a unit per press."
+      },
+      {
+        "name": "0.2",
+        "description": "Move two tenths of a unit per press."
+      },
+      {
+        "name": "0.5",
+        "description": "Move half a unit per press."
+      },
+      {
+        "name": "1",
+        "description": "Move one unit per press."
+      },
+      {
+        "name": "5",
+        "description": "Move five units per press."
+      }
+    ],
+    "whenToChange": "Pick a smaller step for subtle changes or a larger one to cover the range in fewer presses.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/kit/widgets.rs::ArrowSteps",
+      "crates/ui/src/detail/device_canvas.rs",
+      "devices/utility/panel.json",
+      "docs/spec/utility.md"
+    ]
+  },
+  "Keys/Arrow key steps/arrow_percent_shift": {
+    "sourceFingerprint": "b23c03ab3b771c660af6764be2c592fcfac3236424aa20efaa8a12b07b318d86",
+    "description": "Hold Shift and press an arrow to change a value in tenths. The default step is 0.1. On Utility’s Mid/Side slider, Shift and Right take 50% to 50.1%. This applies to controls that use decimal steps. Mouse movement, typed values and controls with their own step stay unchanged.",
+    "options": [
+      {
+        "name": "0.1",
+        "description": "Move one tenth of a unit per press."
+      },
+      {
+        "name": "0.2",
+        "description": "Move two tenths of a unit per press."
+      },
+      {
+        "name": "0.5",
+        "description": "Move half a unit per press."
+      },
+      {
+        "name": "1",
+        "description": "Move one unit per press."
+      },
+      {
+        "name": "5",
+        "description": "Move five units per press."
+      }
+    ],
+    "whenToChange": "Pick a smaller step than the regular arrow step for precise adjustments.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/kit/widgets.rs::ArrowSteps",
+      "crates/ui/src/detail/device_canvas.rs",
+      "devices/utility/panel.json",
+      "docs/spec/utility.md"
+    ]
+  },
   "Keys/Shortcuts/keymap.json": {
     "sourceFingerprint": "f5c1cdc2f2697acf37226a49fbfa31f65473ad8f71dfcdde43f48fb5261a6c36",
     "summary": "Choose a keyboard preset or rebind individual actions.",

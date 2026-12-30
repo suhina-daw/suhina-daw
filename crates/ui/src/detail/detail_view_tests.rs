@@ -220,14 +220,14 @@ fn lfo_project(mapped: bool) -> (Project, suhina_engine::model::DeviceId, suhina
 fn the_lfo_panel_maps_a_slot_to_a_clicked_parameter() {
     use egui_kittest::kittest::Queryable;
     let (project, _, _) = lfo_project(false);
-    let detail = build(&project, Some(TrackId(1)), None);
+    let detail = generated_list_detail(&project);
     let mut harness = panel_harness_tall(detail, 300.0);
     harness.run();
     harness.get_by_label("Map LFO slot 1").click();
     harness.run();
     // The target keeps its parameter name and control, and takes the mapping click.
     assert!(harness.query_by_label("Gain").is_some(), "the mapped control's name stays visible");
-    // The Utility panel is a generated list whose Gain control is now a mapping target.
+    // The generated list's Gain control is now a mapping target.
     harness.get_by_label("Map Gain to LFO slot 1").click();
     harness.run();
     let actions = harness.state();
@@ -238,6 +238,33 @@ fn the_lfo_panel_maps_a_slot_to_a_clicked_parameter() {
     assert_eq!(mapped.params["slot"], 1);
     assert_eq!(mapped.params["target"], 1);
     assert_eq!(mapped.params["param"], "gain");
+}
+
+#[test]
+fn utility_accepts_lfo_mapping_on_its_dials_and_sliders() {
+    use egui_kittest::kittest::Queryable;
+    let (project, _, _) = lfo_project(false);
+    let mut harness = panel_harness_tall(build(&project, Some(TrackId(1)), None), 300.0);
+    harness.run();
+    harness.get_by_label("Map LFO slot 1").click();
+    harness.run();
+    for label in ["Gain", "Width"] {
+        harness.get_by_label(&format!("Map {label} to LFO slot 1"));
+    }
+    // Both the slider and its number are mapping targets. Click the wider one, the slider.
+    for label in ["Balance", "Mid/Side", "Bass Mono Frequency"] {
+        assert_eq!(harness.query_all_by_label(&format!("Map {label} to LFO slot 1")).count(), 2, "{label}");
+    }
+    assert!(harness.query_by_label("Map Mono to LFO slot 1").is_none());
+    harness
+        .query_all_by_label("Map Balance to LFO slot 1")
+        .max_by(|a, b| a.rect().width().total_cmp(&b.rect().width()))
+        .unwrap()
+        .click();
+    harness.run();
+    assert!(
+        harness.state().iter().any(|a| a.id == "lfo.map" && a.params["target"] == 1 && a.params["param"] == "balance")
+    );
 }
 
 /// On a custom canvas only knobs, dials, sliders and number controls take a mapping click;
@@ -547,10 +574,26 @@ fn a_selected_track_shows_its_devices() {
     assert_eq!(build(&project, None, None), Detail::Nothing);
 }
 
+/// Exercise the generated list independently of Utility's custom panel. Its thirteen
+/// parameters fill two columns, and the gain slider can be mapped to an LFO.
+fn generated_list_detail(project: &Project) -> Detail {
+    let mut detail = build(project, Some(TrackId(1)), None);
+    if let Detail::Devices(chain) = &mut detail {
+        for device in &mut chain.devices {
+            if device.theme_id == "utility"
+                && let Some(graph) = &mut device.graph
+            {
+                graph.canvas = None;
+            }
+        }
+    }
+    detail
+}
+
 #[test]
 fn a_built_ins_generated_list_fits_the_compact_panel() {
     let mut project = demo_project();
-    project.channels[0].devices = vec![Device::new("Utility", DeviceKind::Builtin("utility".into()))];
+    project.channels[0].devices = vec![Device::new("Saturator", DeviceKind::Builtin("saturator".into()))];
     let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
     for device in &chain.devices {
         let graph = device.graph.as_ref().unwrap_or_else(|| panic!("{} has a panel", device.name));
@@ -558,14 +601,13 @@ fn a_built_ins_generated_list_fits_the_compact_panel() {
         let height = panel_height(device, None);
         assert!(height <= ROW + PAD * 2.0 + COMPACT_HEIGHT, "{}: {height}", device.name);
     }
-    // Utility's thirteen parameters do not fit one column: the rest continue in a second one to
-    // its right, every cell inside the standard height, so the panel widens and never scrolls.
-    let utility = &chain.devices[0];
-    let graph = utility.graph.as_ref().unwrap();
-    let cells = parameter_layout(&graph.parameters, COMPACT_WIDTH, list_height(utility, graph), &[]);
+    // The remaining parameters continue to the right, with every column inside the standard height.
+    let saturator = &chain.devices[0];
+    let graph = saturator.graph.as_ref().unwrap();
+    let cells = parameter_layout(&graph.parameters, COMPACT_WIDTH, list_height(saturator, graph), &[]);
     assert!(cells.iter().all(|c| c.bottom() <= COMPACT_HEIGHT + 0.5), "{cells:?}");
     assert_eq!(cells.first().unwrap().left(), 0.0);
-    assert_eq!(cells.last().unwrap().left(), COMPACT_WIDTH);
+    assert_eq!(cells.last().unwrap().left(), COMPACT_WIDTH * 2.0);
     assert_eq!(STACK_WIDTH, 272.0);
 }
 
@@ -575,7 +617,7 @@ fn a_stacked_generated_list_keeps_its_width_in_any_column() {
     use egui_kittest::kittest::Queryable;
     let mut project = demo_project();
     project.channels[0].devices = vec![Device::new("Utility", DeviceKind::Builtin("utility".into()))];
-    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let Detail::Devices(chain) = generated_list_detail(&project) else { panic!() };
     let detail = Detail::Devices(chain);
     // A narrow column, the default one and a wide one: Gain's slider is in the same place
     // each time, its row 260 px wide, scrolled past the narrow column's edge, not squeezed.
@@ -1923,7 +1965,7 @@ fn stock_value_text_drops_the_minus_of_a_negative_that_rounds_to_zero() {
 fn an_embedded_editor_hides_the_list_so_the_list_takes_no_room() {
     let mut project = demo_project();
     project.channels[0].devices = vec![Device::new("Utility", DeviceKind::Builtin("utility".into()))];
-    let Detail::Devices(mut chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let Detail::Devices(mut chain) = generated_list_detail(&project) else { panic!() };
     let Detail::Devices(plugin) = build_with(
         &with_plugin(),
         Some(TrackId(1)),
@@ -1999,7 +2041,7 @@ fn a_theme_s_cells_in_one_column_stay_together() {
 fn a_list_with_a_canvas_or_placed_cells_keeps_its_positions() {
     let mut project = demo_project();
     project.channels[0].devices = vec![Device::new("Utility", DeviceKind::Builtin("utility".into()))];
-    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let Detail::Devices(chain) = generated_list_detail(&project) else { panic!() };
     let mut graph = chain.devices[0].graph.clone().unwrap();
     assert!(list_spreads(&graph));
     // Two columns: the panel is as wide as them and the room between them.
@@ -2837,7 +2879,7 @@ fn a_stacked_list_keeps_its_scroll_when_a_device_before_it_goes() {
             |ui, detail: &mut Detail| {
                 show_stack(ui, detail, &[], &mut Vec::new(), &mut Vec::new());
             },
-            build(&project, Some(TrackId(1)), None),
+            generated_list_detail(&project),
         );
     harness.run_steps(10);
     // Stacked, a list shows its first page; its chevron opens the rest down the column, where it
@@ -2872,7 +2914,7 @@ fn a_stacked_list_keeps_its_scroll_when_a_device_before_it_goes() {
     );
     // Pitch goes: the Utilities move up a place each and keep their own scroll.
     project.channels[0].devices.remove(0);
-    *harness.state_mut() = build(&project, Some(TrackId(1)), None);
+    *harness.state_mut() = generated_list_detail(&project);
     harness.hover_at(egui::pos2(1.0, 699.0));
     harness.run_steps(10);
     assert_eq!(gains(&harness), scrolled, "each list keeps its own scroll");
@@ -2951,7 +2993,7 @@ fn a_stacked_chain_taller_than_its_column_scrolls() {
             |ui, detail: &mut Detail| {
                 show_stack(ui, detail, &[], &mut Vec::new(), &mut Vec::new());
             },
-            build(&project, Some(TrackId(1)), None),
+            generated_list_detail(&project),
         );
     harness.run_steps(10);
     assert!(harness.query_all_by_label_contains("more parameters").next().is_some(), "a first page and a chevron");
@@ -3018,7 +3060,7 @@ fn the_slot_after_a_chains_last_device_never_covers_it() {
     for _ in 0..2 {
         project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
     }
-    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let Detail::Devices(chain) = generated_list_detail(&project) else { panic!() };
     let label = append_label(&chain.name);
     let css = "device { background-color: #0000FF; } drop-target[kind=\"append\"] { background-color: #00FF00; }";
     let draw = |width: f32| {
@@ -3238,6 +3280,50 @@ fn sidechain_to_searches_the_keyed_devices() {
     let set: Vec<_> = harness.state().iter().filter(|a| a.id == "device.setKey").cloned().collect();
     assert_eq!(set.len(), 1, "{:?}", harness.state());
     assert_eq!((&set[0].params["track"], &set[0].params["source"]), (&json!(17), &json!(1)));
+}
+
+#[test]
+fn generated_controls_stop_at_the_default_and_release_on_it() {
+    use suhina_device_sdk::ParameterControl::{LogKnob, Slider, VerticalSlider};
+    for control in [LogKnob, Slider, VerticalSlider] {
+        let mut p =
+            suhina_device_sdk::Parameter::new("x", "Level", (1.0, 100.0), if control == LogKnob { 10. } else { 50.5 });
+        p.control = control;
+        let start = if control == LogKnob { 100_f64.powf(0.47) } else { p.min };
+        let default = p.default;
+        let parameter = GraphParameter::new(&p, start);
+        let mut h = egui_kittest::Harness::builder().with_size(Vec2::splat(200.)).build_ui_state(
+            move |ui, (value, rect): &mut (f64, Rect)| {
+                ui.spacing_mut().slider_width = 160.;
+                let response = parameters::parameter_widget(ui, &parameter, ui.max_rect(), None, None, false, value);
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, &parameter.name));
+                *rect = response.rect;
+            },
+            (start, Rect::NOTHING),
+        );
+        h.run();
+        let center = h.state().1.center();
+        let axis = if control == Slider { Vec2::X } else { -Vec2::Y };
+        let from = if control == LogKnob { center } else { center - axis * 24. };
+        let near = if control == LogKnob { center + axis * 11. } else { center - axis };
+        h.hover_at(from);
+        h.step();
+        h.drag_at(from);
+        h.step();
+        h.hover_at(near);
+        h.step();
+        assert_eq!(h.state().0, default, "{control:?}");
+        for step in 1..=7 {
+            h.hover_at(near + axis * step as f32);
+            h.step();
+        }
+        assert!(h.state().0 > default, "{control:?} stuck at {default}");
+        h.hover_at(near);
+        h.step();
+        h.drop_at(near);
+        h.run();
+        assert_eq!(h.state().0, default, "{control:?} on release");
+    }
 }
 
 /// A device's knob in semitones (the Pitch MIDI effect's Pitch and Range), clicked, steps a
@@ -3582,6 +3668,7 @@ fn a_group_shows_its_macros_once_one_maps_a_parameter() {
                 param: "drive".into(),
                 min: 0.0,
                 max: 1.0,
+                legacy_controls: false,
             });
         }
         channel.devices = vec![Device::group("G", group)];
@@ -3659,6 +3746,7 @@ fn macro_project(drive: bool, nested: bool) -> Project {
             param: "drive".into(),
             min: 0.0,
             max: 1.0,
+            legacy_controls: false,
         });
     }
     let mut device = Device::group("G", group);
@@ -3670,6 +3758,7 @@ fn macro_project(drive: bool, nested: bool) -> Project {
             param: "mix".into(),
             min: 0.0,
             max: 1.0,
+            legacy_controls: false,
         });
         device = Device::group("Outer", outer);
     }
@@ -3762,6 +3851,7 @@ fn a_plugin_mapping_with_a_noncanonical_id_matches_its_parameter() {
         param: "07".into(),
         min: 0.0,
         max: 1.0,
+        legacy_controls: false,
     });
     let mut channel = Channel::new(ChannelId(1), "T");
     channel.devices = vec![Device::group("G", group)];
@@ -4256,7 +4346,7 @@ fn the_subtractive_panel_draws_live_modulation_beside_the_base_value() {
 #[test]
 fn a_mapped_generated_parameter_shows_a_live_readout_beside_its_base() {
     let (project, _, _) = lfo_project(true);
-    let mut detail = build(&project, Some(TrackId(1)), None);
+    let mut detail = generated_list_detail(&project);
     let Detail::Devices(chain) = &mut detail else { panic!("expected the chain") };
     let gain = chain.devices[1].graph.as_mut().unwrap().parameters.iter_mut().find(|p| p.id == "gain").unwrap();
     gain.value = -6.0;
@@ -4328,7 +4418,7 @@ fn a_mapped_generated_parameter_shows_a_live_readout_beside_its_base() {
 fn clicking_a_mapped_parameter_in_a_generated_list_offers_delete() {
     use egui_kittest::kittest::Queryable;
     let (project, _, _) = lfo_project(true);
-    let detail = build(&project, Some(TrackId(1)), None);
+    let detail = generated_list_detail(&project);
     let mut harness = panel_harness_tall(detail, 300.0);
     harness.run();
     harness.get_by_label("Gain mapped by LFO").click();
@@ -4519,7 +4609,7 @@ fn the_lfo_panel_traces_the_live_engine_scope() {
 #[test]
 fn map_mode_marks_mapped_generated_parameters_until_exited() {
     let (project, source, _) = lfo_project(true);
-    let detail = build(&project, Some(TrackId(1)), None);
+    let detail = generated_list_detail(&project);
     let context = egui::Context::default();
     let rings = |context: &egui::Context| -> usize {
         let mut output = context.run_ui(
@@ -4561,7 +4651,7 @@ fn map_mode_marks_mapped_generated_parameters_until_exited() {
 fn clicking_a_mapped_parameter_in_map_mode_unmaps_without_remapping() {
     use egui_kittest::kittest::Queryable;
     let (project, _, _) = lfo_project(true);
-    let detail = build(&project, Some(TrackId(1)), None);
+    let detail = generated_list_detail(&project);
     let mut harness = panel_harness_tall(detail, 300.0);
     harness.run();
     harness.get_by_label("Map LFO slot 1").click();
@@ -4594,7 +4684,7 @@ fn clicking_a_mapped_parameter_in_map_mode_unmaps_without_remapping() {
 fn dragging_a_mapped_generated_knob_edits_its_base() {
     use egui_kittest::kittest::Queryable;
     let (project, _, _) = lfo_project(true);
-    let detail = build(&project, Some(TrackId(1)), None);
+    let detail = generated_list_detail(&project);
     let mut harness = egui_kittest::Harness::builder()
         .allow_missing_glyphs()
         .with_size(egui::vec2(1000.0, 300.0))
@@ -4994,7 +5084,7 @@ fn removing_the_armed_lfo_cancels_map_mode_even_when_another_takes_its_address()
 fn clicking_a_mapped_generated_parameter_releases_value_keys_so_arrows_do_not_edit() {
     use egui_kittest::kittest::Queryable;
     let (project, _, _) = lfo_project(true);
-    let detail = build(&project, Some(TrackId(1)), None);
+    let detail = generated_list_detail(&project);
     let mut harness = panel_harness_tall(detail, 300.0);
     harness.run();
     harness.get_by_label("Gain mapped by LFO").click();

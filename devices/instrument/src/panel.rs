@@ -37,7 +37,7 @@ button { image: none; background-color: transparent; color: #6b5543; border-colo
 button:hover { color: #34261d; }
 button[checked] { background-color: transparent; color: #34261d; border-color: #b8742f; }
 dropdown { background-color: transparent; color: #34261d; border-color: rgba(52, 38, 29, 0.35);
-  border-width: 0 0 1px 0; radius: 0; }
+  border-width: 0 0 1px 0; radius: 0; accent-color: #6b5543; }
 knob { color: #34261d; accent-color: #b8742f; }
 knob-ring { background-color: rgba(52, 38, 29, 0.14); }
 knob-pointer { color: #2a1c13; }
@@ -46,7 +46,10 @@ value { color: #34261d; accent-color: #8a5422; border-color: rgba(52, 38, 29, 0.
 waveform { color: #34261d; accent-color: #b8742f; background-color: rgba(52, 38, 29, 0.05);
   border-color: rgba(52, 38, 29, 0.22); }
 device-control { color: #34261d; accent-color: #b8742f; }
-popup { background-color: #efe4d2; color: #34261d; border-color: rgba(52, 38, 29, 0.3); }";
+popup { background-color: #efe4d2; color: #34261d; border-color: rgba(52, 38, 29, 0.3); }
+list-row[kind=\"menu\"] { background-color: transparent; color: #34261d; }
+list-row[kind=\"menu\"]:hover { background-color: #dfc5a0; }
+list-row[kind=\"menu\"][selected] { background-color: #8a5422; color: #fbf6ec; }";
 /// Espresso ink and the dark brass of values, for drawings that must not follow the theme.
 pub(super) const INK: [u8; 4] = [52, 38, 29, 255];
 pub(super) const VALUE: [u8; 4] = [138, 84, 34, 255];

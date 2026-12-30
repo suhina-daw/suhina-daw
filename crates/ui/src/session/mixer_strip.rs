@@ -1545,7 +1545,7 @@ fn pan_row(
     // Every frame of a drag sets the value, so it is heard while dragging, all in one gesture,
     // so the drag is one step (`ChannelControlDrag`, as the Arrangement's headers do).
     let mut committed = None;
-    let drag = widgets::drag_value(ui, &pan_response, &mut preview, column.pan, 0.01, 0.02, (-1.0, 1.0), 0.0);
+    let drag = widgets::drag_pan(ui, &pan_response, &mut preview, column.pan, widgets::DragAxis::Vertical);
     if !matches!(drag, Drag::None) {
         let frame = commands::ChannelControlDrag { track, control: commands::ChannelControl::Pan }.frame(drag);
         state.drag = frame.moving.map(|v| (track, Control::Pan, v));

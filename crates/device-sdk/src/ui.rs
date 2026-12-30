@@ -493,6 +493,9 @@ pub enum UiGesture {
     #[default]
     Drag,
     Position,
+    /// A one-axis slider. Clicking focuses it for typing. Dragging its full length moves
+    /// through the range, starting from the current value.
+    Slide,
     Toggle,
     Momentary,
     Menu,
@@ -1100,6 +1103,9 @@ impl DeviceUi {
             }
             if matches!(c.gesture, UiGesture::Expand(_)) && c.x.is_none() {
                 return Err(fail("an expand gesture binds X to the parameter it sets"));
+            }
+            if c.gesture == UiGesture::Slide && (c.x.is_some() == c.y.is_some() || c.widget.is_some()) {
+                return Err(fail("a slide gesture binds one axis and has no widget"));
             }
             if matches!(c.gesture, UiGesture::Draw(_)) && (c.y.is_none() || c.widget.is_some()) {
                 return Err(fail("a draw gesture binds Y and has no widget"));

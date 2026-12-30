@@ -1004,7 +1004,7 @@ fn chain_stack(
     actions: &mut Vec<Action>,
     places: &mut Vec<EditorPlace>,
 ) -> Picked {
-    let (area, shown, _) = with_ara_tabs(ui, painter, area, chain);
+    let (area, shown, ara_only) = with_ara_tabs(ui, painter, area, chain);
     let chain: &Chain = &shown;
     if chain.devices.is_empty() {
         hint(painter, area, &format!("No devices on {} yet", chain.name));
@@ -1022,7 +1022,8 @@ fn chain_stack(
                 let content = Rect::from_min_size(ui.max_rect().min, Vec2::new(area.width(), tall));
                 ui.allocate_rect(content, Sense::hover());
                 let painter = ui.painter().clone();
-                let (inner, used) = chain_stack_in(ui, &painter, content, area, chain, selected, actions, places);
+                let (inner, used) =
+                    chain_stack_in(ui, &painter, content, area, chain, selected, actions, places, ara_only);
                 picked = inner;
                 ui.data_mut(|d| d.insert_temp(tall_id, used));
             },
@@ -1044,8 +1045,8 @@ fn chain_stack_in(
     selected: &[(TrackId, DeviceAt)],
     actions: &mut Vec<Action>,
     places: &mut Vec<EditorPlace>,
+    ara_only: bool,
 ) -> (Picked, f32) {
-    let _ = painter;
     let _one_column = OneColumn::new();
     let scale = ui.ctx().pixels_per_point();
     let mut picked = Picked::default();
@@ -1054,6 +1055,7 @@ fn chain_stack_in(
     flattened(ui, chain.track, &chain.devices, &mut entries);
     let limited: Vec<Option<DeviceBox>> = entries.iter().map(|d| limited_list(ui, chain.track, d)).collect();
     let entries: Vec<&DeviceBox> = entries.iter().zip(&limited).map(|(d, l)| l.as_ref().unwrap_or(d)).collect();
+    let mut slots = Vec::new();
     for device in entries {
         crate::detail::macro_map::publish(ui.ctx(), chain.track, &device.at, &device.macros);
         // Folded (#1082): a strip across the stack, as tall as a header.
@@ -1061,6 +1063,9 @@ fn chain_stack_in(
             let lit = selected.iter().any(|(t, at)| *t == chain.track && *at == device.at);
             let [top, _, bottom, _] = strip_element(device, lit).enter().insets();
             let rect = Rect::from_min_size(Pos2::new(area.left(), y), Vec2::new(area.width(), ROW + top + bottom));
+            if device.at.top() {
+                slots.push((device.index, rect));
+            }
             y = rect.bottom() + 1.0;
             if rect.top() > visible.bottom() || rect.bottom() < visible.top() {
                 continue;
@@ -1082,6 +1087,9 @@ fn chain_stack_in(
                 Pos2::new(area.left(), y),
                 Vec2::new(area.width(), group_height(ui, chain.track, device, group, insets)),
             );
+            if device.at.top() {
+                slots.push((device.index, rect));
+            }
             y = rect.bottom() + 1.0;
             if rect.top() > visible.bottom() || rect.bottom() < visible.top() {
                 continue;
@@ -1112,6 +1120,9 @@ fn chain_stack_in(
         let right = sdk_viewport(device)
             .map_or(area.right(), |v| (area.left() + side_left + side_right + v[0] + PAD * 2.0).min(area.right()));
         let rect = Rect::from_min_max(Pos2::new(area.left(), y), Pos2::new(right, y + height));
+        if device.at.top() {
+            slots.push((device.index, rect));
+        }
         y = rect.bottom() + 1.0;
         if rect.top() > visible.bottom() || rect.bottom() < visible.top() {
             continue;
@@ -1132,6 +1143,29 @@ fn chain_stack_in(
             places.push(editor_place(ui, visible, content, editor, chain.track, device, origin));
         }
     }
+    let host_floor = ara_only.then(|| chain.devices.iter().map(|d| d.index.saturating_add(1)).max().unwrap_or(0));
+    let pass = ui.ctx().cumulative_pass_nr();
+    let list = crate::interaction::drop::DeviceSlots {
+        track: chain.track,
+        area: visible,
+        slots,
+        vertical: true,
+        pass,
+        host_floor,
+    };
+    let carrying = ui.data(|d| d.get_temp::<(TrackId, usize)>(Id::unique(crate::interaction::drop::DEVICE_CARRYING)));
+    if let Some((_, from)) = carrying.filter(|(track, _)| *track == chain.track)
+        && let Some(pointer) = ui.ctx().pointer_latest_pos().filter(|p| visible.contains(*p))
+        && let Some(to) = list.at_from(pointer, from)
+        && to != from
+        && to != from + 1
+        && let Some((_, last)) = list.slots.last()
+    {
+        let y = list.slots.iter().find(|(i, _)| *i == to).map_or(last.bottom(), |(_, rect)| rect.top());
+        let color = crate::kit::element::DROP_TARGET.attribute("kind", "insert").look().color();
+        painter.with_clip_rect(visible).hline(visible.x_range(), y, egui::Stroke::new(2.0, color));
+    }
+    crate::interaction::drop::note_device_slots(ui.ctx(), list);
     (picked, y - area.top())
 }
 

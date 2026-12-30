@@ -831,7 +831,7 @@ fn a_preset_file_is_read_by_the_devices_format_and_the_files_first_bytes() {
     use suhina_plugins::{vst2, vstpreset};
     const ID: &str = "0123456789ABCDEF0123456789ABCDEF";
     let vst3 = DeviceKind::Vst3 { id: ID.to_ascii_lowercase() };
-    let vst2_device = DeviceKind::Vst2 { id: 7 };
+    let vst2_device = DeviceKind::Vst2 { id: 7, inputs: None };
     let own = vstpreset::write(ID, b"component", Some(b"controller")).unwrap();
     let other = vstpreset::write("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", b"component", None).unwrap();
     let header = vst2::Preset {
@@ -884,7 +884,13 @@ fn mapped_project() -> Project {
     plugin.params.push(DeviceParam::new("0", 0.25));
     plugin.params.push(DeviceParam::new("1", 0.25));
     let mut group = DeviceGroup::with_branches(vec![Branch { devices: vec![plugin], ..Branch::new("A") }]);
-    group.macros[0].mappings.push(MacroMapping { device: MappedDevice::Nth(0), param: "0".into(), min: 0.0, max: 1.0 });
+    group.macros[0].mappings.push(MacroMapping {
+        device: MappedDevice::Nth(0),
+        param: "0".into(),
+        min: 0.0,
+        max: 1.0,
+        legacy_controls: false,
+    });
     project.channels[0].devices.push(Device::group("Rack", group));
     project
 }

@@ -6,6 +6,50 @@
 use super::*;
 use crate::kit::time_axis::{ARRANGEMENT_BEAT_WIDTHS, clamp_beat_width};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum RowClick {
+    // Includes signature handles. Only a stopped click saves a start marker to restore.
+    Ruler(Option<f64>),
+    Brace,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum PreviousClick {
+    Earlier(RowClick),
+    // egui gives the widget one clicked response for the whole frame. Check both
+    // releases against the control before treating that response as a pair.
+    ThisFrame { first: Pos2, second: Pos2 },
+}
+
+impl ArrangementViewState {
+    pub(super) fn take_row_click(&mut self, ui: &Ui) -> Option<PreviousClick> {
+        if !ui.input(|i| i.pointer.any_click()) {
+            return None;
+        }
+        let previous = self.row_click.take();
+        let (delay, reach) =
+            ui.ctx().options(|o| (o.input_options.max_double_click_delay, o.input_options.max_click_dist));
+        ui.input(|i| {
+            let mut releases = i.events.iter().rev().filter_map(|event| match event {
+                egui::Event::PointerButton { pos, button, pressed: false, .. } => Some((*button, *pos)),
+                _ => None,
+            });
+            let primary = egui::PointerButton::Primary;
+            let (button, second) = releases.next()?;
+            if button != primary {
+                return None;
+            }
+            if let Some((button, first)) = releases.next() {
+                let pair = i.pointer.button_double_clicked(primary) || i.pointer.button_triple_clicked(primary);
+                return (pair && button == primary && first.distance(second) < reach)
+                    .then_some(PreviousClick::ThisFrame { first, second });
+            }
+            let (target, pos, then) = previous?;
+            (i.time - then < delay && pos.distance(second) < reach).then_some(PreviousClick::Earlier(target))
+        })
+    }
+}
+
 /// What a drag in the loop brace row changes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum LoopGrab {
@@ -160,6 +204,9 @@ pub struct ArrangementViewState {
     /// The tracks whose rows are returns: their height starts from the return setting and is
     /// stored apart from the ordinary lanes' default height.
     pub(super) return_tracks: HashSet<TrackId>,
+    /// How far the return rows are scrolled down, in points, where a short view has no room for all
+    /// of them above Main's row (#1798).
+    pub(super) returns_scroll: f32,
     /// The Arrangement's own grid, which its lines are drawn from and clips, fades, points and
     /// ruler clicks snap to: adaptive or fixed, triplets, snap on or off, as the piano roll's.
     /// It is apart from the control bar's launch quantisation.
@@ -373,6 +420,7 @@ pub struct ArrangementViewState {
     pub automation: LanesState,
     /// The beat a right-click on the ruler or the marker row would add a marker at.
     pub(super) marker_menu_beat: f64,
+    pub(super) row_click: Option<(RowClick, Pos2, f64)>,
     /// The beat of that right-click as it was, not snapped to the grid: the bar line nearest it
     /// is the one its time-signature entries are for.
     pub(super) signature_menu_beat: f64,
@@ -388,6 +436,7 @@ impl Default for ArrangementViewState {
             viewport_width: 0.0,
             fit_beat_width: 0.0,
             return_tracks: HashSet::new(),
+            returns_scroll: 0.0,
             beat_width: DEFAULT_BEAT_WIDTH,
             clip_parts: ClipPartsCache::default(),
             in_lane: false,
@@ -473,6 +522,7 @@ impl Default for ArrangementViewState {
             open_devices: None,
             automation: LanesState::default(),
             marker_menu_beat: 0.0,
+            row_click: None,
             signature_menu_beat: 0.0,
             marker_name: None,
         }

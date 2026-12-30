@@ -37,6 +37,60 @@ fn parameter(h: &Harness<'_, App>, name: &str) -> f64 {
         })
 }
 
+/// The panel supplies its own ivory popup even in a dark theme. Check the actual menu
+/// text against the last solid fill behind it, including the hover and selection highlights.
+#[test]
+fn instrument_body_menu_is_readable_without_hovering() {
+    fn collect<'a>(shape: &'a egui::Shape, shapes: &mut Vec<&'a egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(parts) => parts.iter().for_each(|part| collect(part, shapes)),
+            _ => shapes.push(shape),
+        }
+    }
+
+    for theme in ["suhina-studio", "suhina-studio@blue", "suhina-studio@light"] {
+        let mut h = editor();
+        let ctx = h.ctx.clone();
+        h.state_mut().use_theme(&ctx, theme);
+        h.run_steps(4);
+        h.get_by_label("Body").click();
+        h.run_steps(8);
+        h.get_by_label("Marimba bar").hover();
+        h.run_steps(4);
+
+        let mut shapes = Vec::new();
+        for shape in &h.output().shapes {
+            collect(&shape.shape, &mut shapes);
+        }
+        let background = |label: &str| {
+            let row = h.get_by_label(label).rect();
+            let mut fill = None;
+            for shape in &shapes {
+                match shape {
+                    egui::Shape::Rect(r) if r.rect.contains(row.center()) && r.fill.is_opaque() => fill = Some(r.fill),
+                    egui::Shape::Text(t)
+                        if t.galley.text() == label && row.contains(t.visual_bounding_rect().center()) =>
+                    {
+                        let ink = t.galley.job.sections[0].format.color;
+                        let fill = fill.expect("a solid background behind the menu row");
+                        let contrast = crate::kit::theme::text_contrast(ink, fill);
+                        assert!(contrast >= 4.5, "{theme} {label}: {ink:?} on {fill:?} has contrast {contrast}");
+                        return fill;
+                    }
+                    _ => {}
+                }
+            }
+            panic!("{theme}: missing menu text for {label} in {row:?}");
+        };
+        let plain = background("Kalimba tine");
+        let hovered = background("Marimba bar");
+        let selected = background("Struck");
+        assert_ne!(plain, hovered);
+        assert_ne!(plain, selected);
+        assert_ne!(hovered, selected);
+    }
+}
+
 #[test]
 fn instrument_editor_pages_are_keyboard_accessible_view_state() {
     let mut h = editor();

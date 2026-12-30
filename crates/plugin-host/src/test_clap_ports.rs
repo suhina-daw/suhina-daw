@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A CLAP plug-in built into the host for tests (`test:clap-ports`) whose audio is laid out
-//! like a modular rack's: a main input and a main output of [`MAIN_CHANNELS`] channels each,
+//! like a modular rack's: a main input and a main output of eight channels each,
 //! and a stereo side input and output that are not main. It copies each input port to the
-//! output port of the same index, channel by channel.
+//! output port of the same index, channel by channel. `test:clap-mono` has mono main ports.
 //!
 //! Like such plug-ins it reads every channel of every port it declared, so it refuses a block
 //! whose ports are not laid out as it said (an error, not a crash): a host must give each port
@@ -15,60 +15,57 @@ use clack_extensions::audio_ports::{
 };
 use clack_plugin::prelude::*;
 
-/// Channels of the main input and of the main output.
-pub(crate) const MAIN_CHANNELS: u32 = 8;
-/// Channels of the side input and of the side output.
-const SIDE_CHANNELS: u32 = 2;
+pub(crate) type Entry = SinglePluginEntry<TestPorts<8>>;
+pub(crate) type MonoEntry = SinglePluginEntry<TestPorts<1>>;
 
-pub(crate) type Entry = SinglePluginEntry<TestPorts>;
-
-pub(crate) struct TestPorts;
+pub(crate) struct TestPorts<const MAIN: u32>;
 
 pub(crate) struct PortsShared;
 
 impl PluginShared<'_> for PortsShared {}
 
-pub(crate) struct PortsMainThread;
+impl<const MAIN: u32> PluginMainThread<'_, PortsShared> for TestPorts<MAIN> {}
 
-impl PluginMainThread<'_, PortsShared> for PortsMainThread {}
-
-impl Plugin for TestPorts {
-    type AudioProcessor<'a> = PortsProcessor;
+impl<const MAIN: u32> Plugin for TestPorts<MAIN> {
+    type AudioProcessor<'a> = Self;
     type Shared<'a> = PortsShared;
-    type MainThread<'a> = PortsMainThread;
+    type MainThread<'a> = Self;
 
     fn declare_extensions(builder: &mut PluginExtensions<Self>, _shared: Option<&PortsShared>) {
         builder.register::<PluginAudioPorts>();
     }
 }
 
-impl DefaultPluginFactory for TestPorts {
+impl<const MAIN: u32> DefaultPluginFactory for TestPorts<MAIN> {
     fn get_descriptor() -> PluginDescriptor {
-        PluginDescriptor::new("org.suhina.test.ports", "Suhina Test Ports")
+        if MAIN == 1 {
+            PluginDescriptor::new("org.suhina.test.mono", "Suhina Test Mono")
+        } else {
+            PluginDescriptor::new("org.suhina.test.ports", "Suhina Test Ports")
+        }
     }
 
     fn new_shared(_host: HostSharedHandle<'_>) -> Result<PortsShared, PluginError> {
         Ok(PortsShared)
     }
 
-    fn new_main_thread<'a>(
-        _host: HostMainThreadHandle<'a>,
-        _shared: &'a PortsShared,
-    ) -> Result<PortsMainThread, PluginError> {
-        Ok(PortsMainThread)
+    fn new_main_thread<'a>(_host: HostMainThreadHandle<'a>, _shared: &'a PortsShared) -> Result<Self, PluginError> {
+        Ok(Self)
     }
 }
 
-/// The channels of each port, for inputs and outputs alike.
-const DECLARED: [u32; 2] = [MAIN_CHANNELS, SIDE_CHANNELS];
+impl<const MAIN: u32> TestPorts<MAIN> {
+    /// Main and side channels, for inputs and outputs alike.
+    const DECLARED: [u32; 2] = [MAIN, 2];
+}
 
-impl PluginAudioPortsImpl for PortsMainThread {
+impl<const MAIN: u32> PluginAudioPortsImpl for TestPorts<MAIN> {
     fn count(&self, _is_input: bool) -> u32 {
-        DECLARED.len() as u32
+        Self::DECLARED.len() as u32
     }
 
     fn get(&self, index: u32, is_input: bool, writer: &mut AudioPortInfoWriter) {
-        let Some(&channel_count) = DECLARED.get(index as usize) else { return };
+        let Some(&channel_count) = Self::DECLARED.get(index as usize) else { return };
         let main = index == 0;
         writer.set(&AudioPortInfo {
             id: ClapId::new(index),
@@ -80,18 +77,20 @@ impl PluginAudioPortsImpl for PortsMainThread {
             },
             channel_count,
             flags: if main { AudioPortFlags::IS_MAIN } else { AudioPortFlags::empty() },
-            port_type: (!main).then_some(AudioPortType::STEREO),
+            port_type: match channel_count {
+                1 => Some(AudioPortType::MONO),
+                2 => Some(AudioPortType::STEREO),
+                _ => None,
+            },
             in_place_pair: None,
         });
     }
 }
 
-pub(crate) struct PortsProcessor;
-
-impl<'a> PluginAudioProcessor<'a, PortsShared, PortsMainThread> for PortsProcessor {
+impl<'a, const MAIN: u32> PluginAudioProcessor<'a, PortsShared, TestPorts<MAIN>> for TestPorts<MAIN> {
     fn activate(
         _host: HostAudioProcessorHandle<'a>,
-        _main_thread: &PortsMainThread,
+        _main_thread: &TestPorts<MAIN>,
         _shared: &'a PortsShared,
         _config: PluginAudioConfiguration,
     ) -> Result<Self, PluginError> {
@@ -99,8 +98,8 @@ impl<'a> PluginAudioProcessor<'a, PortsShared, PortsMainThread> for PortsProcess
     }
 
     fn process(&mut self, _process: Process, mut audio: Audio, _events: Events) -> Result<ProcessStatus, PluginError> {
-        let inputs = audio.input_ports_infos().map(|p| p.channel_count()).eq(DECLARED);
-        let outputs = audio.output_ports_infos().map(|p| p.channel_count()).eq(DECLARED);
+        let inputs = audio.input_ports_infos().map(|p| p.channel_count()).eq(Self::DECLARED);
+        let outputs = audio.output_ports_infos().map(|p| p.channel_count()).eq(Self::DECLARED);
         if !inputs || !outputs {
             return Err(PluginError::Message("the ports are not laid out as declared"));
         }

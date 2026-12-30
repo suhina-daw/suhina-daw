@@ -103,7 +103,7 @@ pub fn clamp_device_slot(to: usize, from: usize, host_floor: Option<usize>) -> u
 pub fn note_device_slots(ctx: &egui::Context, list: DeviceSlots) {
     ctx.data_mut(|d| {
         let lists = d.get_temp_mut_or_default::<Vec<DeviceSlots>>(egui::Id::unique(DEVICE_SLOTS));
-        lists.retain(|l| l.pass == list.pass && !(l.track == list.track && l.vertical == list.vertical));
+        lists.retain(|l| l.pass == list.pass && !(l.track == list.track && l.area == list.area));
         lists.push(list);
     });
 }
@@ -197,6 +197,8 @@ pub enum DropTarget {
     /// The detail area showing a track's devices: a sample dropped there on a MIDI track with no
     /// devices becomes a Sampler playing it; elsewhere it is a clip.
     Chain(TrackId),
+    /// A gap between top-level panels or mixer rows, before the device at this index.
+    Insert { track: TrackId, position: usize },
     /// The empty space after the tracks: new tracks, at a beat (Arrangement) or from a scene
     /// (Session).
     NewTracks { beat: Option<f64>, scene: Option<usize> },
@@ -482,6 +484,7 @@ pub fn plan(
                 label.push(spread(&count, files.len(), separate, &track_name(*track)));
             }
             DropTarget::Track(_)
+            | DropTarget::Insert { .. }
             | DropTarget::Chain(_)
             | DropTarget::Sampler { .. }
             | DropTarget::Pad { .. }
@@ -505,7 +508,7 @@ pub fn plan(
         }
         commands.push(("clip.addFiles", params));
     }
-    for device in devices {
+    for (offset, device) in devices.into_iter().enumerate() {
         let item = device.item()?;
         let mut params = json!({});
         let id: &'static str = match (&item, &target) {
@@ -544,11 +547,15 @@ pub fn plan(
             DropTarget::Lane { track, .. }
             | DropTarget::Slot { track, .. }
             | DropTarget::Track(track)
+            | DropTarget::Insert { track, .. }
             | DropTarget::Chain(track)
             | DropTarget::Sampler { track, .. }
             | DropTarget::Pad { track, .. }
             | DropTarget::InstrumentFit { track, .. } => {
                 params["track"] = json!(track.0);
+                if let DropTarget::Insert { position, .. } = &target {
+                    params["position"] = json!(position + offset);
+                }
                 commands.push((id, params));
                 label.push(format!("Add {} to {}", device.name, track_name(*track)));
             }

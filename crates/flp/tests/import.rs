@@ -764,7 +764,7 @@ fn wrapped_instruments_keep_their_identity_and_host_state() {
                 device.extensions.0.iter().any(|e| e.key == "Vst3ControllerState" && e.data == b"authored controller")
             );
         } else {
-            assert_eq!(device.kind, DeviceKind::Vst2 { id: 0x12345678 });
+            assert_eq!(device.kind, DeviceKind::Vst2 { id: 0x12345678, inputs: None });
             let state = device.state.as_deref().unwrap();
             assert_eq!(&state[..4], b"CcnK");
             assert_eq!(&state[8..12], b"FBCh");

@@ -307,6 +307,15 @@ fn home_folder(home: Option<OsString>, profile: Option<OsString>) -> Option<OsSt
     if cfg!(windows) { home.or(profile.filter(|value| !value.is_empty())) } else { home }
 }
 
+/// Counts for the scan status in Settings, including plug-ins switched off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScanSummary {
+    pub found: usize,
+    pub disabled: usize,
+    pub failed: usize,
+    pub incompatible: usize,
+}
+
 /// The folders the user added and the catalog, loaded from the settings folder on first use.
 #[derive(Debug, Clone)]
 pub struct Library {
@@ -678,6 +687,24 @@ impl Library {
         }
         self.save(CATALOG_FILE, &self.catalog.to_json())?;
         Ok(true)
+    }
+
+    /// Count only visible catalog entries, without building the manager's rows or
+    /// checking preset compatibility. A saved switch for a missing plug-in does not count.
+    pub fn scan_summary(&mut self) -> ScanSummary {
+        self.load();
+        let mut summary = ScanSummary {
+            failed: self.catalog.failed().count(),
+            incompatible: self.catalog.incompatible().count(),
+            ..ScanSummary::default()
+        };
+        for plugin in self.catalog.plugins() {
+            summary.found += 1;
+            if !self.disabled.is_empty() && self.disabled.contains(&plugin.spec()) {
+                summary.disabled += 1;
+            }
+        }
+        summary
     }
 
     /// What the last scan found.

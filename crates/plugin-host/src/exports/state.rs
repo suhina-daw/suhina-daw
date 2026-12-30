@@ -13,7 +13,10 @@ pub fn save(parameters: &Parameters) -> Vec<u8> {
     bytes.extend_from_slice(&(parameters.info.params.len() as u32).to_le_bytes());
     for (index, parameter) in parameters.info.params.iter().enumerate() {
         write_id(&mut bytes, &parameter.id);
-        bytes.extend_from_slice(&parameters.value(index).unwrap_or(parameter.default).to_le_bytes());
+        // Host-facing plain values: for the bowed-string controls whose range changed, these are
+        // the old choices, so a state written here is still read correctly by an older binary.
+        let value = parameters.host_value(index).unwrap_or_else(|| super::host_default(&parameters.info.id, parameter));
+        bytes.extend_from_slice(&value.to_le_bytes());
     }
     bytes
 }

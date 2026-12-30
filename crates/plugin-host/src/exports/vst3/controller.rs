@@ -45,11 +45,12 @@ impl IEditControllerTrait for Controller {
         wide(&parameter.name, &mut info.title);
         wide(&parameter.name, &mut info.shortTitle);
         wide("", &mut info.units);
-        info.stepCount = match parameter.kind {
-            ParamKind::Continuous(_) => 0,
-            _ => (parameter.max - parameter.min).max(1.0) as i32,
-        };
-        info.defaultNormalizedValue = parameter.to_normalized(parameter.default);
+        info.stepCount = host_steps(&self.parameters.info.id, parameter);
+        info.defaultNormalizedValue = host_normalized_from_plain(
+            &self.parameters.info.id,
+            parameter,
+            host_default(&self.parameters.info.id, parameter),
+        );
         info.unitId = 0;
         info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate as int32;
         kResultOk
@@ -60,7 +61,12 @@ impl IEditControllerTrait for Controller {
         };
         // SAFETY: the host supplies one writable 128-character array or null.
         let Some(output) = (unsafe { output.as_mut() }) else { return kInvalidArgument };
-        let value = parameter.from_normalized(value);
+        let host_plain = host_plain_from_normalized(&self.parameters.info.id, parameter, value);
+        if let Some(label) = suhina_model::string_legacy_label(&self.parameters.info.id, &parameter.id, host_plain) {
+            wide(label, output);
+            return kResultOk;
+        }
+        let value = device_from_host_normalized(&self.parameters.info.id, parameter, value);
         match &parameter.kind {
             ParamKind::Choice(choices) => wide(choices.get(value as usize).unwrap_or(""), output),
             _ => wide(&format!("{value:.3}"), output),
@@ -90,32 +96,32 @@ impl IEditControllerTrait for Controller {
         if !plain.is_finite() {
             return kResultFalse;
         }
-        *value = parameter.to_normalized(plain);
+        *value = host_normalized_from_plain(&self.parameters.info.id, parameter, plain);
         kResultOk
     }
     unsafe fn normalizedParamToPlain(&self, id: u32, value: f64) -> f64 {
         self.parameters
             .index(id)
             .and_then(|index| self.parameters.info.params.get(index))
-            .map(|parameter| parameter.from_normalized(value))
+            .map(|parameter| host_plain_from_normalized(&self.parameters.info.id, parameter, value))
             .unwrap_or(0.0)
     }
     unsafe fn plainParamToNormalized(&self, id: u32, value: f64) -> f64 {
         self.parameters
             .index(id)
             .and_then(|index| self.parameters.info.params.get(index))
-            .map(|parameter| parameter.to_normalized(value))
+            .map(|parameter| host_normalized_from_plain(&self.parameters.info.id, parameter, value))
             .unwrap_or(0.0)
     }
     unsafe fn getParamNormalized(&self, id: u32) -> f64 {
         self.parameters
             .index(id)
             .and_then(|index| {
-                self.parameters
-                    .info
-                    .params
-                    .get(index)
-                    .and_then(|parameter| self.parameters.value(index).map(|value| parameter.to_normalized(value)))
+                self.parameters.info.params.get(index).and_then(|parameter| {
+                    self.parameters
+                        .host_value(index)
+                        .map(|value| host_normalized_from_plain(&self.parameters.info.id, parameter, value))
+                })
             })
             .unwrap_or(0.0)
     }
@@ -123,7 +129,8 @@ impl IEditControllerTrait for Controller {
         let Some(parameter) = self.parameters.index(id).and_then(|index| self.parameters.info.params.get(index)) else {
             return kInvalidArgument;
         };
-        self.parameters.control_set(id, parameter.from_normalized(value));
+        let host_plain = host_plain_from_normalized(&self.parameters.info.id, parameter, value);
+        self.parameters.control_set_host(id, host_plain);
         kResultOk
     }
     unsafe fn setComponentHandler(&self, _handler: *mut IComponentHandler) -> tresult {
