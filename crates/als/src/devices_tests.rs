@@ -708,6 +708,61 @@ fn multiband_dynamics_holds_ratios_in_range() {
     assert_eq!(param(&params, "midBelowSlope"), 0.0);
 }
 
+/// Live's Drum Buss (`DrumBuss`) with every value away from its default: fractions pass
+/// through, the linear gains become decibels held in our ranges, and the drive type is a step.
+#[test]
+fn drum_buss_takes_every_stored_value() {
+    let xml = [
+        manual_xml("InputTrim", "0.2511886358"),
+        manual_xml("EnableCompression", "true"),
+        manual_xml("DriveType", "1"),
+        manual_xml("DriveAmount", "0.75"),
+        manual_xml("CrunchAmount", "0.4"),
+        manual_xml("DampingFrequency", "2000"),
+        manual_xml("TransientShaping", "-0.5"),
+        manual_xml("BoomAmount", "0.8"),
+        manual_xml("BoomFrequency", "63"),
+        manual_xml("BoomDecay", "0.25"),
+        manual_xml("BoomAudition", "true"),
+        manual_xml("DryWet", "0.6"),
+        manual_xml("OutputGain", "1.99526238"),
+    ]
+    .concat();
+    let (id, params, warnings) = mapped("DrumBuss", &xml);
+    assert_eq!(id, "drum-enhancer");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(params.len(), 13);
+    let near = |id: &str, expected: f64| {
+        let got = param(&params, id);
+        assert!((got - expected).abs() < 1e-4, "{id}: {got} against {expected}");
+    };
+    near("trim", -12.0);
+    near("comp", 1.0);
+    near("driveType", 1.0);
+    near("drive", 0.75);
+    near("crunch", 0.4);
+    near("damp", 2000.0);
+    near("transients", -0.5);
+    near("boom", 0.8);
+    near("boomFrequency", 63.0);
+    near("boomDecay", 0.25);
+    near("boomAudition", 1.0);
+    near("mix", 0.6);
+    near("output", 3.0);
+}
+
+/// Silent or too loud stored gains are held at our ends, and a drive type outside its list is
+/// left at the default with a warning.
+#[test]
+fn drum_buss_holds_gains_and_checks_drive_type() {
+    let xml = [manual_xml("InputTrim", "5"), manual_xml("OutputGain", "0"), manual_xml("DriveType", "7")].concat();
+    let (_, params, warnings) = mapped("DrumBuss", &xml);
+    assert_eq!(param(&params, "trim"), 0.0);
+    assert_eq!(param(&params, "output"), -40.0);
+    assert!(params.iter().all(|p| p.id != "driveType"), "{params:?}");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+}
+
 /// More than the interaction limit holds every automated target back without probing pairs.
 #[test]
 fn automated_parameters_above_the_limit_are_all_held_back() {

@@ -2400,8 +2400,22 @@ fn paint_scaled(
     scale: Vec2,
     center: Option<Rect>,
     live: bool,
+    control_color: Option<Color32>,
 ) {
     let color = |c: [u8; 4]| tokens.color(c);
+    // A transparent drawing stays transparent even when a theme gives its element a text color.
+    // Palette and device tokens keep their meaning under an inherited panel color; a theme rule
+    // on the control itself still overrides them.
+    let ink = |c: [u8; 4]| {
+        let token = color(c);
+        if token.a() == 0 {
+            token
+        } else if c[0] == 3 && (c[1] == 0 || c[1] == 1) {
+            el.look().own_color().or(control_color).unwrap_or(token)
+        } else {
+            el.color_or(token)
+        }
+    };
     let weight = scale.x.min(scale.y);
     let lookup = |id: &str, norm: bool, log: bool| {
         if live { values.read_live(id, norm, log) } else { values.read(id, norm, log) }
@@ -2460,6 +2474,7 @@ fn paint_scaled(
                 painter.add(egui::Shape::line(points, Stroke::new(*width * weight, color(*c))));
             }
             Draw::Text { position, text, color: c, size, parameter, decimals, align, format } => {
+                let ink = ink(*c);
                 let label = parameter.as_ref().and_then(|id| values.get(id)).map_or_else(
                     || text.clone(),
                     |p| {
@@ -2497,7 +2512,6 @@ fn paint_scaled(
                     },
                 );
                 let mut position = point(position);
-                let ink = el.color_or(color(*c));
                 let mut font = scaled_font(*size, weight);
                 let mut galley = painter.layout_no_wrap(label.clone(), font.clone(), ink);
                 if parameter.is_some() {
@@ -2520,16 +2534,26 @@ fn paint_scaled(
                     position.y = cap_centered_top(painter, &font, center);
                 }
                 let offset = if *align == TextAlign::Center { Vec2::new(galley.size().x / 2., 0.) } else { Vec2::ZERO };
-                crate::kit::widgets::paint_text(painter, position - offset, galley, ink);
+                if ink.a() == 0 {
+                    // Keep the transparent text shape for layout of a hidden bound readout, without
+                    // letting an inherited text-shadow paint it.
+                    painter.galley(position - offset, galley, ink);
+                } else {
+                    crate::kit::widgets::paint_text(painter, position - offset, galley, ink);
+                }
             }
             Draw::Value { position, value: number, prefix, suffix, color: c, size, decimals, align } => {
+                let ink = ink(*c);
                 let label = format!("{prefix}{}{suffix}", fixed(number.number(&lookup), *decimals));
-                let ink = el.color_or(color(*c));
                 let font = scaled_font(*size, weight);
                 let galley = painter.layout_no_wrap(label, font, ink);
                 let position = point(position);
                 let offset = if *align == TextAlign::Center { Vec2::new(galley.size().x / 2., 0.) } else { Vec2::ZERO };
-                crate::kit::widgets::paint_text(painter, position - offset, galley, ink);
+                if ink.a() == 0 {
+                    painter.galley(position - offset, galley, ink);
+                } else {
+                    crate::kit::widgets::paint_text(painter, position - offset, galley, ink);
+                }
             }
             Draw::Plot { from, to, top, bottom, samples, y, color: c, width } => {
                 let (from, to) = (value(from), value(to));
@@ -2679,6 +2703,7 @@ fn paint_control(
     tokens: &Tokens,
     response: Option<&egui::Response>,
     accent_on: bool,
+    control_color: Option<Color32>,
 ) {
     let class = control_class(control);
     let element = crate::kit::element::named(class).unwrap_or(crate::kit::element::DEVICE_CONTROL);
@@ -2782,6 +2807,7 @@ fn paint_control(
                         scale,
                         None,
                         live,
+                        control_color,
                     );
                     continue;
                 }
@@ -2857,6 +2883,7 @@ fn paint_control(
             scale,
             label_box,
             live,
+            control_color,
         );
         if !knob_effects
             && matches!(draw, Draw::Circle { .. })
@@ -3257,7 +3284,7 @@ pub(crate) fn show_scaled(
     if canvas.animate_when.as_ref().is_some_and(|v| v.evaluate(&|id, norm, log| values.read(id, norm, log)) > 0.0) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     }
-    paint_scaled(&painter, &panel, &canvas.layers, rect.min, &values, &loaded, &tokens, stretch, None, true);
+    paint_scaled(&painter, &panel, &canvas.layers, rect.min, &values, &loaded, &tokens, stretch, None, true, None);
     let sample_panel = canvas.controls.iter().any(|c| matches!(c.widget, Some(Widget::SampleWaveform)));
     let reduction = canvas.size[1] - fitted_size(canvas, rect.height()).y;
     let stroke_id = ui.scope_id().with(("sd-draw", track.0, device));
@@ -3294,6 +3321,7 @@ pub(crate) fn show_scaled(
             Some(_) => crate::kit::element::DEVICE_CONTROL.id(&control.id).attribute("inactive", "").enter(),
             None => crate::kit::element::DEVICE_CONTROL.id(&control.id).enter(),
         };
+        let control_color = control_scope.look().own_color();
         // The sheet's `device-control[inactive] { opacity }` (the base sheet's 0.45), or that.
         let opacity = if inactive.is_some() {
             match control_scope
@@ -3371,6 +3399,7 @@ pub(crate) fn show_scaled(
                 &tokens,
                 None,
                 canvas.accent_on,
+                control_color,
             );
             super::lfo_modulation::paint_target_frame(&field, bounds, accent);
             super::lfo_modulation::target_click(
@@ -3431,6 +3460,7 @@ pub(crate) fn show_scaled(
                 &tokens,
                 None,
                 canvas.accent_on,
+                control_color,
             );
             let status =
                 position.map_or_else(|| "not mapped".to_owned(), |index| format!("controller dial {}", index + 1));
@@ -3716,6 +3746,7 @@ pub(crate) fn show_scaled(
                 &tokens,
                 Some(&response),
                 canvas.accent_on,
+                control_color,
             );
             let Some((binding, p)) = control
                 .y
@@ -3811,6 +3842,7 @@ pub(crate) fn show_scaled(
                 &tokens,
                 Some(&response),
                 canvas.accent_on,
+                control_color,
             );
             if response.clicked() {
                 response.request_focus();
@@ -3859,6 +3891,7 @@ pub(crate) fn show_scaled(
                 &tokens,
                 Some(&response),
                 canvas.accent_on,
+                control_color,
             );
             let from = actions.len();
             if response.clicked() {
@@ -3892,6 +3925,7 @@ pub(crate) fn show_scaled(
                 &tokens,
                 Some(&response),
                 canvas.accent_on,
+                control_color,
             );
             if response.clicked() {
                 actions.push(Action::new("device.randomize", json!({ "track": track.0, "device": at.value() })));
@@ -3914,6 +3948,7 @@ pub(crate) fn show_scaled(
                 &tokens,
                 Some(&response),
                 canvas.accent_on,
+                control_color,
             );
             if response.clicked()
                 && let Some(preset) = canvas.presets.get(usize::from(index))
@@ -3947,6 +3982,7 @@ pub(crate) fn show_scaled(
                 &tokens,
                 None,
                 canvas.accent_on,
+                control_color,
             );
             continue;
         }
@@ -4106,6 +4142,7 @@ pub(crate) fn show_scaled(
             &tokens,
             Some(&response),
             canvas.accent_on,
+            control_color,
         );
         let mapped_click =
             !mapped_targets.is_empty() && response.clicked() && !response.dragged() && !response.double_clicked();

@@ -95,6 +95,7 @@ exists in `devices/`, passes its tests and runs in track chains.
 | reverb: algorithmic, early reflections, damped feedback delay network, chorus, freeze | own | done |
 | convolution reverb | own convolution | planned |
 | saturator: eight curves, Color filters and their inverse, post clip, waveshaper, dry/wet | own, oversampled | done |
+| Drum Enhancer: input trim, fixed compressor, three Drive types with fixed tone curve and Hard's bass lift, Crunch, Damp, transient shaper, Boom resonator with Decay and Audition, dry/wet and output; imported from Live Sets ([spec](docs/spec/drum-enhancer.md)) | own, no oversampling | done |
 | multi-stage saturation | own, oversampled | planned |
 | EQ: up to 24 bands of eight types (cuts of 6 to 96 dB/octave, tilt shelf and flat tilt among them), each placed Stereo, Left, Right, Mid or Side and Static, Dynamic or Spectral, Scale, Adaptive Q | own (`dsp` state-variable filters) | done, with Dynamic and Spectral bands (three ways of making the cuts), Audition, draw mode, typed values, the band column, the response display, its analyser (input, output and another EQ's spectrum), a band list, an expanded strip and eight stock presets |
 | filter | own (`dsp` filters) | planned |
