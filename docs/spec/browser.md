@@ -357,7 +357,8 @@ sends the window no pointer moves during such a drag, the pointer is read from t
 note track. An empty track takes the first file's kind. On the header, lane or slot of a track
 already holding clips, a file of the other kind refuses the whole drop (#945). Both the browser
 and the file manager show a refusal instead of an outline, leave the project unchanged and
-give the same explanation on release. Adding with Enter follows the placement below.
+give the same explanation on release. A Stems file creates its own group, so it can land
+after an occupied track of either kind. Adding with Enter follows the placement below.
 
 **The empty area** is the space right of the last track in the Launcher (above the scenes, or
 in the scene row dropped on) and the space under the last lane in the Arrangement (at the

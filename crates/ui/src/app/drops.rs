@@ -661,7 +661,7 @@ impl App {
         };
         let session = self.session()?;
         let t = session.project().track(track)?;
-        let samples = items.iter().any(|i| i.kind == crate::interaction::drop::ItemKind::Sample);
+        let samples = items.iter().any(|i| i.kind == drop::ItemKind::Sample && !drop::is_stems(i));
         let midi = items.iter().any(|i| i.kind == crate::interaction::drop::ItemKind::Midi);
         let other = drop::incompatible_files(t.content, samples, midi);
         (other && !session.track_is_empty(track)).then(|| {
@@ -1526,7 +1526,26 @@ impl App {
             return Some(plan);
         }
         let stack = self.settings.sample_stacking || self.settings.midi_stacking;
+        let stems_label = if !items.is_empty() && items.iter().all(drop::is_stems) {
+            let groups = if items.len() == 1 { "a group".to_string() } else { format!("{} groups", items.len()) };
+            match &target {
+                DropTarget::Lane { track, .. } | DropTarget::Slot { track, .. } => {
+                    let group = project
+                        .channel_of_track(*track)
+                        .is_some_and(|c| c.role == suhina_engine::model::ChannelRole::Submix);
+                    let place = if group { "in" } else { "after" };
+                    Some(format!("Add {groups} {place} {}", name(*track)))
+                }
+                DropTarget::NewTracks { .. } => Some(format!("Add {groups}")),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let mut plan = drop::plan(items, target, separate, self.settings.warp_mode.param(), stack, &name)?;
+        if let Some(label) = stems_label {
+            plan.label = label;
+        }
         plan.samples.sort();
         plan.samples.dedup();
         Some(plan)

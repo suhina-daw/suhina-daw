@@ -585,6 +585,14 @@ fn the_stems_fallback_hint_matches_the_new_group() {
     let items = vec![drop::system_file(&path).unwrap()];
     let mut h = drop_window(View::Arrangement);
     let app = h.state_mut();
+    app.run(&Action::new("clip.create", json!({"track": 2, "scene": 0})));
+    let target = DropTarget::Lane { track: TrackId(2), beat: 4.0 };
+    assert!(app.refused_drop(&items, &target).is_none());
+    assert!(app.carried_files(&items).is_empty());
+    assert_eq!(app.plan_drop(&items, target.clone(), false).unwrap().label, "Add a group after Second");
+    let mixed = [items[0].clone(), drop::system_file(&drop_sample()).unwrap()];
+    assert!(app.refused_drop(&mixed, &target).is_some());
+    assert_eq!(app.carried_files(&mixed).len(), 1);
     assert_eq!(
         app.fallback_hint(&items).unwrap(),
         "Drop as with Enter: a new group after Second at the play start marker"

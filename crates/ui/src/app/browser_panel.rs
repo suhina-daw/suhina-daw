@@ -192,7 +192,8 @@ impl App {
             (transport.tempo_bpm, transport.meter().position(0.0).bar_beats)
         });
         let mut files = Vec::new();
-        for item in items.iter().filter(|item| item.kind.is_file_clip()) {
+        // A Stems group has no single clip to preview on the target lane.
+        for item in items.iter().filter(|item| item.kind.is_file_clip() && !drop::is_stems(item)) {
             let audio = item.kind == drop::ItemKind::Sample;
             let path = item.path();
             let info = path.as_ref().and_then(|path| self.browser.info(path, false).cloned());
@@ -465,9 +466,7 @@ impl App {
         let mut stems = false;
         for item in items {
             match item.kind {
-                drop::ItemKind::Sample if item.path().is_some_and(|p| suhina_media::stems::is_stems_path(&p)) => {
-                    stems = true
-                }
+                drop::ItemKind::Sample if drop::is_stems(item) => stems = true,
                 drop::ItemKind::Sample => audio = true,
                 drop::ItemKind::Midi => midi = true,
                 _ => {}

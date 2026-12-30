@@ -232,6 +232,11 @@ pub struct DropProbe {
     pub refused_tracks: Vec<TrackId>,
 }
 
+/// A Stems file creates its own group. It never needs a clip on the target track.
+pub fn is_stems(item: &BrowserItem) -> bool {
+    item.kind == ItemKind::Sample && item.path().is_some_and(|p| suhina_media::stems::is_stems_path(&p))
+}
+
 /// A held clip keeps its track's kind (#945). A mixed selection is refused
 /// as a whole if any file would need the occupied track to change kind.
 pub fn incompatible_files(kinds: suhina_engine::model::ContentKinds, samples: bool, midi: bool) -> bool {
