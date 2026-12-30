@@ -40,10 +40,13 @@ Levels are linear, 1.0 being full scale (0 dBFS). A centred track at unity volum
 full-scale audio clip reads 0 dB; the built-in sine voice of a note at full velocity reads
 −12 dB.
 
-**Sampler read heads.** Sample instruments also publish up to 32 voice positions per metered
-track, in fixed atomic slots beside the levels: read heads, not audio levels. An inactive voice
-is absent, so no stale line stays on the waveform. A chain writes them through the meter slots
-it was assigned, so the render callback does not search the meter rows for each chain.
+**Sampler read heads.** Sample instruments also publish up to 32 voice positions per device, for
+up to 32 devices per metered track, in fixed atomic slots beside the levels: read heads, not audio
+levels. Each device is keyed by its path on the track (its index, or its path through groups:
+position, branch, position), so nested Samplers such as a drum kit pad's have their own heads. An
+inactive voice is absent, so no stale line stays on the waveform, and a device with no active
+voice publishes nothing. A chain writes them through the meter slots it was assigned, so the
+render callback does not search the meter rows for each chain.
 
 ## Ballistics
 

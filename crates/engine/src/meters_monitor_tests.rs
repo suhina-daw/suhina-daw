@@ -10,18 +10,16 @@ fn voice_positions_remain_independent_and_inactive_slots_are_absent() {
     let mut writer = MeterWriter::new(48000);
     writer.assign(&[TrackId(7)]);
     let row = writer.monitor.row(TrackId(7)).unwrap();
-    for slot in &row.voices {
-        slot.store((-1f32).to_bits(), Ordering::Relaxed);
-    }
-    row.voices[0].store(0.25f32.to_bits(), Ordering::Relaxed);
-    row.voices[3].store(0.75f32.to_bits(), Ordering::Relaxed);
-    row.sample.store((3u64 << 32) | u64::from(0.25f32.to_bits()), Ordering::Release);
-    let positions = writer.monitor.sample_positions(TrackId(7), 2);
-    assert_eq!(positions[0], Some(0.25));
-    assert_eq!(positions[3], Some(0.75));
-    assert_eq!(positions.into_iter().flatten().count(), 2);
+    let mut positions = [None; 32];
+    positions[0] = Some(0.25);
+    positions[3] = Some(0.75);
+    row.sample_positions[0].publish(path_key(&[2]), positions);
+    let read = writer.monitor.sample_positions(TrackId(7), 2);
+    assert_eq!(read[0], Some(0.25));
+    assert_eq!(read[3], Some(0.75));
+    assert_eq!(read.into_iter().flatten().count(), 2);
     assert_eq!(writer.monitor.sample_positions(TrackId(7), 1), [None; 32]);
-    row.sample.store(0, Ordering::Release);
+    row.sample_positions[0].clear();
     assert_eq!(writer.monitor.sample_positions(TrackId(7), 2), [None; 32]);
 }
 
@@ -30,12 +28,32 @@ fn read_head_is_scoped_to_track_and_device_and_cleared_on_graph_swap() {
     let mut writer = MeterWriter::new(48000);
     writer.assign(&[TrackId(7)]);
     let row = writer.monitor.row(TrackId(7)).unwrap();
-    row.sample.store((3u64 << 32) | u64::from(0.25f32.to_bits()), Ordering::Relaxed);
+    let mut positions = [None; 32];
+    positions[0] = Some(0.25);
+    row.sample_positions[0].publish(path_key(&[2]), positions);
     assert_eq!(writer.monitor.sample_position(TrackId(7), 2), Some(0.25));
     assert_eq!(writer.monitor.sample_position(TrackId(7), 1), None);
     assert_eq!(writer.monitor.sample_position(TrackId(8), 2), None);
     writer.assign(&[TrackId(7)]);
     assert_eq!(writer.monitor.sample_position(TrackId(7), 2), None);
+}
+
+#[test]
+fn nested_sample_read_heads_are_scoped_to_their_device_paths() {
+    let mut writer = MeterWriter::new(48000);
+    writer.assign(&[TrackId(7)]);
+    let row = writer.monitor.row(TrackId(7)).unwrap();
+    let mut first = [None; 32];
+    first[0] = Some(0.2);
+    let mut second = [None; 32];
+    second[0] = Some(0.8);
+    let (first_path, second_path) = ([0, 36, 0], [0, 38, 0]);
+    row.sample_positions[0].publish(path_key(&first_path), first);
+    row.sample_positions[1].publish(path_key(&second_path), second);
+    assert_eq!(writer.monitor.sample_position_at(TrackId(7), &first_path), Some(0.2));
+    assert_eq!(writer.monitor.sample_position_at(TrackId(7), &second_path), Some(0.8));
+    assert_eq!(writer.monitor.sample_position_at(TrackId(7), &[0, 37, 0]), None);
+    assert_eq!(writer.monitor.sample_positions_at(TrackId(7), &[0, 37, 0]), [None; 32]);
 }
 
 #[test]

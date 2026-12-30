@@ -891,7 +891,7 @@ pub fn show(
         state.muting.clear();
         state.stroke.clear();
     }
-    draw_strip(ui, &layout, state);
+    draw_strip(ui, &layout, clip, state);
     corner(
         ui,
         Rect::from_min_max(Pos2::new(strip.left(), ruler.top()), Pos2::new(keys.right(), ruler.bottom())),

@@ -69,6 +69,11 @@ pub(super) fn release_point(i: &egui::InputState) -> Option<Pos2> {
     })
 }
 
+/// Whether every item in a drag is a sample (none for an empty drag).
+fn sample_items(items: &[BrowserItem]) -> bool {
+    !items.is_empty() && items.iter().all(|item| item.kind == crate::interaction::drop::ItemKind::Sample)
+}
+
 /// Whether `device` is a MIDI effect, from the model alone (no session or plug-in catalog needed).
 fn model_midi_effect(device: &suhina_engine::model::Device) -> bool {
     match &device.kind {
@@ -384,6 +389,30 @@ impl App {
                 .filter_map(drop::system_file)
                 .collect()
         })
+    }
+
+    /// The pointer of a sample drag (from the browser, the map's own window or the system) while
+    /// it hovers the main window, for a drum kit pad to outline; `None` as it releases, cancels
+    /// or leaves, or over a plug-in's editor.
+    pub(super) fn sample_drop_pointer(
+        &self,
+        ui: &Ui,
+        over_editor: bool,
+        system: Option<&(Vec<BrowserItem>, bool)>,
+    ) -> Option<Pos2> {
+        if over_editor || ui.input(|i| i.key_pressed(Key::Escape)) {
+            return None;
+        }
+        let active = if let Some(remote) = self.map_window.drag {
+            !remote.released && !remote.escape && self.browser.drag.as_deref().is_some_and(sample_items)
+        } else if let Some(items) = self.browser.drag.as_deref() {
+            ui.input(|i| i.pointer.primary_down()) && sample_items(items)
+        } else if let Some((items, dropped)) = system {
+            !*dropped && sample_items(items)
+        } else {
+            false
+        };
+        active.then(|| self.drag_pointer(ui.ctx())).flatten()
     }
 
     fn clear_browser_drag(&mut self, ui: &Ui) {

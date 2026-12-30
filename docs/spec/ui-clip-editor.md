@@ -12,6 +12,8 @@ covers:
   - crates/ui/src/detail/piano_roll_ghosts.rs
   - crates/ui/src/interaction/timeline_grid.rs
   - crates/ui/src/detail/piano_roll_scale.rs
+  - crates/ui/src/detail/piano_roll/clip.rs
+  - crates/ui/src/detail/piano_roll/keys.rs
   - crates/ui/src/detail/midi_tools.rs
   - crates/ui/src/detail/detail_view/midi_panel.rs
   - crates/ui/src/detail/detail_view.rs
@@ -650,7 +652,11 @@ one undo step, so Ctrl+Z (Cmd+Z on macOS) takes back exactly what it did.
   key's row plays and selects that black key. A folded view draws plain rows, since the rows beside
   each other are not neighbouring keys.
 - **Key names:** only C (the default), the white keys or all keys. A folded view names every row;
-  rows lower than 8 points name none.
+  rows lower than 8 points name none. On a drum kit track the rows are its populated pads, drawn
+  as plain named rows (the sample's file name without its extension, another instrument's name,
+  or the layer count) tied to each pad's trigger key, and untouched pads with an empty Sampler are
+  hidden (`docs/spec/drum-kit.md` › Piano roll). The row under the pointer shows that name in the
+  scale strip, and the key column labels it for screen readers.
 - **Key style:** Bone (light, the default), Stone (mid) and Night (dark). A theme's sheet sets
   anything about the keys over the chosen style (`docs/spec/theme-skins.md`); when it sets their
   colors, the menu shows **Theme** in place of a choice.

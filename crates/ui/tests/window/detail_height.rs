@@ -98,7 +98,7 @@ fn a_drum_kit_never_moves_the_detail_area() {
     harness.get_by_label("Show empty pads in the mixer").click();
     assert_stays(&mut harness, resting, "every pad in the mixer");
     let panel = harness.get_by_label("Device Drum Kit").rect();
-    for label in ["Pad 16 D#-1 (Drop a sample)", "Mix pad 1 Pad 1", "Remove return Return 4"] {
+    for label in ["Pad 16 D#-1", "Mix pad 1 Pad 1", "Remove return Return 4"] {
         let rect = harness.get_by_label(label).rect();
         assert!(panel.contains_rect(rect), "{label}: {rect:?} is cut off by the panel {panel:?}");
     }

@@ -1146,7 +1146,6 @@ impl App {
                     {
                         continue;
                     }
-                    let index = path.first().copied().unwrap_or(0);
                     let id = crate::detail::device_canvas::sample_source_id_at(track.id, &path);
                     ui.ctx().data_mut(|d| {
                         let version = (self.projects.active(), self.revision);
@@ -1170,7 +1169,7 @@ impl App {
                         }
                     });
                     let position =
-                        session.player().map_or([None; 32], |p| p.meter_monitor().sample_positions(track.id, index));
+                        session.player().map_or([None; 32], |p| p.meter_monitor().sample_positions_at(track.id, &path));
                     ui.ctx().data_mut(|d| d.insert_temp(id.with("position"), position));
                     let channels =
                         session.player().and_then(suhina_session::Player::output_info).map_or(0, |i| i.input_channels);

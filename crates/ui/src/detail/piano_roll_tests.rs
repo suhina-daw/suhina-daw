@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::detail::piano_roll_grid::{GridMode, Width};
+use suhina_engine::model::{Branch, Clip, ContentId, Device, DeviceKind, DeviceParam};
 
 fn note(time: f64, duration: f64, key: u8) -> Note {
     Note {
@@ -273,6 +274,7 @@ fn clip(notes: Vec<Note>) -> PianoClip {
         shape: ClipShape { offset: 0.0, length: 8.0, loop_range: None, room: None },
         ghosts: Ghosts::default(),
         scale: None,
+        drum_rows: None,
         others_first: None,
         swings: false,
     }
@@ -1629,4 +1631,75 @@ pub(super) fn clip_with(notes: Vec<Note>) -> PianoClip {
 /// The whole keyboard laid out as [`folded_layout`] does, for the MPE tests.
 pub(super) fn layout_for(_clip: &PianoClip, _state: &PianoRollState) -> Layout {
     folded_layout(KeyRows::default())
+}
+
+/// A project whose Drums track holds a drum kit with sampled pads on C1 and D1 and an FM Synth
+/// on C4, all other pads untouched silent Samplers; one empty arrangement clip.
+fn drum_kit_project(notes: Vec<Note>) -> Project {
+    let mut project = suhina_test_support::ProjectBuilder::new()
+        .midi_track(1, "Drums")
+        .notes(1, "Drums", 4.0, notes)
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .build();
+    let fresh = |key: u8| {
+        let mut sampler = Device::new("Sampler", DeviceKind::Builtin("sampler".into()));
+        sampler.params = vec![DeviceParam::new("root", f64::from(key)), DeviceParam::new("playback", 1.0)];
+        sampler
+    };
+    let mut pads: Vec<Branch> = (0..128)
+        .map(|i| Branch { devices: vec![fresh(i as u8)], ..Branch::pad(format!("Pad {}", i + 1), i as u8) })
+        .collect();
+    let mut kick = fresh(36);
+    kick.set_sample_file("Kick.wav");
+    pads[36].devices[0] = kick;
+    let mut snare = fresh(38);
+    snare.set_sample_file("Snare.wav");
+    pads[38].devices[0] = snare;
+    pads[60].devices = vec![Device::new("FM Synth", DeviceKind::Builtin("fm-synth".into()))];
+    project.channels[0].devices.push(Device::drum_kit("Kit", pads));
+    project.assign_ids().unwrap();
+    project
+}
+
+#[test]
+fn a_drum_kit_clip_shows_only_populated_pad_rows_named_by_their_sounds() {
+    let project = drum_kit_project(Vec::new());
+    let clip_id = project.arrangement.lanes[0].clips[0].id;
+    let clip = arrangement_clip(&project, TrackId(1), clip_id).unwrap();
+    assert_eq!(
+        clip.drum_rows.as_ref().map(|rows| rows.iter().map(|(key, name)| (*key, name.as_str())).collect::<Vec<_>>()),
+        Some(vec![(36, "Kick"), (38, "Snare"), (60, "FM Synth")]),
+    );
+    let rows = scale_view::rows(&clip, Fold::Off);
+    assert_eq!(rows.len(), 3);
+    assert_eq!((0..3).map(|row| rows.key_of(row)).collect::<Vec<_>>(), [Some(60), Some(38), Some(36)]);
+    assert_eq!(rows.row_of(37), None, "a gap between populated pads has no row");
+    assert_eq!(rows.semitones(36, 1), 2, "moving up a row crosses the gap to D1");
+    assert_eq!(rows.semitones(38, 1), 22);
+    // A regular track keeps the 128-key keyboard.
+    let plain = suhina_test_support::ProjectBuilder::new()
+        .midi_track(1, "Keys")
+        .notes(1, "Keys", 4.0, Vec::new())
+        .clip(1, suhina_engine::model::Clip::new(suhina_engine::model::ContentId(1), 0.0, 4.0))
+        .build();
+    let plain_id = plain.arrangement.lanes[0].clips[0].id;
+    let plain_clip = arrangement_clip(&plain, TrackId(1), plain_id).unwrap();
+    assert!(plain_clip.drum_rows.is_none());
+    assert_eq!(scale_view::rows(&plain_clip, Fold::Off).len(), 128);
+
+    // Replacing a sample changes the row's name; clearing a pad hides its row and keeps its notes
+    // in the clip, and Undo brings the row back.
+    let mut project = drum_kit_project(vec![note(0.0, 0.5, 36)]);
+    let clip_id = project.arrangement.lanes[0].clips[0].id;
+    let mut kick = Device::new("Sampler", DeviceKind::Builtin("sampler".into()));
+    kick.set_sample_file("Punch.wav");
+    project.channels[0].devices[0].as_group_mut().unwrap().branches[36].devices[0] = kick;
+    let replaced = arrangement_clip(&project, TrackId(1), clip_id).unwrap();
+    assert_eq!(replaced.drum_row_label(36), Some("Punch"));
+    project.channels[0].devices[0].as_group_mut().unwrap().branches[36].devices.clear();
+    let cleared = arrangement_clip(&project, TrackId(1), clip_id).unwrap();
+    assert_eq!(cleared.drum_row_label(36), None);
+    assert_eq!(scale_view::rows(&cleared, Fold::Off).len(), 2);
+    assert_eq!(cleared.notes.len(), 1, "the note on the hidden row stays in the clip");
+    assert_eq!(scale_view::rows(&cleared, Fold::Off).row_of(36), None);
 }

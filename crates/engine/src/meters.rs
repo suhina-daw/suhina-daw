@@ -45,6 +45,9 @@ const NO_TRACK: u32 = u32::MAX;
 /// Devices of one track, inside its groups too, whose live values reach their panels; the ones
 /// after these show none.
 pub const MAX_READOUT_DEVICES: usize = 8;
+/// Devices of one track, inside its groups too, whose active sample read heads are published;
+/// the ones after these show none.
+pub const MAX_SAMPLE_POSITION_DEVICES: usize = 32;
 /// Most LFO-modulated parameter values published per track (and for the main channel).
 pub const MAX_MODULATION_VALUES: usize = 64;
 /// Where a device's path starts ([`readout_step`]).
@@ -54,6 +57,11 @@ pub(crate) const READOUT_PATH: u64 = 0xcbf2_9ce4_8422_2325;
 /// 0, which marks an unused entry.
 pub(crate) fn readout_step(path: u64, step: usize) -> u64 {
     ((path ^ step as u64).wrapping_mul(0x0100_0000_01b3)).max(1)
+}
+
+/// The key of a device path as the meter row and the monitor name it.
+pub(crate) fn path_key(path: &[usize]) -> u64 {
+    path.iter().fold(READOUT_PATH, |key, &step| readout_step(key, step))
 }
 
 /// One meter's level as last published: per channel (left, right), linear (1.0 is 0 dBFS).
@@ -90,6 +98,44 @@ struct DeviceReadouts {
     /// The device's path ([`readout_step`]), 0 for none.
     device: AtomicU64,
     values: Readouts,
+}
+
+/// One device's active sample read heads, and whose they are.
+#[derive(Debug)]
+struct DeviceSamplePositions {
+    /// The device's path ([`readout_step`]), 0 for none.
+    device: AtomicU64,
+    /// Each voice's normalized read position, or a negative value when the voice is inactive.
+    voices: [AtomicU32; 32],
+}
+
+impl Default for DeviceSamplePositions {
+    fn default() -> Self {
+        Self { device: AtomicU64::new(0), voices: std::array::from_fn(|_| AtomicU32::new((-1f32).to_bits())) }
+    }
+}
+
+impl DeviceSamplePositions {
+    fn publish(&self, path: u64, positions: [Option<f32>; 32]) {
+        for (voice, position) in self.voices.iter().zip(positions) {
+            voice.store(position.unwrap_or(-1.0).to_bits(), Ordering::Relaxed);
+        }
+        self.device.store(path, Ordering::Release);
+    }
+
+    fn clear(&self) {
+        self.device.store(0, Ordering::Relaxed);
+    }
+
+    fn positions(&self, path: u64) -> [Option<f32>; 32] {
+        if path == 0 || self.device.load(Ordering::Acquire) != path {
+            return [None; 32];
+        }
+        std::array::from_fn(|i| {
+            let value = f32::from_bits(self.voices[i].load(Ordering::Relaxed));
+            (value >= 0.).then_some(value)
+        })
+    }
 }
 
 /// Recent effective values kept per modulated parameter so a deferred plug-in echo can be
@@ -193,8 +239,7 @@ struct Row {
     peak: [AtomicU32; 2],
     rms: [AtomicU32; 2],
     clipped: AtomicBool,
-    sample: std::sync::atomic::AtomicU64,
-    voices: [AtomicU32; 32],
+    sample_positions: [DeviceSamplePositions; MAX_SAMPLE_POSITION_DEVICES],
     readouts: [DeviceReadouts; MAX_READOUT_DEVICES],
     modulations: ModulationEntries,
 }
@@ -268,30 +313,34 @@ impl Default for MeterMonitor {
 impl MeterMonitor {
     /// Active sample read head for a channel device.
     pub fn sample_position(&self, track: TrackId, device: usize) -> Option<f32> {
-        let packed = self.row(track)?.sample.load(Ordering::Relaxed);
-        if packed >> 32 != u64::try_from(device).ok()?.checked_add(1)? {
-            return None;
-        }
-        Some(f32::from_bits(packed as u32))
+        self.sample_position_at(track, &[device])
     }
     /// Independent active read heads for the channel's sample instrument.
     pub fn sample_positions(&self, track: TrackId, device: usize) -> [Option<f32>; 32] {
+        self.sample_positions_at(track, &[device])
+    }
+    /// Active sample read head for the device at `path` on `track`'s channel.
+    pub fn sample_position_at(&self, track: TrackId, path: &[usize]) -> Option<f32> {
+        self.sample_positions_at(track, path).into_iter().flatten().next()
+    }
+    /// Independent active read heads for the device at `path` on `track`'s channel (its index,
+    /// or its path through groups: position, branch, position).
+    pub fn sample_positions_at(&self, track: TrackId, path: &[usize]) -> [Option<f32>; 32] {
         let Some(row) = self.row(track) else { return [None; 32] };
-        if row.sample.load(Ordering::Acquire) >> 32
-            != u64::try_from(device).ok().and_then(|v| v.checked_add(1)).unwrap_or(0)
-        {
-            return [None; 32];
-        }
-        std::array::from_fn(|i| {
-            let value = f32::from_bits(row.voices[i].load(Ordering::Relaxed));
-            (value >= 0.).then_some(value)
-        })
+        let key = path_key(path);
+        row.sample_positions
+            .iter()
+            .find_map(|entry| {
+                let positions = entry.positions(key);
+                positions.iter().any(Option::is_some).then_some(positions)
+            })
+            .unwrap_or([None; 32])
     }
     /// The live values the device at `path` on `track`'s channel (its index, or its path through
     /// groups: position, branch, position) last handed its panel, or `None` when it hands none.
     pub fn readouts(&self, track: TrackId, path: &[usize]) -> Option<[f32; suhina_device_api::MAX_READOUTS]> {
         let row = self.row(track)?;
-        let key = path.iter().fold(READOUT_PATH, |key, &step| readout_step(key, step));
+        let key = path_key(path);
         let entry = row.readouts.iter().find(|entry| entry.device.load(Ordering::Acquire) == key)?;
         Some(std::array::from_fn(|i| f32::from_bits(entry.values[i].load(Ordering::Relaxed))))
     }
@@ -719,19 +768,7 @@ impl Levels {
                 }
             }
             if let Some(row) = slot.and_then(|slot| writer.monitor.tracks.get(slot)) {
-                let heads = chain.sample_positions();
-                let positions = heads.as_ref().map_or([None; 32], |(_, positions)| *positions);
-                for (slot, value) in row.voices.iter().zip(positions) {
-                    slot.store(value.unwrap_or(-1.).to_bits(), Ordering::Relaxed);
-                }
-                let packed = heads
-                    .and_then(|(device, positions)| {
-                        let device = u32::try_from(device).ok()?.checked_add(1)?;
-                        let first = positions.into_iter().flatten().next()?;
-                        Some((u64::from(device) << 32) | u64::from(first.to_bits()))
-                    })
-                    .unwrap_or(0);
-                row.sample.store(packed, Ordering::Release);
+                publish_sample_positions(row, chain);
                 let mut entries = row.readouts.iter();
                 chain.readouts(&mut |device, values| {
                     let Some(entry) = entries.next() else { return };
@@ -785,6 +822,20 @@ impl Levels {
             }
         }
     }
+}
+
+/// Publishes every active sample device of `chain`, inside groups too, into `row`'s fixed table.
+/// The keys are cleared first so a device that stopped has no stale head. Never allocates.
+fn publish_sample_positions(row: &Row, chain: &Chain) {
+    for entry in &row.sample_positions {
+        entry.clear();
+    }
+    let mut next = 0usize;
+    chain.visit_sample_positions(&mut |path, positions| {
+        let Some(entry) = row.sample_positions.get(next) else { return };
+        entry.publish(path, positions);
+        next += 1;
+    });
 }
 
 /// Which meter a block is measured for.
@@ -848,7 +899,7 @@ impl MeterWriter {
         self.monitor.spectrum.clear();
         self.monitor.main_modulations.clear();
         for (slot, row) in self.monitor.tracks.iter().enumerate() {
-            row.sample.store(0, Ordering::Relaxed);
+            row.sample_positions.iter().for_each(DeviceSamplePositions::clear);
             row.readouts.iter().for_each(|entry| entry.device.store(0, Ordering::Relaxed));
             row.modulations.clear();
             let id = tracks.get(slot).map_or(NO_TRACK, |t| t.0);

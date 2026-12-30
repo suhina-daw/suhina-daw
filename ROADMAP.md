@@ -607,7 +607,10 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   sends; the panel keeps every device's height, and each pad has a play button that sounds it
   without picking it. A pad
   can audition a replacement sample before accepting it as one undo step, and empty pads are
-  skipped by the audio engine. A kit saves as a preset from its panel and comes back from the
+  skipped by the audio engine. On a drum kit track the piano roll shows only populated pads,
+  named by their sounds and tied to their trigger keys, and a sample dragged over a pad outlines
+  the pad it will fill before release. An open Sampler's waveform shows its own read head for
+  both pad audition and clip playback. A kit saves as a preset from its panel and comes back from the
   browser under **Instruments › Drum Kit**, samples, returns, sends and outgoing notes all; the
   row is also in search and quick-add, and a drop on empty track space makes a MIDI track with the
   default kit. Optional MIDI pad-controller bank sync and live MIDI pad follow are off by default

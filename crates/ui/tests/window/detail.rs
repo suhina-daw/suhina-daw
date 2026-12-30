@@ -1470,8 +1470,8 @@ fn a_drum_kit_shows_a_pad_grid_and_a_click_picks_its_chain() {
     harness.get_by_label("Track Drums").click();
     harness.run_steps(8);
     assert!(harness.query_by_label("Device Drum Kit").is_some());
-    assert!(harness.query_by_label("Pad 1 C-2 (Drop a sample)").is_some());
-    assert!(harness.query_by_label("Pad 16 D#-1 (Drop a sample)").is_some());
+    assert!(harness.query_by_label("Pad 1 C-2").is_some());
+    assert!(harness.query_by_label("Pad 16 D#-1").is_some());
     // The group's header answers a right-click with the device menu, its preset field included.
     let header = harness.get_by_label("Device Drum Kit").rect();
     let at = egui::pos2(header.center().x, header.top() + 12.0);
@@ -1509,7 +1509,7 @@ fn a_drum_kit_shows_a_pad_grid_and_a_click_picks_its_chain() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(harness.query_by_label("Add a branch to Drum Kit").is_none(), "a kit has its 128 pads");
     // Pad 2 holds the Sampler renamed Kick; picking it shows that chain.
-    harness.get_by_label("Pad 2 C#-2 (Drop a sample)").click();
+    harness.get_by_label("Pad 2 C#-2").click();
     harness.run();
     assert!(harness.query_by_label("Device Kick").is_some());
 }
@@ -1524,7 +1524,7 @@ fn a_drum_kit_scrolls_to_the_later_banks() {
     let mut harness = window(app);
     harness.get_by_label("Track Drums").click();
     harness.run_steps(8);
-    let pad = harness.get_by_label("Pad 1 C-2 (Drop a sample)").rect();
+    let pad = harness.get_by_label("Pad 1 C-2").rect();
     harness.hover_at(pad.center());
     harness.step();
     harness.input_mut().events.push(egui::Event::MouseWheel {
@@ -1535,8 +1535,8 @@ fn a_drum_kit_scrolls_to_the_later_banks() {
         source: egui::MouseWheelSource::Unknown,
     });
     harness.run_steps(8);
-    assert!(harness.query_by_label("Pad 17 E-1 (Drop a sample)").is_some(), "the next bank shows");
-    assert!(harness.query_by_label("Pad 1 C-2 (Drop a sample)").is_none(), "the first bank scrolled away");
+    assert!(harness.query_by_label("Pad 17 E-1").is_some(), "the next bank shows");
+    assert!(harness.query_by_label("Pad 1 C-2").is_none(), "the first bank scrolled away");
 }
 
 /// [`audio_window`] on a saved project with the loop's audio decoded, as reversing needs both:

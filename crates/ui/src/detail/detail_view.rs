@@ -43,7 +43,7 @@ pub use self::configure::*;
 pub use self::expanded::*;
 use self::group_panel::*;
 pub(crate) use self::group_panel::{
-    SampleReplacementView, pad_bank_view, reveal_pad_bank, set_sample_replacement_view,
+    SampleReplacementView, pad_bank_view, reveal_pad_bank, set_sample_drop_pointer, set_sample_replacement_view,
 };
 pub use self::midi_panel::MidiTools;
 #[cfg(test)]
