@@ -110,22 +110,54 @@ fn move_to_user(base: &Path, path: &Path) -> Result<(), String> {
     })
 }
 
-/// Writes the presets that ship with Suhina into the library's `Suhina` folders, each when it is
-/// not there. The app lists and adds them from the executable, so a failure costs only the copy.
-/// Returns how many were written.
+/// Writes the presets that ship with Suhina into the library's `Suhina` folders as read-only files:
+/// they are not the person's to change, and saving one from the app makes a preset in `User`. A
+/// read-only file that differs is an earlier Suhina's and gets the corrected preset. One that can be
+/// written is not as Suhina left it, so it is somebody's and stays. The app lists and adds these
+/// presets from the executable, so a failure costs only the copy. Returns how many were written.
 pub fn unpack_stock_presets(base: &Path) -> usize {
     let mut written = 0;
     for (device, name, bytes) in suhina_device_registry::stock_preset_files() {
         let folder = base.join("Presets").join(device).join(SHIPPED_FOLDER);
         let target = folder.join(name);
-        if std::fs::symlink_metadata(&target).is_ok() || std::fs::create_dir_all(&folder).is_err() {
+        if let Ok(meta) = std::fs::symlink_metadata(&target) {
+            let ours = meta.file_type().is_file() && meta.permissions().readonly();
+            if !ours || std::fs::read(&target).is_ok_and(|there| there == bytes) {
+                continue;
+            }
+        } else if std::fs::create_dir_all(&folder).is_err() {
             continue;
         }
+        allow_replacing(&target);
         if suhina_fs::write_atomic(&target, bytes).is_ok() {
             written += 1;
         }
+        // Also after a write that failed: the earlier copy is still there and still Suhina's.
+        if let Ok(meta) = std::fs::metadata(&target) {
+            let mut permissions = meta.permissions();
+            permissions.set_readonly(true);
+            let _ = std::fs::set_permissions(&target, permissions);
+        }
     }
     written
+}
+
+/// Lets a preset file be replaced where it is read only, as a copy made of a shipped one is.
+/// Windows refuses to rename over such a file; elsewhere the folder's permissions decide.
+pub(crate) fn allow_replacing(path: &Path) {
+    #[cfg(windows)]
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.file_type().is_file()
+        && meta.permissions().readonly()
+    {
+        let mut permissions = meta.permissions();
+        // On Windows this clears the read-only attribute and gives nobody any right.
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
+    #[cfg(not(windows))]
+    let _ = path;
 }
 
 /// The parts of a preset file that say what it is, read without building the rest: a drum kit

@@ -16,7 +16,7 @@ use suhina_device_registry::{
 
 use crate::commands::{Args, CommandKind, CommandSpec, Effect, ParamType, Target, optional, param};
 use crate::history::{DiskChange, apply_disk_changes};
-use crate::preset_folders::{SHIPPED_FOLDER, preset_file_details, with_details};
+use crate::preset_folders::{SHIPPED_FOLDER, allow_replacing, preset_file_details, with_details};
 use crate::presets::{PresetSource, place_path, preset_place, shown};
 use crate::{Agents, CommandError, PathKind, Policy, Projects};
 
@@ -164,10 +164,7 @@ impl Collection {
 /// A text people read, trimmed, when it is at most `most` characters and has none that are hidden.
 fn check_text(field: &str, text: &str, most: usize) -> Result<String, String> {
     let text = text.trim();
-    if text.chars().count() > most {
-        return Err(format!("{field} is over {most} characters"));
-    }
-    match preset_text_fault(text) {
+    match preset_text_fault(text, most) {
         Some(fault) => Err(format!("{field} {fault}")),
         None => Ok(text.to_owned()),
     }
@@ -262,6 +259,7 @@ impl Projects {
         if files.is_empty() {
             return Ok(());
         }
+        files.iter().for_each(|file| allow_replacing(&file.path));
         apply_disk_changes(&files, true).map_err(CommandError::new)?;
         self.browser.preset_details.clear();
         self.follow(&moved, false);
@@ -294,6 +292,7 @@ impl Projects {
         let history = &mut self.browser.preset_history;
         let from = if back { &mut history.undo } else { &mut history.redo };
         let Some(step) = from.pop() else { return Ok(None) };
+        step.files.iter().for_each(|file| allow_replacing(&file.path));
         let applied = apply_disk_changes(&step.files, !back);
         self.browser.preset_details.clear();
         if applied.is_ok() {

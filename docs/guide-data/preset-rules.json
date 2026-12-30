@@ -1,8 +1,9 @@
 {
   "schema": 1,
-  "presetVersions": [1, 2, 3],
+  "presetVersions": [1, 2, 3, 4],
   "maxFileBytes": 60000,
   "maxFiles": 20,
+  "text": { "name": 64, "author": 64, "artist": 64, "description": 500, "tag": 32, "tags": 8 },
   "devices": [
     {
       "id": "instrument",

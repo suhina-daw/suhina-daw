@@ -12,8 +12,8 @@ use serde_json::{Map, Value};
 use suhina_device_api::{DeviceInfo, Role};
 
 use super::{
-    DEVICES, PRESET_VERSION, Preset, builtin_file_key, check_preset_name, info, is_file_device, pack_files,
-    read_preset_file,
+    DEVICES, MAX_PRESET_DESCRIPTION, MAX_PRESET_NAME, MAX_PRESET_TAG, MAX_PRESET_TAGS, PRESET_VERSION, Preset,
+    builtin_file_key, check_preset_name, info, is_file_device, pack_files, read_preset_file,
 };
 
 /// The largest preset file that is shared, in bytes: it has to fit in one GitHub comment.
@@ -186,13 +186,18 @@ fn role_name(role: Role) -> &'static str {
 
 /// The name, the people, the description and the tags.
 fn texts(file: &Map<String, Value>, info: &DeviceInfo, faults: &mut Vec<PresetFault>) {
-    for (field, required) in [("name", true), ("author", true), ("artist", false), ("description", false)] {
+    for (field, required, limit) in [
+        ("name", true, MAX_PRESET_NAME),
+        ("author", true, MAX_PRESET_NAME),
+        ("artist", false, MAX_PRESET_NAME),
+        ("description", false, MAX_PRESET_DESCRIPTION),
+    ] {
         let reason = match file.get(field) {
             None if required => Some("is missing".into()),
             None => None,
             Some(Value::String(text)) if text.trim().is_empty() => required.then(|| "is empty".into()),
             Some(Value::String(text)) => {
-                text_fault(text).or_else(|| name_fault(text, info).filter(|_| field == "name"))
+                text_fault(text, limit).or_else(|| name_fault(text, info).filter(|_| field == "name"))
             }
             Some(_) => Some("is not text".into()),
         };
@@ -206,6 +211,9 @@ fn texts(file: &Map<String, Value>, info: &DeviceInfo, faults: &mut Vec<PresetFa
         Some(Value::Array(tags)) => tags,
         Some(_) => return tag("is not a list".into()),
     };
+    if tags.len() > MAX_PRESET_TAGS {
+        tag(format!("there are {}, over the limit of {MAX_PRESET_TAGS}", tags.len()));
+    }
     let mut seen = std::collections::HashSet::new();
     for text in tags {
         let Some(text) = text.as_str() else {
@@ -214,7 +222,7 @@ fn texts(file: &Map<String, Value>, info: &DeviceInfo, faults: &mut Vec<PresetFa
         };
         if text.trim().is_empty() {
             tag("a tag is empty".into());
-        } else if let Some(reason) = text_fault(text) {
+        } else if let Some(reason) = text_fault(text, MAX_PRESET_TAG) {
             tag(format!("{} {reason}", excerpt(text)));
         } else if !seen.insert(text.trim().to_lowercase()) {
             tag(format!("{} is there twice", excerpt(text)));
@@ -222,15 +230,19 @@ fn texts(file: &Map<String, Value>, info: &DeviceInfo, faults: &mut Vec<PresetFa
     }
 }
 
-/// What is wrong with a text people read, whichever field it is in: the words that follow the
-/// field's name in a message.
-pub fn preset_text_fault(text: &str) -> Option<String> {
-    text_fault(text)
+/// What is wrong with a text people read, of at most `limit` characters, whichever field it is in:
+/// the words that follow the field's name in a message.
+pub fn preset_text_fault(text: &str, limit: usize) -> Option<String> {
+    text_fault(text, limit)
 }
 
-fn text_fault(text: &str) -> Option<String> {
+fn text_fault(text: &str, limit: usize) -> Option<String> {
     if let Some(hidden) = text.chars().find(|c| is_hidden(*c)) {
         return Some(format!("has a control or hidden character, U+{:04X}", u32::from(hidden)));
+    }
+    let count = text.trim().chars().count();
+    if count > limit {
+        return Some(format!("is {count} characters, over the limit of {limit}"));
     }
     if text.split_whitespace().any(is_address) {
         return Some("has a web address".into());
@@ -256,6 +268,9 @@ fn name_fault(name: &str, info: &DeviceInfo) -> Option<String> {
     }
     if !name.to_lowercase().contains(|c: char| c.is_ascii_alphanumeric()) {
         return Some("needs a letter from a to z or a digit".into());
+    }
+    if DEVICES.iter().any(|device| device.name.eq_ignore_ascii_case(name)) {
+        return Some("is a device's own: the two would look the same in a list".into());
     }
     None
 }
@@ -363,7 +378,9 @@ pub fn preset_rules() -> String {
     let versions: Vec<String> = (1..=PRESET_VERSION).map(|version| version.to_string()).collect();
     let mut rules = format!(
         "{{\n  \"schema\": 1,\n  \"presetVersions\": [{}],\n  \"maxFileBytes\": {MAX_SHARED_PRESET_BYTES},\n  \
-         \"maxFiles\": {MAX_SHARED_PRESETS},\n  \"devices\": [",
+         \"maxFiles\": {MAX_SHARED_PRESETS},\n  \"text\": {{ \"name\": {MAX_PRESET_NAME}, \"author\": \
+         {MAX_PRESET_NAME}, \"artist\": {MAX_PRESET_NAME}, \"description\": {MAX_PRESET_DESCRIPTION}, \"tag\": \
+         {MAX_PRESET_TAG}, \"tags\": {MAX_PRESET_TAGS} }},\n  \"devices\": [",
         versions.join(", ")
     );
     for (n, info) in DEVICES.iter().enumerate() {

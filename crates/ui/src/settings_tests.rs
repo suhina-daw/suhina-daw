@@ -215,6 +215,8 @@ fn settings_survive_a_round_trip() {
         zoom: 130,
         map_window: true,
         map_window_rect: Some([-1600, 40, 900, 700]),
+        preset_window: true,
+        preset_window_rect: Some([-900, 60, 420, 560]),
         color_window_rect: Some([-1200, 90, 340, 315]),
         saved_colors: vec![suhina_engine::model::Rgb(37, 119, 231), suhina_engine::model::Rgb(230, 12, 90)],
         backup: suhina_session::backup::Interval::Minutes(240),

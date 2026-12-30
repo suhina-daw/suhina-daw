@@ -1413,3 +1413,22 @@ fn a_shipped_presets_copy_is_read_only_and_listed_once() {
     run(&mut p, "device.add", json!({ "track": 3, "preset": copy.display().to_string() })).unwrap();
     let _ = std::fs::remove_dir_all(&settings);
 }
+
+/// A preset that came with Suhina, changed and saved under its own name, becomes the person's own in
+/// User; the shipped one and its copy stay as they were.
+#[test]
+fn a_shipped_preset_saved_again_goes_to_user() {
+    let settings = temp("preset-shipped-saved");
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    suhina_session::unpack_stock_presets(&settings);
+    let copy = settings.join("Presets/eq/Suhina/Telephone.eq.preset.suhina");
+    let before = std::fs::read(&copy).unwrap();
+    run(&mut p, "device.add", json!({ "track": 3, "stock": "eq/telephone" })).unwrap();
+    let saved = run(&mut p, "device.savePreset", json!({ "track": 3, "device": 0, "name": "Telephone" })).unwrap();
+    let own = settings.join("Presets/eq/User/Telephone.eq.preset.suhina");
+    assert_eq!(saved["preset"], own.display().to_string());
+    assert!(own.exists());
+    assert_eq!(std::fs::read(&copy).unwrap(), before);
+    let _ = std::fs::remove_dir_all(&settings);
+}

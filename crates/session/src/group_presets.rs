@@ -214,6 +214,7 @@ pub(crate) fn save(session: &mut Session, params: &Value) -> Result<Value, Comma
     let folder = preset_folders::ready_user_folder(base, KIT_PRESET_FOLDER).map_err(CommandError::new)?;
     let target = folder.join(&file_name);
     let staging = folder.join(format!("{file_name}.suhina-new"));
+    preset_folders::allow_replacing(&target);
     crate::files::stage_and_rename(&staging, &target, &bytes)
         .map_err(|e| CommandError::new(format!("{}: {e}", target.display())))?;
     Ok(json!({ "preset": target.display().to_string(), "name": name }))
