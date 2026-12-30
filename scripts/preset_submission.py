@@ -46,7 +46,8 @@ COUNT = re.compile(r"<!-- preset-submission: ([0-9]{1,4}) -->")
 # The file's name in backticks, then one json block and nothing else. No line of valid JSON starts
 # with a backtick, so a second block inside the match is refused as not JSON.
 COMMENT = re.compile(r"\s*`[^\n]*`[ \t]*\n\s*```json[ \t]*\n(.*?)\n```\s*", re.DOTALL)
-RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"{port}{n}" for port in ("COM", "LPT") for n in range(1, 10))}
+# Names Windows keeps for devices. It reads a superscript digit as the digit.
+RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"{port}{n}" for port in ("COM", "LPT") for n in "123456789\u00b9\u00b2\u00b3")}
 MARKER = "<!-- preset-submission-report -->"
 
 
@@ -311,7 +312,7 @@ def report(api, issue, refusal, run_url):
                 f"{fenced(refusal)}\n\n"
                 "The presets are taken only as they were approved, so a corrected one is a new submission.")
     else:
-        body = (f"The presets were not refused, but [the run]({run_url}) failed before it was done. "
+        body = (f"The presets were not refused, but [the run]({run_url}) stopped before it was done. "
                 "A maintainer can read its log and run the failed jobs again.")
     body += f"\n\n{MARKER}"
     before = [c for c in api.pages(f"issues/{issue}/comments") if MARKER in c["body"]]

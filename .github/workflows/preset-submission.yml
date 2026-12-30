@@ -119,9 +119,11 @@ jobs:
 
   report:
     needs: [check, publish]
+    # A job that is stopped, by hand or at its timeout, can count as cancelled.
     if: >-
-      always() && (needs.check.outputs.result == 'refused' || needs.check.result == 'failure'
-      || needs.publish.result == 'failure')
+      always() && (needs.check.outputs.result == 'refused'
+      || needs.check.result == 'failure' || needs.check.result == 'cancelled'
+      || needs.publish.result == 'failure' || needs.publish.result == 'cancelled')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -200,10 +200,14 @@ class Submission(unittest.TestCase):
             with self.subTest(device=device):
                 self.assertIn("device:", self.refusal(comment(preset(device=device))))
         for name in ("", " A", "A ", ".A", "A.", "..", "../A", "a/b", "a\\b", "a:b", "a*", "a?", 'a"', "a<b", "a|b",
-                     "a\nb", "a\0b", "a\u202eb", "a\u200bb", "\ud800a", "con", "NUL.x", "é", "a" * 250, None, 3):
+                     "a\nb", "a\0b", "a\u202eb", "a\u200bb", "\ud800a", "con", "NUL.x", "COM\u00b9", "lpt\u00b3.x", "é", "a" * 250, None, 3):
             with self.subTest(name=name):
                 # As the escape, since a lone surrogate has no UTF-8.
                 self.assertIn("name:", self.refusal(comment(json.dumps({"device": "eq", "name": name}))))
+
+    def test_a_name_that_only_starts_like_a_reserved_one_passes(self):
+        for name in ("COM10", "Contour", "LPT", "Null.1"):
+            self.assertEqual(ps.preset_path(preset(name))[0], f"eq/{name}.eq.preset.suhina")
 
     def test_what_is_not_a_preset_file(self):
         for content in ("", "[]", "{", '{"name": "A", "name": "B", "device": "eq"}', "[" * 60000, "9" * 5000):
@@ -281,7 +285,7 @@ sys.exit(1 if code == 101 else code)
         self.assertIn("`````text\na: name: @someone closes #1 ````\n```\n<img src=x>\N{REPLACEMENT CHARACTER}\n`````\n",
                       said["body"])
         ps.report(hub, 7, "", "https://example.test/run")
-        self.assertIn("[the run](https://example.test/run) failed", hub.comments[-1]["body"])
+        self.assertIn("[the run](https://example.test/run) stopped", hub.comments[-1]["body"])
         ps.report(hub, 7, "x\n" * 50000, "")
         self.assertLess(len(hub.comments[-1]["body"]), 65536)
 
@@ -301,6 +305,12 @@ class Workflow(unittest.TestCase):
         self.assertEqual(re.findall(r"permission-\S+: \w+", self.job("publish")),
                          ["permission-contents: write", "permission-pull-requests: write"])
         self.assertNotIn("refusal", self.job("publish"))
+
+    def test_a_run_that_stops_is_reported(self):
+        # A job that is stopped, by hand or at its timeout, can count as cancelled.
+        for job in ("check", "publish"):
+            for result in ("failure", "cancelled"):
+                self.assertIn(f"needs.{job}.result == '{result}'", self.job("report"))
 
     def test_no_expression_reaches_a_script(self):
         for line in re.findall(r"(?m)^\s*(?:- )?run: (.*)$", WORKFLOW):
