@@ -40,7 +40,10 @@ its `INFO` and finds parameters by id, so the change is mostly the device's own 
    `crates/als/src/devices_tests.rs`, and `docs/spec/device-import.md` says so.
 6. **Documents:** the device's spec in `docs/spec/<name>.md`, when it has one; and the crate's row in
    `docs/architecture.md` when it names the parameters.
-7. **Build the app and look at the panel** (`docs/workflow.md` › Built-in devices and settings).
+7. **The website's preset rules:** a new parameter or range changes `docs/guide-data/preset-rules.json`;
+   its test in `crates/device-registry/src/preset_check_tests.rs` fails until it is written again
+   (`docs/spec/preset-rules.md` › The rules file has the command).
+8. **Build the app and look at the panel** (`docs/workflow.md` › Built-in devices and settings).
 
 ## A new built-in device
 
@@ -64,5 +67,6 @@ its `INFO` and finds parameters by id, so the change is mostly the device's own 
    `suhina_device_api::conformance_test!(Name::with_rate);`; the registry's conformance test
    covers it once it is listed. A device whose sound is the point gets a golden render.
 5. **Documents**: the crate's row in `docs/architecture.md` and the crate map; the devices table
-   of `ROADMAP.md`; `docs/spec/device-import.md` when it imports.
+   of `ROADMAP.md`; `docs/spec/device-import.md` when it imports; and
+   `docs/guide-data/preset-rules.json`, as for a parameter.
 6. **Build the app and check the panel.**

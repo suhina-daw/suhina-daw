@@ -78,7 +78,7 @@ jobs:
           changed=$(git diff --no-renames --name-only "$BASE" HEAD)
           code=$(printf '%s\n' "$changed" \
             | grep -Ev '^docs/|\.md$|^LICENSE$|^NOTICE$|^scripts/|^\.github/|^deny\.toml$' || true)
-          if printf '%s\n' "$changed" | grep -Eqx '\.github/workflows/ci\.yml|\.github/actions/rust/action\.yml'; then
+          if printf '%s\n' "$changed" | grep -Eqx '\.github/workflows/ci\.yml|\.github/actions/rust/action\.yml|docs/guide-data/preset-rules\.json'; then
             code=true
           fi
           if [ -n "$code" ]; then echo "code=true"; else echo "code=false"; fi >> "$GITHUB_OUTPUT"

@@ -22,41 +22,21 @@ const HEARD: f32 = 0.003;
 const NOTE: u8 = 60;
 
 /// What is wrong with the preset file at `path` whose key is `key` and whose text is `text`, each
-/// fault naming its field; empty for one that can ship.
+/// fault naming its field; empty for one that can ship. What it holds is checked as any preset that
+/// is shared; what is checked here is its place in `presets/` and its sound.
 fn faults(key: &str, path: &str, text: &str) -> Vec<String> {
-    let (preset, tags) = match read_preset_file(text.as_bytes()) {
-        Ok(read) => read,
-        Err(e) => return vec![e],
+    let preset = match preset_check::read_shared(text.as_bytes()) {
+        Ok(preset) => preset,
+        Err(faults) => return faults.iter().map(PresetFault::to_string).collect(),
     };
     let mut faults = Vec::new();
-    if text.len() > MAX_PRESET_BYTES {
-        faults.push(format!("the file is over {} KiB", MAX_PRESET_BYTES / 1024));
-    }
     let device = key.split('/').next().unwrap();
     if preset.device != device {
-        faults.push(format!("device is {:?}, and the file lies in presets/{device}", preset.device));
+        faults.push(format!("device: is {:?}, and the file lies in presets/{device}", preset.device));
     }
     let named = path.rsplit('/').next().and_then(|file| preset_name(device, file));
     if named != Some(&preset.name) {
-        faults.push(format!("name is {:?}, and the file is named after {:?}", preset.name, named.unwrap_or_default()));
-    }
-    if let Err(e) = check_preset_name(&preset.name) {
-        faults.push(format!("name: {e}"));
-    }
-    if tags.is_empty() {
-        faults.push("tags: a stock preset has at least one".into());
-    }
-    let file: serde_json::Value = serde_json::from_str(text).unwrap();
-    let values = file["params"].as_object().unwrap();
-    for (id, read) in &preset.params {
-        match values.get(*id).and_then(serde_json::Value::as_f64) {
-            None => faults.push(format!("params: {id} is missing")),
-            Some(value) if value != *read => faults.push(format!("params: {id} is {value}, which is read as {read}")),
-            Some(_) => {}
-        }
-    }
-    for id in values.keys().filter(|id| !preset.params.iter().any(|(known, _)| known == id)) {
-        faults.push(format!("params: {} has no {id}", preset.device));
+        faults.push(format!("name: is {:?}, and the file is named after {:?}", preset.name, named.unwrap_or_default()));
     }
     match peak(&preset) {
         Err(e) => faults.push(e),
@@ -87,13 +67,8 @@ fn peak(preset: &Preset) -> Result<f32, String> {
     };
     let mut device =
         create_with(preset.device, f64::from(RATE), asset.as_ref()).ok_or("the device is not made at 48 kHz")?;
-    if let Some(instrument) = &preset.instrument {
-        if instrument.sample.is_some() || instrument.model.is_some() {
-            return Err("instrument: a stock preset brings no sample or model file of its own".into());
-        }
-        if let Some(profile) = &instrument.profile {
-            device.load_model_state(&profile.encode()).map_err(|e| format!("instrument: {e}"))?;
-        }
+    if let Some(profile) = preset.instrument.as_ref().and_then(|instrument| instrument.profile.as_ref()) {
+        device.load_model_state(&profile.encode()).map_err(|e| format!("instrument: {e}"))?;
     }
     let info = device.info().clone();
     for (id, value) in &preset.params {
@@ -271,6 +246,7 @@ fn a_faulty_stock_preset_is_told_by_its_field() {
     let mut good: serde_json::Value =
         serde_json::from_slice(&write_preset_file("utility", "Mine", None, &[]).unwrap()).unwrap();
     good["tags"] = serde_json::json!(["plain"]);
+    good["author"] = "me".into();
     let check = |change: &dyn Fn(&mut serde_json::Value)| {
         let mut file = good.clone();
         change(&mut file);
@@ -284,16 +260,16 @@ fn a_faulty_stock_preset_is_told_by_its_field() {
         let faults = check(change);
         assert!(faults.len() == 1 && faults[0].contains(said), "{said}: {faults:?}");
     };
-    one(&|file| file["name"] = "Other".into(), "name is \"Other\"");
+    one(&|file| file["name"] = "Other".into(), "name: is \"Other\"");
     one(&|file| file["tags"] = serde_json::json!([]), "tags");
     one(&|file| file["params"][id] = (first.max + 1.0).into(), id);
     one(&|file| drop(file["params"].as_object_mut().unwrap().remove(id)), &format!("{id} is missing"));
-    one(&|file| file["params"]["nothing"] = 0.into(), "has no nothing");
+    one(&|file| file["params"]["nothing"] = 0.into(), "has no \"nothing\"");
     one(&|file| file["role"] = "instrument".into(), "effect");
     one(&|file| file["version"] = (PRESET_VERSION + 1).into(), "version");
 
     let elsewhere = faults("delay/mine", "presets/delay/Mine.delay.preset.suhina", &good.to_string());
-    assert!(elsewhere.iter().any(|fault| fault.contains("device is \"utility\"")), "{elsewhere:?}");
+    assert!(elsewhere.iter().any(|fault| fault.contains("device: is \"utility\"")), "{elsewhere:?}");
 }
 
 /// The render is what finds a preset nobody would hear and one that clips.
@@ -303,6 +279,7 @@ fn a_silent_and_a_clipping_stock_preset_are_told() {
         let mut file: serde_json::Value =
             serde_json::from_slice(&write_preset_file(device, "Mine", None, values).unwrap()).unwrap();
         file["tags"] = serde_json::json!(["plain"]);
+        file["author"] = "me".into();
         faults(&format!("{device}/mine"), &format!("presets/{device}/Mine.{device}.preset.suhina"), &file.to_string())
     };
     assert_eq!(rendered("utility", &[]), Vec::<String>::new());

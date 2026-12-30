@@ -18,9 +18,13 @@ use suhina_device_sdk::builtin::{self, Layout, Panel};
 use suhina_device_sdk::ui::{UiExpression, UiValue, Widget};
 
 mod instrument_preset;
+mod preset_check;
 pub use instrument_preset::{
     InstrumentPreset, MAX_PRESET_MODEL_BYTES, MAX_PRESET_SAMPLE_BYTES, PRESET_MODEL_FILE, PresetModel, PresetSample,
     PresetSourceScope, portable_relative_path,
+};
+pub use preset_check::{
+    MAX_SHARED_PRESET_BYTES, MAX_SHARED_PRESETS, PresetFault, check_shared_preset, preset_rules, printable,
 };
 pub use suhina_dsp::modal::profile::ModalProfile;
 

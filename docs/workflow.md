@@ -366,6 +366,7 @@ enforces it, and `python scripts/docs.py impact` lists the documents that cover 
 | MCP tools, or how agents use commands | [`mcp.md`](mcp.md) (the command list, [`commands.md`](commands.md), is generated) |
 | What works for users | a new bullet as a file of its own in [`works-now/`](works-now/README.md), folded into [`ROADMAP.md`](../ROADMAP.md) › What works now on `next`; a bullet already there is changed in `ROADMAP.md`; [`README.md`](../README.md) if it shows it |
 | A setting in the Settings window (`settings_rows.rs`) | the table and rules in [`spec/ui-settings.md`](spec/ui-settings.md), and `docs/guide-data/settings-help.json` |
+| A built-in device's parameters, name or shipped files | `docs/guide-data/preset-rules.json`, written by the test that compares it ([`spec/preset-rules.md`](spec/preset-rules.md) › The rules file) |
 | A rule in `AGENTS.md` or this file | that file only: each rule is written once |
 | A checklist a skill in `.claude/skills/` gives | that skill (`docs.py check` checks the paths and symbols it names) |
 
