@@ -86,6 +86,8 @@ pub(super) struct PresetViews {
     place: MapWindow,
     /// The item being tried, so another one selected takes its place.
     trying: Option<String>,
+    /// The presets' revision an export's faults were last looked for at.
+    checked: u64,
     /// What the save dialog that is open writes.
     exporting: Option<PathBuf>,
     turns: Turns,
@@ -385,9 +387,9 @@ impl App {
                 });
             }
             Err(e) => {
-                self.status = Status::Error(e.message().to_owned());
                 // The row that was moved to cannot be tried: what is heard is the old sound.
                 self.end_trial();
+                self.status = Status::Error(e.message().to_owned());
             }
         }
     }
@@ -395,7 +397,10 @@ impl App {
     fn end_trial(&mut self) {
         self.preset_views.trying = None;
         if self.session().is_some_and(|session| session.tried_preset().is_some()) {
-            let _ = self.projects.execute("preset.endTry", &json!({}));
+            self.status = match self.projects.execute("preset.endTry", &json!({})) {
+                Ok(_) => Status::Hint("Stopped trying: the track sounds as before".into()),
+                Err(e) => Status::Error(e.message().to_owned()),
+            };
         }
     }
 
@@ -403,6 +408,7 @@ impl App {
     /// the order of changes for Undo.
     pub(super) fn follow_presets(&mut self) {
         self.preset_views.turns.follow(&self.projects);
+        self.follow_faults();
         let Some(trying) = self.preset_views.trying.clone() else { return };
         // Changing the device kept the preset, or its track went.
         let Some(tried) = self.session().and_then(Session::tried_preset) else {
@@ -419,6 +425,18 @@ impl App {
         if let Some(item) = preset_view::one_preset(state).filter(|item| item.key != trying).cloned() {
             self.try_preset(&item);
         }
+    }
+
+    /// Looks again for what keeps the last export from being made once a preset changed, so a fault
+    /// that is put right goes.
+    fn follow_faults(&mut self) {
+        let revision = self.projects.preset_revision();
+        if std::mem::replace(&mut self.preset_views.checked, revision) == revision {
+            return;
+        }
+        let Some((path, _)) = self.preset_list().presets.faults.take() else { return };
+        let faults = self.projects.export_faults(&path).unwrap_or_default();
+        self.preset_list().presets.faults = (!faults.is_empty()).then_some((path, faults));
     }
 
     /// Undo and Redo take changes back in the order they were made: whether this turn was a change
@@ -549,6 +567,7 @@ fn hand_over(from: &mut BrowserState, to: &mut BrowserState, selection: bool) {
     if selection {
         to.search = std::mem::take(&mut from.search);
         to.scroll = from.scroll;
+        to.presets.faults = from.presets.faults.take();
         to.selected.clone_from(&from.selected);
         to.anchor.clone_from(&from.anchor);
         to.list_focused = from.list_focused;

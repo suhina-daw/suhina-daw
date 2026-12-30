@@ -192,6 +192,7 @@ fn a_preset_is_tried_from_the_list_and_the_old_sound_comes_back() {
     assert_eq!(gain_heard(&h), 3.0);
     click(&mut h, "Try on Drums");
     assert_eq!(gain_heard(&h), 3.0, "the old sound");
+    assert!(matches!(h.state().status(), Status::Hint(text) if text.contains("as before")));
     click(&mut h, "Browser Two");
     click(&mut h, "Try on Drums");
     assert_eq!(gain_heard(&h), 2.0);
@@ -250,15 +251,17 @@ fn a_collection_is_made_named_and_told_why_it_cannot_be_exported() {
     assert!(h.query_by_label("Browser Night Drive").is_some(), "{:?}", h.state().status());
     assert!(h.query_by_label("Description").is_some(), "the renamed collection stays selected");
     click(&mut h, "Export the collection as one file");
-    assert!(h.query_by_label_contains("Cannot export: One: Author").is_some(), "{:?}", h.state().status());
+    assert!(h.query_by_label_contains("Cannot export: One: Author:").is_some(), "{:?}", h.state().status());
     assert!(h.state_mut().take_pick_request().is_none(), "nothing is written while something is wrong");
 
     for name in ["One", "Two"] {
         let key = preset(&dir, name).display().to_string();
         let params = json!({ "preset": key, "author": "me", "tags": ["a"] });
         h.state_mut().projects_mut().execute("device.setPresetDetails", &params).unwrap();
+        h.run();
+        let left = h.query_all_by_label_contains("Cannot export").count();
+        assert_eq!(left, if name == "One" { 2 } else { 0 }, "a fault put right goes");
     }
-    h.run();
     click(&mut h, "Export the collection as one file");
     let status = format!("{:?}", h.state().status());
     let asked = h.state_mut().take_pick_request().expect(&status);

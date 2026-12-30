@@ -649,9 +649,9 @@ fn fault_lines(ui: &mut Ui, area: Rect, state: &mut BrowserState) {
         );
         let field = field_name(fault.field);
         let text = if of_collection && fault.preset.is_some() {
-            format!("{}: {field} {}", fault.name, fault.reason)
+            format!("{}: {field}: {}", fault.name, fault.reason)
         } else {
-            format!("{field} {}", fault.reason)
+            format!("{field}: {}", fault.reason)
         };
         let response =
             widgets::button_area(ui, line, Id::unique(("preset-fault", index)), format!("Cannot export: {text}"));
