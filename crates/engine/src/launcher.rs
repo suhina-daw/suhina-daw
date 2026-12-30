@@ -992,7 +992,7 @@ impl ClipLauncher {
                 for (i, a) in slot.clip.iter_mut().flat_map(|plan| plan.audio.iter_mut()).enumerate() {
                     if let Some(voice) = a.stretch.as_ref() {
                         a.voice = Some(voices.len());
-                        voices.push((prepare::Place { column: c, slot: s, audio: i }, voice.spec(), a.fingerprint));
+                        voices.push((prepare::Place { column: c, slot: s, audio: i }, voice.clone(), a.fingerprint));
                     }
                 }
             }
@@ -1292,7 +1292,7 @@ fn carry(
     for a in new_plan.audio.iter_mut().filter(|a| a.voice.is_none_or(|i| voices.claim(i) != prepare::TAKEN)) {
         if let Some(voice) = a.stretch.as_mut() {
             if voices.inline() && playing.stretched {
-                voice.prepare();
+                voice.prepare_launch(0);
             }
             prepare::to_playing(voice, &playing, frames_per_beat);
         }

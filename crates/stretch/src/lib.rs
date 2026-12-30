@@ -119,6 +119,7 @@ pub struct Stretch {
     channels: usize,
     bands: usize,
     stft: Stft,
+    start: Option<Box<Start>>,
     band_data: Vec<Band>,
     predictions: Vec<Prediction>,
     peaks: Peaks,
@@ -127,8 +128,7 @@ pub struct Stretch {
     output_map: Vec<MapPoint>,
     freq_multiplier: f32,
     freq_tonality_limit: f32,
-    /// The spectral envelope the formant handling works from, one entry per bin and two spare
-    /// for interpolating at the top. Allocated when the stretch is built.
+    /// One spectral envelope value per bin. Allocated when the stretch is built.
     formant_metric: Vec<f32>,
     /// The recent input block, two samples summed into one, for the fundamental estimate.
     formant_samples: Vec<f32>,
@@ -141,8 +141,6 @@ pub struct Stretch {
     formant_multiplier: f32,
     inv_formant_multiplier: f32,
     formant_compensation: bool,
-    /// Cycles per sample; 0 detects the pitch from the input signal.
-    formant_base_freq: f32,
     sample_rate: f32,
     freq_estimate: f32,
     samples_since_last: usize,
@@ -157,6 +155,35 @@ pub struct Stretch {
     preroll_channel: Vec<f32>,
 }
 
+/// State carried across calls to process. The scratch buffers are rebuilt on every hop.
+#[derive(Clone)]
+struct Start {
+    history: stft::History,
+    bands: Vec<Band>,
+    previous_energy: Vec<f32>,
+    samples_since_last: usize,
+    prev_input_offset: i64,
+    did_seek: bool,
+    seek_time_factor: f32,
+    silence_counter: usize,
+    silence_first: bool,
+    random: u32,
+}
+
+/// Each lag removes one sample from each end of the overlap. Accumulate in double
+/// precision so that short, loud attacks do not leave a spurious correlation in silence.
+fn normalize_correlation(samples: &[f32], scores: &mut [f32]) {
+    let square = |x: f32| f64::from(x) * f64::from(x);
+    let mut left = samples.iter().copied().map(square).sum::<f64>();
+    let mut right = left;
+    for ((score, &first), &last) in scores.iter_mut().zip(samples).zip(samples.iter().rev()) {
+        let scale = (left.max(0.0) * right.max(0.0)).sqrt();
+        *score = if scale > 0.0 { (*score / scale as f32).clamp(-1.0, 1.0) } else { 0.0 };
+        left -= square(last);
+        right -= square(first);
+    }
+}
+
 impl Stretch {
     /// The default preset: 120 ms blocks, 30 ms apart.
     pub fn new(channels: usize, sample_rate: f32) -> Self {
@@ -169,8 +196,8 @@ impl Stretch {
     }
 
     /// Blocks of `block` samples, `interval` samples apart, at `sample_rate` (used by the formant
-    /// fundamental search). Allocates; everything after this except [`Stretch::flush`] and
-    /// [`Stretch::exact`] does not.
+    /// fundamental search). Allocates, as do [`Stretch::remember_start`], [`Stretch::flush`]
+    /// and [`Stretch::exact`]. Streaming and restoring a saved start never allocate.
     pub fn with_blocks(channels: usize, block: usize, interval: usize, sample_rate: f32) -> Self {
         let channels = channels.max(1);
         let block = block.max(16);
@@ -190,7 +217,7 @@ impl Stretch {
             output_map: vec![MapPoint::default(); bands],
             freq_multiplier: 1.0,
             freq_tonality_limit: 0.5,
-            formant_metric: vec![0.0; bands + 2],
+            formant_metric: vec![0.0; bands],
             formant_samples: vec![0.0; block + 2],
             formant_correlation: vec![0.0; block + 2],
             formant_log_envelope: vec![0.0; bands + 2],
@@ -199,7 +226,6 @@ impl Stretch {
             formant_multiplier: 1.0,
             inv_formant_multiplier: 1.0,
             formant_compensation: false,
-            formant_base_freq: 0.0,
             sample_rate: if sample_rate.is_finite() && sample_rate > 0.0 { sample_rate } else { 0.0 },
             freq_estimate: 0.0,
             samples_since_last: usize::MAX,
@@ -211,8 +237,45 @@ impl Stretch {
             random: 0x9E37_79B9,
             preroll: vec![0.0; output_latency * channels],
             preroll_channel: vec![0.0; output_latency.max(block)],
+            start: None,
             stft,
         }
+    }
+
+    /// Remember the position after pre-roll for repeated launches. Allocates once
+    /// on the preparation thread. The settings must stay the same between launches.
+    pub fn remember_start(&mut self) {
+        self.start = Some(Box::new(Start {
+            history: self.stft.history(),
+            bands: self.band_data.clone(),
+            previous_energy: self.predictions.iter().map(|p| p.energy).collect(),
+            samples_since_last: self.samples_since_last,
+            prev_input_offset: self.prev_input_offset,
+            did_seek: self.did_seek,
+            seek_time_factor: self.seek_time_factor,
+            silence_counter: self.silence_counter,
+            silence_first: self.silence_first,
+            random: self.random,
+        }));
+    }
+
+    /// Restore this stretcher's own pre-roll without running the transforms again.
+    /// No buffers change size after construction. Never allocates or frees.
+    pub fn restore_start(&mut self) {
+        let Some(start) = &self.start else { return };
+        self.stft.restore(&start.history);
+        self.band_data.copy_from_slice(&start.bands);
+        // The next phase prediction uses the preceding block's energy.
+        for (prediction, &energy) in self.predictions.iter_mut().zip(&start.previous_energy) {
+            prediction.energy = energy;
+        }
+        self.samples_since_last = start.samples_since_last;
+        self.prev_input_offset = start.prev_input_offset;
+        self.did_seek = start.did_seek;
+        self.seek_time_factor = start.seek_time_factor;
+        self.silence_counter = start.silence_counter;
+        self.silence_first = start.silence_first;
+        self.random = start.random;
     }
 
     pub fn channels(&self) -> usize {
@@ -271,16 +334,6 @@ impl Stretch {
         self.formant_multiplier = multiplier;
         self.inv_formant_multiplier = 1.0 / multiplier;
         self.formant_compensation = compensate_pitch;
-    }
-
-    pub fn set_formant_semitones(&mut self, semitones: f32, compensate_pitch: bool) {
-        self.set_formant_factor(2f32.powf(semitones / 12.0), compensate_pitch);
-    }
-
-    /// A rough fundamental in cycles per sample for the formant analysis; 0 (the default)
-    /// estimates it from the input signal.
-    pub fn set_formant_base(&mut self, base_freq: f32) {
-        self.formant_base_freq = if base_freq.is_finite() && base_freq > 0.0 { base_freq } else { 0.0 };
     }
 
     /// Input frames [`Stretch::seek`] uses.
@@ -753,13 +806,8 @@ impl Stretch {
             *slot = (0..FACTOR).map(|j| self.stft.recent_input(channel, i * FACTOR + j)).sum();
         }
         let mean = self.formant_samples.iter().take(n).sum::<f32>() / n as f32;
-        let mut energy = 0.0f32;
         for slot in self.formant_samples.iter_mut().take(n) {
             *slot -= mean;
-            energy += *slot * *slot;
-        }
-        if energy <= 0.0 {
-            return 0.0;
         }
         let low_rate = rate / FACTOR as f32;
         let min_lag = ((low_rate / 700.0).floor() as usize).max(2);
@@ -767,29 +815,15 @@ impl Stretch {
         if min_lag.saturating_add(2) >= max_lag {
             return 0.0;
         }
-        let samples = &self.formant_samples;
-        let correlation = |lag: usize| -> f32 {
-            let (mut dot, mut left, mut right) = (0.0f32, 0.0f32, 0.0f32);
-            for i in 0..n - lag {
-                let a = samples.get(i).copied().unwrap_or(0.0);
-                let b = samples.get(i + lag).copied().unwrap_or(0.0);
-                dot += a * b;
-                left += a * a;
-                right += b * b;
-            }
-            let denominator = (left * right).sqrt();
-            if denominator > 0.0 { dot / denominator } else { 0.0 }
-        };
-        let mut best = -1.0f32;
-        for lag in min_lag..=max_lag {
-            let r = correlation(lag);
-            if let Some(slot) = self.formant_correlation.get_mut(lag) {
-                *slot = r;
-            }
-            if r > best {
-                best = r;
-            }
+        let Some(samples) = self.formant_samples.get(..n) else { return 0.0 };
+        let Some(scores) = self.formant_correlation.get_mut(..=max_lag) else { return 0.0 };
+        self.stft.autocorrelate(samples, scores);
+        normalize_correlation(samples, scores);
+        // Keep the search endpoints one-sided, as in the direct lag search.
+        if let Some(before) = scores.get_mut(min_lag - 1) {
+            *before = 0.0;
         }
+        let best = scores.iter().skip(min_lag).copied().fold(0.0, f32::max);
         if best < 0.25 {
             return 0.0;
         }
@@ -823,10 +857,10 @@ impl Stretch {
     /// larger band lies within half a harmonic spacing on either side and it is strictly larger
     /// than its left neighbor; consecutive peaks are joined straight in log energy and the ends
     /// held flat. The original max/min smoothing sags between harmonics and hides weak ones.
-    fn formant_envelope_through_peaks(&mut self, bands: usize) {
+    fn formant_envelope_through_peaks(&mut self, bands: usize, spacing: f32) {
         // Round rather than truncate: an exact half spacing (110 Hz at 48 kHz) must not flip
         // between 10 and 11 bands over a one-ulp difference between platforms.
-        let half_spacing = ((self.freq_estimate + 0.5) * 0.5).min(bands as f32).round() as isize;
+        let half_spacing = ((spacing + 0.5) * 0.5).min(bands as f32).round() as isize;
         let metric = &self.formant_metric;
         let stack = &mut self.formant_stack;
         let mark = &mut self.formant_mark;
@@ -915,60 +949,19 @@ impl Stretch {
                 peak_energy = energy;
             }
         }
-        if self.formant_base_freq > 0.0 {
-            self.freq_estimate = self.stft.freq_to_bin(self.formant_base_freq);
-        } else {
-            let measured = self.estimate_frequency(strongest);
-            if measured > 1.5 {
-                self.freq_estimate = measured;
-            }
+        if peak_energy <= 0.0 || self.sample_rate == 0.0 {
+            return;
         }
-        if self.freq_estimate > 1.5 {
-            self.formant_envelope_through_peaks(bands);
+        self.freq_estimate = self.estimate_frequency(strongest);
+        // A breath or a cymbal has an envelope even without a fundamental. Use the
+        // same peak spacing whether the sound follows a vowel or starts the clip.
+        const UNPITCHED_SPACING_HZ: f32 = 100.0;
+        let spacing = if self.freq_estimate > 1.5 {
+            self.freq_estimate
         } else {
-            let decay = 1.0 - 1.0 / (self.freq_estimate * 0.5 + 1.0);
-            // No fundamental to smooth around (silence, mostly): leave the energies as they are.
-            if !(decay > 0.0 && decay.is_finite()) {
-                return;
-            }
-            let mut e = 0.0;
-            for _ in 0..2 {
-                for b in (0..bands).rev() {
-                    let value = self.formant_metric.get(b).copied().unwrap_or(0.0);
-                    e = value.max(e * decay);
-                    if let Some(metric) = self.formant_metric.get_mut(b) {
-                        *metric = e;
-                    }
-                }
-                for b in 0..bands {
-                    let value = self.formant_metric.get(b).copied().unwrap_or(0.0);
-                    e = value.max(e * decay);
-                    if let Some(metric) = self.formant_metric.get_mut(b) {
-                        *metric = e;
-                    }
-                }
-            }
-            let rise = 1.0 / decay;
-            if !rise.is_finite() {
-                return;
-            }
-            for _ in 0..2 {
-                for b in (0..bands).rev() {
-                    let value = self.formant_metric.get(b).copied().unwrap_or(0.0);
-                    e = value.min(e * rise);
-                    if let Some(metric) = self.formant_metric.get_mut(b) {
-                        *metric = e;
-                    }
-                }
-                for b in 0..bands {
-                    let value = self.formant_metric.get(b).copied().unwrap_or(0.0);
-                    e = value.min(e * rise);
-                    if let Some(metric) = self.formant_metric.get_mut(b) {
-                        *metric = e;
-                    }
-                }
-            }
-        }
+            self.stft.freq_to_bin(UNPITCHED_SPACING_HZ / self.sample_rate)
+        };
+        self.formant_envelope_through_peaks(bands, spacing);
         for b in 0..bands {
             let input_freq = self.stft.bin_to_freq(b as f32);
             let mapped = if self.formant_compensation { self.map_freq(input_freq) } else { input_freq };
@@ -976,6 +969,9 @@ impl Stretch {
             let target = Self::formant_at(&self.formant_metric, bands, target_band);
             let input = self.formant_metric.get(b).copied().unwrap_or(0.0);
             let ratio = target / (input + 1e-30);
+            // Do not turn a spectral null in noise into a narrow whistle.
+            // A 16x amplitude limit is 24 dB, or 256x in power.
+            let ratio = if self.freq_estimate > 1.5 { ratio } else { ratio.min(256.0) };
             for c in 0..self.channels {
                 if let Some(band) = self.band_data.get_mut(c * bands + b) {
                     band.input_energy *= ratio;

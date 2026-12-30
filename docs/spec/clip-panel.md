@@ -101,7 +101,8 @@ with it, as it is after a tempo change.
 | High quality | **Formants**: how much of a transposed clip's vowel character stays where it was; at 100 % the formants stay at their original frequencies, at 0 % they move with the pitch as before | 0 to 100 % | 100 % | `formants` |
 | Re-pitch, Smooth | No settings: the Warp part is left out, and the other parts take its room | | | |
 
-A new clip's Formants is 100 %. A project saved before version 35 has 0 %, so it sounds as it did.
+A breath or consonant without a clear pitch gets the same envelope correction whether playback
+starts there or follows a vowel. A new clip's Formants is 100 %. A project saved before version 35 has 0 %, so it sounds as it did.
 
 **The audio editor's tools** are in the [audio editor](ui-audio-editor.md)'s own header, right
 of its tabs (› Header), not in a part of the panel: a column of the panel for five small controls

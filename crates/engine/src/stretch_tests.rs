@@ -728,7 +728,36 @@ fn the_longest_grain_is_whole_at_the_highest_file_rate() {
         else {
             panic!("no voice at {rate} Hz")
         };
-        let Engine::Grains(grains) = voice.spec().build().stretch else { panic!("Tonal plays grains") };
+        let Some(Engine::Grains(grains)) = voice.prepared().stretch else { panic!("Tonal plays grains") };
         assert_eq!(grains.grain_frames(), want, "{rate} Hz");
+    }
+}
+
+#[test]
+fn prepared_formant_launches_match_cold_starts_after_playback_and_seeking() {
+    for rate in [44_100, 48_000, 96_000] {
+        let data = vowel(110.0, 2.0, rate);
+        let mut audio = region(&[(0.0, 0.0), (2.0, 0.9)], StretchMode::HighQuality);
+        audio.transpose = 7.0;
+        audio.warp.formants = 100.0;
+        let c = with(&clip(2.0, 0.25, Some((0.0, 2.0))), &audio);
+        let mut warm = StretchVoice::new(&c, data, 120.0, 48_000).unwrap();
+        let mut cold = warm.clone().prepared();
+        warm.prepare_launch(3);
+        assert!(warm.refill_ahead > 0);
+        assert!(warm.launch.is_some());
+        let mut expected = vec![0.0; 32768];
+        cold.render(&mut expected);
+        assert!(expected.iter().any(|x| x.abs() > 0.001));
+        let mut actual = vec![0.0; expected.len()];
+        for _ in 0..2 {
+            warm.restart();
+            for block in actual.chunks_mut(1024) {
+                warm.render(block);
+            }
+            assert!(actual == expected, "relaunch differs at {rate} Hz");
+            warm.seek(24000);
+            warm.render(&mut actual);
+        }
     }
 }

@@ -48,7 +48,36 @@ pub(crate) struct Stft {
     scratch: Vec<Complex32>,
 }
 
+/// Only the rings needed to continue a stream. FFT plans, scratch, the window
+/// and the current spectrum are not part of the playback history.
+#[derive(Clone)]
+pub(crate) struct History {
+    input: Vec<f32>,
+    input_pos: usize,
+    output: Vec<f32>,
+    output_pos: usize,
+    products: Vec<f32>,
+}
+
 impl Stft {
+    pub(crate) fn history(&self) -> History {
+        History {
+            input: self.input.clone(),
+            input_pos: self.input_pos,
+            output: self.output.clone(),
+            output_pos: self.output_pos,
+            products: self.products.clone(),
+        }
+    }
+
+    pub(crate) fn restore(&mut self, history: &History) {
+        self.input.copy_from_slice(&history.input);
+        self.input_pos = history.input_pos;
+        self.output.copy_from_slice(&history.output);
+        self.output_pos = history.output_pos;
+        self.products.copy_from_slice(&history.products);
+    }
+
     /// An STFT over `channels` channels with `block`-sample windows, `interval` samples apart, and
     /// `extra_history` more samples of input kept for re-analysing the previous position.
     pub(crate) fn new(channels: usize, block: usize, interval: usize, extra_history: usize) -> Self {
@@ -200,6 +229,25 @@ impl Stft {
             if let Some(spectrum) = self.spectrum.get_mut(channel * bins..(channel + 1) * bins) {
                 spectrum.copy_from_slice(&self.work[..bins]);
             }
+        }
+    }
+
+    /// Linear autocorrelation for pitch detection. The input is at most half a block,
+    /// so zero padding to the FFT size keeps the ends from wrapping into each other.
+    /// The analyzed spectrum is separate and synthesis overwrites work on its next pass.
+    pub(crate) fn autocorrelate(&mut self, samples: &[f32], out: &mut [f32]) {
+        self.work.fill(Complex32::default());
+        for (z, &x) in self.work.iter_mut().zip(samples) {
+            z.re = x;
+        }
+        self.forward.process_with_scratch(&mut self.work, &mut self.scratch);
+        for z in &mut self.work {
+            *z = Complex32::new(z.norm_sqr(), 0.0);
+        }
+        self.inverse.process_with_scratch(&mut self.work, &mut self.scratch);
+        let scale = 1.0 / self.fft_size as f32;
+        for (r, z) in out.iter_mut().zip(&self.work) {
+            *r = z.re * scale;
         }
     }
 

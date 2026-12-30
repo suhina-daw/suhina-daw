@@ -49,6 +49,10 @@ fn vowel(f0: f32, frames: usize) -> Vec<f32> {
 
 /// The power-weighted mean frequency of `samples` (a Hann-windowed spectrum, up to 6 kHz).
 fn spectral_centroid(samples: &[f32]) -> f32 {
+    centroid_below(samples, 6_000.0)
+}
+
+fn centroid_below(samples: &[f32], limit: f32) -> f32 {
     use rustfft::FftPlanner;
     const N: usize = 16_384;
     let start = (samples.len() - N) / 2;
@@ -64,7 +68,7 @@ fn spectral_centroid(samples: &[f32]) -> f32 {
     let (mut power, mut weighted) = (0.0f32, 0.0f32);
     for (k, value) in buffer.iter().enumerate().take(N / 2).skip(1) {
         let hz = k as f32 * SR / N as f32;
-        if hz < 6_000.0 {
+        if hz < limit {
             let p = value.norm_sqr();
             power += p;
             weighted += hz * p;
@@ -118,6 +122,60 @@ fn formant_keeping_keeps_the_spectral_envelope_where_it_was() {
         (kept / reference - 1.0).abs() < FORMANT_CENTROID_TOLERANCE,
         "kept centroid {kept} against {reference} (moved: {moved})"
     );
+}
+
+#[test]
+fn formant_correlation_matches_direct_sums_at_each_pitch_lag() {
+    for rate in [44_100, 48_000, 96_000] {
+        let n = rate / 10;
+        let mut stft = Stft::new(1, n * 2, rate / 50, 0);
+        let x: Vec<_> = (0..n).map(|i| (std::f32::consts::TAU * 220.0 * 2.0 * i as f32 / rate as f32).sin()).collect();
+        let mut scores = vec![0.0; rate.div_ceil(140) + 1];
+        stft.autocorrelate(&x, &mut scores);
+        normalize_correlation(&x, &mut scores);
+        for (lag, &score) in scores.iter().enumerate().skip(rate / 1400) {
+            let (mut dot, mut left, mut right) = (0.0f64, 0.0f64, 0.0f64);
+            for (&a, &b) in x.iter().zip(&x[lag..]) {
+                dot += f64::from(a) * f64::from(b);
+                left += f64::from(a).powi(2);
+                right += f64::from(b).powi(2);
+            }
+            let direct = dot / (left * right).sqrt();
+            assert!((f64::from(score) - direct).abs() < 1e-3, "{rate} Hz, lag {lag}: {score} vs {direct}");
+        }
+    }
+}
+
+#[test]
+fn formants_preserve_unpitched_sound_before_and_after_a_vowel() {
+    // Random phases in a fixed 3–8 kHz band, like an initial sibilant.
+    let mut seed = 49u32;
+    let mut spectrum = vec![Complex::default(); SR as usize];
+    for bin in &mut spectrum[3000..8000] {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        *bin = Complex::from_polar(0.01, std::f32::consts::TAU * seed as f32 / u32::MAX as f32);
+    }
+    rustfft::FftPlanner::new().plan_fft_inverse(spectrum.len()).process(&mut spectrum);
+    let noise: Vec<_> = spectrum.iter().map(|z| z.re).collect();
+    let render = |input: &[f32], keep| {
+        let mut stretch = Stretch::with_blocks(1, 9600, 960, SR);
+        stretch.set_transpose_semitones(7.0, 0.0);
+        stretch.set_formant_factor(1.0, keep);
+        let mut out = vec![0.0; input.len()];
+        assert!(stretch.exact(input, &mut out));
+        out
+    };
+    let centroid = |x: &[f32]| centroid_below(x, 14_000.0);
+    let reference = centroid(&noise);
+    let shifted = centroid(&render(&noise, false));
+    let kept = centroid(&render(&noise, true));
+    let mut both = vowel(110.0, noise.len());
+    both.extend_from_slice(&noise);
+    let after = centroid(&render(&both, true)[noise.len()..]);
+    assert!(shifted > reference * 1.25, "{shifted} vs {reference}");
+    assert!((kept / reference - 1.0).abs() < FORMANT_CENTROID_TOLERANCE, "{kept} vs {reference}");
+    assert!((after / kept - 1.0).abs() < FORMANT_CENTROID_TOLERANCE, "{after} vs {kept}");
+    assert!(render(&vec![0.0; noise.len()], true).iter().all(|&x| x == 0.0));
 }
 
 #[test]

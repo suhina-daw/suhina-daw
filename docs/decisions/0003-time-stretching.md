@@ -232,8 +232,54 @@ This port estimates the fundamental from the autocorrelation of the strongest in
 between 70 and 700 Hz. This avoids cancellation when stereo channels have opposite polarity.
 The envelope combines energy from all channels and holds its last value above the spectrum.
 The estimator takes the shortest lag within 97 % of the strongest peak to distinguish a steady
-vowel's period from its multiples. It holds the previous estimate through low-confidence
-frames and draws the envelope through harmonic peaks.
+vowel's period from its multiples. A zero-padded FFT of the half-block of downsampled
+input and the inverse transform of its squared magnitude give all lag sums at once. The
+stretcher reuses the analysis work buffer and plans. Two running sums normalize each
+overlap. This replaces a nested loop whose cost grew with the square of the file rate.
+
+The envelope follows harmonic peaks. Below a normalized correlation of 0.25, the
+peak search uses a fixed 100 Hz spacing and limits the boost per band to 24 dB to
+avoid amplifying leakage at spectral nulls. This keeps unpitched sound independent
+of the previous pitch estimate. Silence skips the correction.
+
+For transposed High quality slots, the launcher preparer (decision 7) now runs the
+pre-roll and fills at least the first 1,024 project frames on the worker. For a scene
+launch, successive columns keep 0, 10, 5 and 15 ms of additional samples queued.
+This spreads refills across callbacks without changing the chunk boundaries or the
+time at which any sample is heard. The worker saves the input and
+output rings, overlap weights, band phases, counters and queued samples. A launch or
+relaunch from the beginning restores those buffers in place. FFT scratch and plans
+are shared with normal playback and are not copied at launch. This trades extra
+memory per prepared slot for a shorter launch callback. Continuing playback, a
+nonzero seek and catching up a voice that arrived late still run on the audio thread.
+
+## Measurements for launching transposed High quality clips
+
+The ignored engine test `formant_launch_cost_per_block` plays a mono synthetic vowel
+at +7 semitones. It prepares the voices before timing each scene launch and the first
+512 stereo frames at 48 kHz (10.67 ms of sound). It times the next 32 blocks separately.
+Each run takes the maximum of four launches and the maximum of 128 playback blocks.
+The table gives the median of three such maxima in milliseconds on a Linux x86-64
+virtual machine (AMD EPYC 9V74, release build, LTO disabled, 16 codegen units).
+The percentages are the Formants setting.
+
+| File kHz | Clips | Launch 0 % | Launch 100 % | Playback 0 % | Playback 100 % |
+|---|---|---|---|---|---|
+| 48 | 1 | 0.07 | 0.07 | 1.95 | 3.89 |
+| 48 | 4 | 0.46 | 0.29 | 7.83 | 10.58 |
+| 48 | 8 | 0.68 | 12.07 | 13.11 | 36.43 |
+| 96 | 1 | 0.26 | 0.16 | 4.37 | 5.86 |
+| 96 | 4 | 0.65 | 0.73 | 7.52 | 16.19 |
+| 96 | 8 | 1.25 | 16.85 | 19.69 | 52.95 |
+
+These are offline wall-clock measurements with a prepared launcher. They include
+scheduling delays and exclude decoding, worker preparation and device latency.
+With other builds and tests idle, the largest individual times across both settings
+were 28.39 ms at launch and 109.52 ms during playback. For eight 96 kHz files at
+100 %, the slowest launch in each run ranged from 1.71 to 18.85 ms. Restoring a
+prepared start avoids the pre-roll transforms, but the 10.67 ms budget can still
+be exceeded, particularly with many voices. These measurements do not establish
+dropout-free playback on an audio device.
 
 ## Measurements (2026-10-11, the warped-vocal project: 80 s, 58 warped clips, 25 files)
 
