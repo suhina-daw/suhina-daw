@@ -111,7 +111,9 @@ Before a block runs, the group copies the notes to each branch:
   is the first such instrument (Choke Group 1 … 4), so two Drum Synth hi-hats on pads of the
   same kit cut each other when their Choke Group matches; through a nested instrument group
   (a layered pad's `Layers` group) the first branch that declares a choke group supplies the
-  pad's group. Choke matching uses the incoming key and velocity, not the outgoing note.
+  pad's group. A nested drum kit declares no choke group to the group that contains it: its
+  pads' choke groups stay inside the kit. Choke matching uses the incoming key and velocity,
+  not the outgoing note.
 - A MIDI channel marker travels with the event it belongs to, including the `AllNotesOff` a choke
   inserts and the note-on after it. A branch that filters out a note-on drops its marker too, so
   it cannot put the next event at the same frame on that channel.

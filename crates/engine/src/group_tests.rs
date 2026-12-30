@@ -1083,6 +1083,41 @@ fn a_drum_synth_choke_group_works_in_an_ordinary_instrument_group() {
 }
 
 #[test]
+fn wrapping_a_drum_kit_in_an_instrument_group_keeps_its_pad_choke_groups_inside() {
+    let pool = noise_pool();
+    let kit = Device::drum_kit(
+        "Kit",
+        kit_pads(|i, pad| {
+            if i == 60 {
+                pad.devices.push(device(
+                    "drum-synth",
+                    &[("voice", 2.0), ("hihat_decay", 1.5), ("hihat_choke", 1.0), ("volume", 0.0)],
+                ));
+            }
+            if i == 61 {
+                // Silent so only the hi-hat's tail tells whether the kick cut it.
+                pad.devices.push(device("drum-synth", &[("voice", 0.0), ("volume", -70.0)]));
+            }
+        }),
+    );
+    let wrapped = group(vec![branch(vec![kit.clone()])], &[]);
+    let notes = vec![note(0.0, 2.0, 60), note(0.5, 2.0, 61)];
+    let direct = render_kit_with(&pool, notes.clone(), 2.0, kit);
+    let in_group = render_kit_with(&pool, notes, 2.0, wrapped);
+    let from = (0.6 * f64::from(SR)) as usize;
+    let to = (1.0 * f64::from(SR)) as usize;
+    let tail = |out: &[f32]| suhina_test_support::rms(&out[from * 2..to * 2]);
+    assert!(tail(&direct) > 0.001, "the open hi-hat rings past the unrelated kick: {}", tail(&direct));
+    assert!(
+        tail(&in_group) > tail(&direct) * 0.9,
+        "wrapping the kit leaves its hi-hat tail unchanged: {} vs {}",
+        tail(&in_group),
+        tail(&direct)
+    );
+    assert!(max_diff(&in_group, &direct) < 1e-5, "{}", max_diff(&in_group, &direct));
+}
+
+#[test]
 fn a_choke_and_the_note_it_precedes_fit_or_are_both_left_out() {
     use crate::group::{HeldOut, Zone, route_events};
     use suhina_device_api::NoteEvent;

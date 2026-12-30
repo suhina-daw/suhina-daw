@@ -102,8 +102,9 @@ comes in as it (otherwise as a placeholder):
 
 ## Devices Suhina cannot run
 
-Max for Live devices are planned to come in as placeholders that keep their parameters, with the
-device's own files copied along with the project, so a set opened in Suhina and saved again still
-has them. The six DS drum synths above will map to drum synth once corpus series 8 records how a
-set stores their parameters and the drum kit import (#101) places them on pads; the rest of the
-Max for Live family stays a placeholder unless a Suhina counterpart is decided.
+Max for Live devices come in today as placeholders that keep only their type, name and on/off
+state. Keeping their parameters and copying the device's own files along with the project is
+planned, so a set opened in Suhina and saved again still has them. The six DS drum synths above
+will map to drum synth once corpus series 8 records how a set stores their parameters and the
+drum kit import (#101) places them on pads; the rest of the Max for Live family stays a
+placeholder unless a Suhina counterpart is decided.

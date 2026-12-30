@@ -152,7 +152,9 @@ choke group; every other voice and all other devices report none.
   uses ([drum kit](drum-kit.md) › Routing and active pads).
 - Choke groups work within a device group or drum kit. Separate tracks or separate groups do not
   choke each other; put the hats that must cut one another on pads of one drum kit (or branches of
-  one group). `Device::choke_group` is the device API hook the group reads; it reads the live
+  one group). A nested drum kit keeps its pads' choke groups to itself and declares none to the
+  group that contains it, so wrapping a kit in a device group leaves its sound unchanged.
+  `Device::choke_group` is the device API hook the group reads; it reads the live
   device value at the start of each block, so changing Voice or Choke Group, by a parameter edit
   or an automation lane, moves the device's group from the next block on.
 
@@ -207,9 +209,9 @@ envelope timing.
   volume in decibels with its gliding and silence bottom, every timbre parameter (all but the
   Hi-hat's Choke Group) changes the sound and stays bounded, decay lengths, tuned pitch (Kick,
   Tom, Snare, sweeps), Kick click/drive/tone, Cymbal brightness and ring modulation, Hi-hat
-  noise mix, Clap bursts, tail and a mid-hit spacing change, extreme and malformed parameter
-  values while a hit sounds, controller 120 and 123 fade, and every voice at every supported
-  sample rate.
+  noise mix, Clap bursts, tail and a mid-hit spacing change in both directions, extreme and
+  malformed parameter values while a hit sounds, controller 120 and 123 fade, and every voice at
+  every supported sample rate.
 - `devices/drum-synth/src/panel.rs`: the layout validates against the device's parameters, every
   control stays inside the canvas, each voice's visible controls are disjoint and bind exactly
   its parameters plus Voice and Volume, and the envelope curves are finite, monotone and inside
@@ -219,7 +221,8 @@ envelope timing.
   scenario owns one `.f32` file.
 - `crates/engine/src/group_tests.rs`: two Drum Synth hi-hats on different pads of one drum kit
   cut each other when their Hi-hat Choke Group matches, and leave each other alone in different
-  groups.
+  groups; wrapping a drum kit in an instrument group keeps its pads' choke groups inside and
+  leaves its sound unchanged.
 
 ## Import
 
@@ -233,9 +236,10 @@ the mapping, not sample for sample.
 **Not yet:** the import waits for corpus series 8 to record how a Live Set refers to a Max for
 Live device and stores its parameter values ([`als-corpus.md`](als-corpus.md#series-8-max-devices)),
 and for the Drum Rack import (#101) because these devices usually sit on a drum kit's pads.
-Until then DS devices and the rest of the Max for Live family come in as the Max for Live
-placeholders [device import](device-import.md) plans, keeping their parameters. Recording the
-mapping and an import test are follow-up [#2020](https://github.com/suhina-daw/suhina-daw/issues/2020).
+Until then DS devices and the rest of the Max for Live family come in as placeholders
+with their type, name and on/off state; keeping their parameters is planned
+([device import](device-import.md)). Recording the mapping and an import test are follow-up
+[#2020](https://github.com/suhina-daw/suhina-daw/issues/2020).
 
 ## Sources
 

@@ -200,12 +200,14 @@ impl HeldOut {
 /// The choke group the branch's instrument declares, or 0 when it has none. The first
 /// instrument among a branch's devices supplies the group; a nested instrument group (such as
 /// a layered pad's `Layers` group) supplies the first group declared by its branches in order.
+/// A nested drum kit keeps its pads' choke groups inside the kit and declares none.
 fn instrument_choke_group(slots: &[DeviceSlot]) -> u8 {
     for slot in slots {
         match slot {
             DeviceSlot::Device(device) if device.info().role == Role::Instrument => {
                 return device.choke_group().min(suhina_model::MAX_CHOKE_GROUP);
             }
+            DeviceSlot::Group(group) if group.drum_kit => return 0,
             DeviceSlot::Group(group) if group.instrument => {
                 return group
                     .branches

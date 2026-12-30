@@ -149,7 +149,8 @@ group's branches keep the full key and velocity range and default to no choke gr
 changes for a device group whose instruments declare no choke group. An instrument that declares
 a choke group (`Device::choke_group`, such as Drum Synth's Hi-hat) joins that group in a branch
 whose own choke group is 0, in an ordinary group as in a kit, so a note-on playing one branch
-cuts the other branches of the group.
+cuts the other branches of the group. A nested drum kit is one instrument and keeps its pads'
+choke groups inside it: it supplies no choke group to the branch that holds it.
 
 ### Nesting
 

@@ -542,6 +542,27 @@ fn clap_spacing_shortened_mid_hit_keeps_the_remaining_bursts_and_tail() {
 }
 
 #[test]
+fn clap_spacing_lengthened_mid_hit_keeps_the_remaining_bursts_and_tail() {
+    let mut device = voice_device(VoiceKind::Clap);
+    set(&mut device, "clap_bursts", 3.0);
+    set(&mut device, "clap_spacing", 0.002);
+    set(&mut device, "clap_tail", 0.05);
+    device.reset();
+    trigger(&mut device, 60, 1.0);
+    let _ = render(&mut device, 96);
+    set(&mut device, "clap_spacing", 0.03);
+    let out = left(&render(&mut device, 4_800));
+    // The second burst is at 30 ms (1440 frames), the third at 60 ms (2880 frames), and its
+    // 50 ms tail is still ringing after it.
+    let second = rms_frames(&out, 1_440 + 16, 1_440 + 160);
+    let third = rms_frames(&out, 2_880 + 16, 2_880 + 160);
+    let tail = rms_frames(&out, 2_880 + 600, 2_880 + 1_200);
+    assert!(second > 1e-4, "second burst after lengthening spacing: {second}");
+    assert!(third > 1e-4, "third burst after lengthening spacing: {third}");
+    assert!(tail > 1e-4, "tail after the final burst: {tail}");
+}
+
+#[test]
 fn extreme_and_malformed_parameter_values_stay_finite_and_bounded_with_a_hit_sounding() {
     let weird = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1e300, 1e300, 0.0, -0.0];
     for kind in VoiceKind::ALL {
