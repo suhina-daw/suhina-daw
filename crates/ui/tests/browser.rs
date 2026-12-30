@@ -541,10 +541,11 @@ fn ctrl_f_searches_ctrl_b_hides_and_rows_never_take_the_keyboard() {
         harness.ctx.memory(|m| m.has_focus(egui::Id::unique("browser-search"))),
         "Ctrl+F puts the cursor in the search"
     );
-    // Typing goes to the field, and Down selects the first result.
-    harness.input_mut().events.push(egui::Event::Text("snare".into()));
+    // Typing goes to the field, and Down selects the first result: the sample alone, as no preset
+    // that ships holds a file's ending.
+    harness.input_mut().events.push(egui::Event::Text("snare.wav".into()));
     harness.run();
-    assert_eq!(harness.state().browser.search, "snare");
+    assert_eq!(harness.state().browser.search, "snare.wav");
     harness.key_press(Key::ArrowDown);
     harness.run();
     assert_eq!(harness.state().browser.selected().first().map(|s| s.name.as_str()), Some("Snare.wav"));
@@ -1231,11 +1232,11 @@ fn the_librarys_presets_list_beside_the_stock_ones() {
     // The saved preset: one the device panel wrote, in the library's Presets folder, with the
     // file it names inside ([ADR 0036] › the starter pack's preset's file).
     let library_base = temp("user-presets-library");
-    let preset = library_base.join("Presets/fm-synth/User/Home Squeeze.fm-synth.preset.suhina");
+    let preset = library_base.join("Presets/fm-synth/User/Fixture Of This Test.fm-synth.preset.suhina");
     std::fs::create_dir_all(preset.parent().unwrap()).unwrap();
     std::fs::write(
         &preset,
-        r#"{ "format": "suhina-preset", "version": 1, "device": "fm-synth", "role": "instrument", "name": "Home Squeeze", "author": "Aino", "artist": "Night Bus", "description": "For late nights", "tags": ["soft", "low end"], "params": { "volume": -3.0 } }"#,
+        r#"{ "format": "suhina-preset", "version": 1, "device": "fm-synth", "role": "instrument", "name": "Fixture Of This Test", "author": "Aino", "artist": "Night Bus", "description": "For late nights", "tags": ["soft", "low end"], "params": { "volume": -3.0 } }"#,
     )
     .unwrap();
     app.set_library_base(library_base.clone());
@@ -1255,7 +1256,7 @@ fn the_librarys_presets_list_beside_the_stock_ones() {
     harness.get_by_label(&row("FM Synth")).click();
     harness.run();
     assert!(harness.query_by_label(&row("Warm FM Bass")).is_some(), "the stock ones");
-    assert!(harness.query_by_label(&row("Home Squeeze")).is_none(), "the user's own are no stock presets");
+    assert!(harness.query_by_label(&row("Fixture Of This Test")).is_none(), "the user's own are no stock presets");
     harness.get_by_label(&row("Stock presets")).click();
     harness.run();
     harness.get_by_label(&row("My presets")).click();
@@ -1263,9 +1264,9 @@ fn the_librarys_presets_list_beside_the_stock_ones() {
     harness.get_by_label(&row("FM Synth")).click();
     harness.run();
     assert!(harness.query_by_label(&row("Warm FM Bass")).is_none());
-    assert!(harness.query_by_label(&row("Home Squeeze")).is_some(), "the user's own under their heading");
+    assert!(harness.query_by_label(&row("Fixture Of This Test")).is_some(), "the user's own under their heading");
     // Selected, it says who made it, what it is for and its tags.
-    harness.get_by_label(&row("Home Squeeze")).click();
+    harness.get_by_label(&row("Fixture Of This Test")).click();
     harness.run();
     for said in ["Made: by Night Bus", "Description: For late nights", "Preset tags: soft, low end"] {
         assert!(harness.query_by_label(said).is_some(), "{said}");
@@ -1280,7 +1281,7 @@ fn the_librarys_presets_list_beside_the_stock_ones() {
         })
     };
     let to = harness.get_by_label("Track Bass").rect().center();
-    let from = harness.get_by_label(&row("Home Squeeze")).rect().center();
+    let from = harness.get_by_label(&row("Fixture Of This Test")).rect().center();
     drag(&mut harness, from, to);
     // A user preset's row plans a plain device add with no samples, so it runs in the drop's
     // own frame: the value is there the moment the drag ends, with no deadline to race.
@@ -1301,10 +1302,10 @@ fn a_user_presets_row_deletes_it_asking_first_and_stock_presets_have_no_delete()
     let library_base = temp("delete-preset-library");
     let folder_path = library_base.join("Presets/fm-synth/User");
     std::fs::create_dir_all(&folder_path).unwrap();
-    let preset = folder_path.join("Home Squeeze.fm-synth.preset.suhina");
+    let preset = folder_path.join("Fixture Of This Test.fm-synth.preset.suhina");
     std::fs::write(
         &preset,
-        r#"{ "format": "suhina-preset", "version": 1, "device": "fm-synth", "role": "instrument", "name": "Home Squeeze", "params": { "volume": -3.0 } }"#,
+        r#"{ "format": "suhina-preset", "version": 1, "device": "fm-synth", "role": "instrument", "name": "Fixture Of This Test", "params": { "volume": -3.0 } }"#,
     )
     .unwrap();
     harness.state_mut().set_library_base(library_base.clone());
@@ -1317,7 +1318,7 @@ fn a_user_presets_row_deletes_it_asking_first_and_stock_presets_have_no_delete()
     click_at(&mut harness, chevron);
     harness.run();
     assert!(harness.query_by_label(&row("Warm FM Bass")).is_some());
-    assert!(harness.query_by_label(&row("Home Squeeze")).is_some());
+    assert!(harness.query_by_label(&row("Fixture Of This Test")).is_some());
 
     // The stock preset's menu has no Delete.
     harness.get_by_label(&row("Warm FM Bass")).click_secondary();
@@ -1327,28 +1328,28 @@ fn a_user_presets_row_deletes_it_asking_first_and_stock_presets_have_no_delete()
     click_at(&mut harness, Pos2::new(TALL.0 - 20.0, TALL.1 - 10.0));
     harness.run();
     // The user preset's menu offers it; the first click arms it and names the preset.
-    harness.get_by_label(&row("Home Squeeze")).click_secondary();
+    harness.get_by_label(&row("Fixture Of This Test")).click_secondary();
     harness.run();
     assert!(harness.query_by_label("Delete").is_some());
     harness.get_by_label("Delete").click();
     harness.run();
-    assert!(harness.query_by_label_contains("Delete Home Squeeze?").is_some(), "the menu asks first");
+    assert!(harness.query_by_label_contains("Delete Fixture Of This Test?").is_some(), "the menu asks first");
     assert!(preset.exists(), "the first click deletes nothing");
     // Leaving the menu cancels the asking.
     click_at(&mut harness, Pos2::new(TALL.0 - 20.0, TALL.1 - 10.0));
     harness.run();
-    harness.get_by_label(&row("Home Squeeze")).click_secondary();
+    harness.get_by_label(&row("Fixture Of This Test")).click_secondary();
     harness.run();
-    assert!(harness.query_by_label_contains("Delete Home Squeeze?").is_none(), "leaving the menu cancelled");
+    assert!(harness.query_by_label_contains("Delete Fixture Of This Test?").is_none(), "leaving the menu cancelled");
     harness.get_by_label("Delete").click();
     harness.run();
-    harness.get_by_label_contains("Delete Home Squeeze?").click();
+    harness.get_by_label_contains("Delete Fixture Of This Test?").click();
     harness.run();
     assert!(!preset.exists(), "the second click deletes the file");
-    assert!(harness.query_by_label(&row("Home Squeeze")).is_none(), "the row leaves the browser");
+    assert!(harness.query_by_label(&row("Fixture Of This Test")).is_none(), "the row leaves the browser");
     assert!(harness.query_by_label(&row("Warm FM Bass")).is_some(), "the stock preset stays");
     assert!(
-        matches!(harness.state().status(), Status::Done(text) if text.contains("Home Squeeze")),
+        matches!(harness.state().status(), Status::Done(text) if text.contains("Fixture Of This Test")),
         "{:?}",
         harness.state().status()
     );

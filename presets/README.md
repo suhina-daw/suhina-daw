@@ -30,6 +30,7 @@ you agree to release it under CC0.
    (choose your branch on that page).
 
 Names and tags describe the sound in your own words and do not name commercial products; banks or
-files from commercial products are not accepted.
+files from commercial products are not accepted. A preset is not named like a device ("Reverb"): the
+two would look the same in a list.
 
 A preset that has shipped keeps its file's name: people's pins and recent items find it by that name.

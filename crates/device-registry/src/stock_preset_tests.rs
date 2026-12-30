@@ -16,6 +16,9 @@ const RATE: u32 = 48_000;
 const BLOCK: usize = 512;
 /// How long a preset is rendered, in seconds: an instrument's note is held for all but the last.
 const SECONDS: usize = 4;
+/// The peak of the noise and tone an effect gets, -13 dBFS, which leaves room for a preset that
+/// turns up.
+const INPUT: f32 = 0.224;
 /// The quietest peak that counts as heard, -50 dBFS.
 const HEARD: f32 = 0.003;
 /// The note an instrument holds: middle C, which every bowed string reaches.
@@ -42,6 +45,9 @@ fn faults(key: &str, path: &str, text: &str) -> Vec<String> {
     }
     if let Err(e) = check_preset_name(&preset.name) {
         faults.push(format!("name: {e}"));
+    }
+    if DEVICES.iter().any(|device| device.name.eq_ignore_ascii_case(&preset.name)) {
+        faults.push(format!("name is {:?}, a device's own: the two would look the same in a list", preset.name));
     }
     if details.author.is_empty() {
         faults.push("author: a stock preset says who made it".into());
@@ -118,9 +124,11 @@ fn peak(preset: &Preset) -> Result<f32, String> {
     let frames = SECONDS * RATE as usize;
     let released = frames - RATE as usize;
     let mut buffer = match info.role {
-        // A quarter of the signal, whose peak is near full scale, leaves room for a preset that
-        // turns up.
-        Role::Effect => test_signal(frames).iter().map(|sample| sample * 0.25).collect(),
+        Role::Effect => {
+            let signal = test_signal(frames);
+            let level = INPUT / highest(&signal);
+            signal.iter().map(|sample| sample * level).collect()
+        }
         Role::Instrument | Role::MidiEffect => vec![0.0; frames * 2],
     };
     // A MIDI effect gets every key: it may let only one of them through.
@@ -155,7 +163,11 @@ fn peak(preset: &Preset) -> Result<f32, String> {
     if buffer.iter().any(|sample| !sample.is_finite()) {
         return Err("it renders a value that is not a number".into());
     }
-    Ok(buffer.iter().map(|sample| sample.abs()).fold(0.0, f32::max))
+    Ok(highest(&buffer))
+}
+
+fn highest(samples: &[f32]) -> f32 {
+    samples.iter().map(|sample| sample.abs()).fold(0.0, f32::max)
 }
 
 /// Every fault of the stock presets, each with its file's name in front.
@@ -308,6 +320,11 @@ fn a_faulty_stock_preset_is_told_by_its_field() {
     one(&|file| file["role"] = "instrument".into(), "effect");
     one(&|file| file["version"] = (PRESET_VERSION + 1).into(), "version");
 
+    let mut device_name = good.clone();
+    device_name["name"] = "Reverb".into();
+    let as_device = faults("utility/reverb", "presets/utility/Reverb.utility.preset.suhina", &device_name.to_string());
+    assert!(as_device.len() == 1 && as_device[0].contains("a device's own"), "{as_device:?}");
+
     let elsewhere = faults("delay/mine", "presets/delay/Mine.delay.preset.suhina", &good.to_string());
     assert!(elsewhere.iter().any(|fault| fault.contains("device is \"utility\"")), "{elsewhere:?}");
 }
@@ -331,6 +348,10 @@ fn a_silent_and_a_clipping_stock_preset_are_told() {
     for silent in [rendered("utility", &[("gain", lowest_gain)]), rendered("fm-synth", &[("volume", -70.0)])] {
         assert!(silent.len() == 1 && silent[0].contains("silence"), "{silent:?}");
     }
-    let loud = rendered("utility", &[("gain", 20.0)]);
-    assert!(loud.len() == 1 && loud[0].contains("over full scale"), "{loud:?}");
+    // The input peaks at -13 dBFS, so 12 dB more fits and 14 dB does not.
+    assert_eq!(rendered("utility", &[("gain", 12.0)]), Vec::<String>::new());
+    for gain in [14.0, 20.0] {
+        let loud = rendered("utility", &[("gain", gain)]);
+        assert!(loud.len() == 1 && loud[0].contains("over full scale"), "{gain} dB: {loud:?}");
+    }
 }

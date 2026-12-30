@@ -465,6 +465,17 @@ fn every_scenario_has_its_own_file() {
 
 /// The golden files of the stock presets are named this, then the preset's name.
 const PRESET_PREFIX: &str = "preset-";
+/// The presets that keep a golden file; a new one needs none.
+const FIRST_PRESETS: [&str; 8] = [
+    "Bass Room",
+    "De-Esser",
+    "Gentle Master Tilt",
+    "Kick Punch",
+    "Mid-Side Widening",
+    "Resonance Tamer",
+    "Telephone",
+    "Vocal Clean-Up",
+];
 
 /// The stock presets of `presets/eq`, by name, each with its values by index, as their files hold
 /// them (Audition, which a preset holds at 0, is never set).
@@ -492,7 +503,8 @@ fn stock_presets() -> Vec<(String, Vec<(usize, f64)>)> {
 
 /// Each stock preset with a golden file renders like it: the noise bed through it, 0.2 s at 48 kHz.
 /// A new preset needs none: that every stock preset is heard and stays under full scale is checked
-/// in the device registry (ADR 0014 › 5). A golden file without its preset fails.
+/// in the device registry (ADR 0014 › 5). A golden file without its preset fails, and so does one
+/// of the first presets without its golden file.
 #[test]
 fn the_stock_presets_render_like_their_golden_files() {
     let bless = std::env::var_os("SUHINA_BLESS").is_some();
@@ -504,7 +516,9 @@ fn the_stock_presets_render_like_their_golden_files() {
         })
         .collect();
     files.sort_unstable();
-    assert!(!files.is_empty(), "the golden files of the EQ's first presets");
+    for first in FIRST_PRESETS {
+        assert!(files.iter().any(|name| name == first), "{PRESET_PREFIX}{first}.f32 is gone");
+    }
     for name in &files {
         let Some((_, values)) = presets.iter().find(|(preset, _)| preset == name) else {
             panic!("{PRESET_PREFIX}{name}.f32 is the golden file of a preset there is not");
