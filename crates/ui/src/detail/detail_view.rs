@@ -617,7 +617,7 @@ fn device_strip(
             true,
         );
         let clicked = strip.clicked();
-        let _ = strip.on_hover_text(panel_tooltip(ui, name, device, renaming, &strip_hint));
+        let _ = strip.on_hover_text(panel_tooltip(ui, name, device, renaming, &strip_hint, true));
         drop(own);
         if selected {
             let edge = strip_element(device, true).enter().accent();
@@ -659,7 +659,7 @@ fn device_strip(
     }
     let clicked = strip.clicked();
     let renaming = crate::app::renaming_device(ui.ctx(), track, &device.at);
-    let _ = strip.on_hover_text(panel_tooltip(ui, room, device, renaming, &strip_hint));
+    let _ = strip.on_hover_text(panel_tooltip(ui, room, device, renaming, &strip_hint, true));
     clicked
 }
 
@@ -1547,10 +1547,12 @@ fn hint(painter: &egui::Painter, area: Rect, text: &str) {
 }
 
 /// The hover text of a device's panel: over its title, `Preset of <device>` when a preset named
-/// it, else `rest`.
-fn panel_tooltip(ui: &Ui, title: Rect, device: &DeviceBox, renaming: bool, rest: &str) -> String {
+/// it, else `rest`. Where `rest` is the only hint the panel shows (`keep_rest`), it stays under
+/// the preset line.
+fn panel_tooltip(ui: &Ui, title: Rect, device: &DeviceBox, renaming: bool, rest: &str, keep_rest: bool) -> String {
     let over_title = !renaming && ui.ctx().pointer_hover_pos().is_some_and(|p| title.contains(p));
     match (over_title, device.preset_of.as_deref()) {
+        (true, Some(origin)) if keep_rest => format!("Preset of {origin}\n{rest}"),
         (true, Some(origin)) => format!("Preset of {origin}"),
         _ => rest.to_owned(),
     }
@@ -2019,7 +2021,7 @@ fn device_panel(
         (name, header_fill, name_color, theme::TEXT),
         true,
     );
-    let _ = panel.on_hover_text(panel_tooltip(ui, name, device, renaming, PANEL_HINT));
+    let _ = panel.on_hover_text(panel_tooltip(ui, name, device, renaming, PANEL_HINT, false));
     let kind_rect =
         Rect::from_min_max(Pos2::new(kind_left, header.top()), Pos2::new(kind_left + kind_width, header.bottom()));
     widgets::text_in(painter, kind_rect, Align2::RIGHT_CENTER, kind, theme::ui_font(theme::TEXT_TINY), dim);

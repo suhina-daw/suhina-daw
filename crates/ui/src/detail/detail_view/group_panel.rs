@@ -562,7 +562,7 @@ pub(super) fn group_panel(
         (name, header_fill, name_color, theme::TEXT),
         true,
     );
-    let _ = panel.on_hover_text(panel_tooltip(ui, name, device, renaming, panel_hint));
+    let _ = panel.on_hover_text(panel_tooltip(ui, name, device, renaming, panel_hint, false));
     // A nested group's Mix, Gain and macros a macro around it maps follow that macro: marked,
     // their own drags send nothing, and their right-click unmaps them (`macro_map`).
     let follows = |param: &str| device.macros.mapping(param).is_some();

@@ -250,9 +250,8 @@ pub(crate) fn add(
     preset: suhina_project_file::GroupPreset,
 ) -> Result<Value, CommandError> {
     let suhina_project_file::GroupPreset { name: preset_name, mut device } = preset;
-    let original_name = crate::devices::preset_device_name(&device.name, "Drum Kit");
-    device.name = crate::devices::preset_device_name(&preset_name, &original_name);
-    device.set_preset_of(&original_name);
+    device.name = crate::devices::preset_device_name(&preset_name, "Drum Kit");
+    device.set_preset_of("Drum Kit");
     let name = device.name.clone();
     device = device.copied();
     mark_missing_pad_instruments(&mut device, session);

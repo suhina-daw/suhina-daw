@@ -1981,6 +1981,22 @@ fn a_drum_kit_preset_names_its_track_and_replaces_the_tracks_instrument() {
         other.project().track(TrackId(track as u32)).unwrap().name,
         suhina_model::names::new_track_name("Kit A")
     );
+
+    // Saving a kit loaded from a preset again keeps "Drum Kit" as its origin, both from its
+    // preset name and after it was renamed.
+    let mut saved = Session::new(blank_project());
+    saved.set_library_base(dir.clone());
+    run(&mut saved, "device.add", json!({ "track": 1, "preset": text(&path) })).unwrap();
+    run(&mut saved, "device.savePreset", json!({ "track": 1, "device": 0, "name": "Kit B" })).unwrap();
+    run(&mut saved, "device.rename", json!({ "track": 1, "device": 0, "name": "My Drums" })).unwrap();
+    run(&mut saved, "device.savePreset", json!({ "track": 1, "device": 0, "name": "Kit C" })).unwrap();
+    for name in ["Kit B", "Kit C"] {
+        let preset = dir.join(format!("Presets/drum-kit/{name}.drum-kit.preset.suhina"));
+        let mut check = Session::new(blank_project());
+        run(&mut check, "device.add", json!({ "track": 1, "preset": text(&preset) })).unwrap();
+        let kit = &check.project().channel(ChannelId(1)).unwrap().devices[0];
+        assert_eq!((kit.name.as_str(), kit.preset_of()), (name, Some("Drum Kit")));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

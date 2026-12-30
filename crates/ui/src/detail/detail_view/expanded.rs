@@ -332,7 +332,7 @@ pub fn show_expanded(
                     true,
                 );
                 if let Some((response, rest)) = header_tooltip {
-                    let _ = response.on_hover_text(panel_tooltip(ui, name, device, renaming, rest));
+                    let _ = response.on_hover_text(panel_tooltip(ui, name, device, renaming, rest, true));
                 }
                 let close =
                     Rect::from_min_size(Pos2::new(header.right() - 28.0, header.top() + 3.0), Vec2::new(24.0, 20.0));
