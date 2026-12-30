@@ -180,6 +180,8 @@ fn a_devices_menu_saves_a_preset_under_the_typed_name() {
     session.set_library_base(dir.clone());
     let mut app = App::new();
     app.set_session(session, &[]);
+    // The author the person gave an earlier preset.
+    app.projects_mut().file_library_mut().set_preset_author("Aino").unwrap();
     let mut harness = window(app);
     harness.get_by_label("Track Drums").click();
     harness.run();
@@ -197,6 +199,7 @@ fn a_devices_menu_saves_a_preset_under_the_typed_name() {
     assert!(path.exists(), "the preset saved into the library, but the status bar says {:?}", harness.state().status());
     let read = suhina_device_registry::preset(&std::fs::read(&path).unwrap(), 1).unwrap();
     assert_eq!(read.name, "Home Squeeze");
+    assert_eq!(suhina_session::preset_file_details(&path).unwrap().author, "Aino", "a new preset gets the author");
     assert!(read.params.iter().any(|(id, value)| *id == "gain" && *value == -3.5), "{read:?}");
     assert!(
         matches!(harness.state().status(), Status::Hint(text) if text.contains("saved into the library's Presets folder")),

@@ -3672,6 +3672,17 @@ impl App {
             }
             return;
         }
+        // Saving a preset changes the library, not the project: the projects run it, since they hold
+        // the author a new preset gets and what was read from the preset files. It is said in the
+        // status bar (docs/decisions/0036-library-and-shipped-content.md › 5).
+        if matches!(action.id, "device.savePreset" | "device.updatePreset") {
+            suhina_plugins::trace!("action {} {}", action.id, action.params);
+            match self.projects.execute(action.id, &action.params) {
+                Ok(result) => self.preset_saved(action.id, &result),
+                Err(e) => self.status = Status::Error(e.message().to_owned()),
+            }
+            return;
+        }
         // Playing stops a sample previewing in the browser: the two would play over each other.
         if action.id == "transport.play" {
             browser_view::stop_preview(&mut self.browser, &mut self.projects);
@@ -3799,11 +3810,6 @@ impl App {
                         }
                     }
                     self.select_tracks(tracks);
-                }
-                // A saved preset is said in the status bar, where the library writes land
-                // (`device.savePreset`, docs/decisions/0036-library-and-shipped-content.md › 5).
-                if matches!(action.id, "device.savePreset" | "device.updatePreset") {
-                    self.preset_saved(action.id, &result);
                 }
                 // A new track is selected and scrolled into view (#918).
                 if action.id == "track.add" {

@@ -56,4 +56,4 @@ them. A new preset needs no file: `crates/device-registry` checks that every sto
 device is heard and stays under full scale (ADR 0014 › 5). To give one a golden render, create an
 empty `preset-<name>.f32` and run
 `SUHINA_BLESS=1 cargo test -p suhina-device-eq the_stock_presets_render`. The test fails while a
-file has no preset.
+file has no preset, or one of the eight first presets has no file.
