@@ -613,11 +613,10 @@ fn show_lanes(
         None
     };
     let painter = ui.painter_at(area);
-    // A short view may need more than half the space for returns and Main.
-    // Give them their full height if at least one minimum-height track still fits.
+    // They take at most half the room under the rulers, so the track lanes never vanish under
+    // them in a short view.
     let room = (area.bottom() - marker_row.bottom() - 1.0).max(0.0);
-    let reserved = if room >= fixed_height + MIN_LANE + 1.0 { fixed_height } else { room / 2.0 };
-    let fixed_top = (area.bottom() - reserved).max(marker_row.bottom() + 1.0);
+    let fixed_top = (area.bottom() - fixed_height.min(room / 2.0)).max(marker_row.bottom() + 1.0);
     let fixed = Rect::from_min_max(Pos2::new(area.left(), fixed_top), area.max);
     let lanes_area =
         Rect::from_min_max(Pos2::new(area.left(), marker_row.bottom() + 1.0), Pos2::new(area.right(), fixed_top - 1.0));
