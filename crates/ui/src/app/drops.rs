@@ -554,7 +554,7 @@ impl App {
                 return;
             }
         }
-        let target = self.pointer_drop_target(ui, &items, pointer);
+        let target = self.pointer_drop_target(ui, &items, pointer, released);
         // Samples on a MIDI track that holds clips, or MIDI files on such an audio track, are
         // refused, with the pointer saying so (#945).
         let refused = self.refused_drop(&items, target.clone());
@@ -789,7 +789,7 @@ impl App {
             return;
         }
         let pointer = self.drag_pointer(ui.ctx());
-        let target = self.pointer_drop_target(ui, &items, pointer);
+        let target = self.pointer_drop_target(ui, &items, pointer, dropped);
         let separate = ui.input(|i| i.modifiers.command) != self.settings.drop_separate;
         if !dropped {
             self.system_separate = Some(separate);
@@ -840,7 +840,17 @@ impl App {
 
     /// Only a drop on the actual device list chooses a position. Elsewhere (including a
     /// track header or an empty chain), keep the usual add-to-track behaviour.
-    fn pointer_drop_target(&self, ui: &Ui, items: &[BrowserItem], pointer: Option<Pos2>) -> Option<DropTarget> {
+    fn pointer_drop_target(
+        &self,
+        ui: &Ui,
+        items: &[BrowserItem],
+        pointer: Option<Pos2>,
+        dropped: bool,
+    ) -> Option<DropTarget> {
+        // A file may have changed role since hover. Choose the final slot from its current contents.
+        if dropped {
+            FILE_PAD_ROLES.with(|cache| cache.borrow_mut().clear());
+        }
         let target = self.drop_target(items, pointer)?;
         if let DropTarget::Chain(track) | DropTarget::Track(track) = target
             && items.iter().all(|item| item.kind.is_device())

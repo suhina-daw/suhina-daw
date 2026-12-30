@@ -958,12 +958,11 @@ fn dropping_an_effect_before_a_panel_inserts_it_there() {
             let channel = project.channel_of_track(track.id).unwrap();
             channel.devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>()
         };
-        assert!(until(&mut h, |app| names(app) == ["Overdrive"]));
+        assert_eq!(names(h.state()), ["Overdrive"]);
         h.run();
         let from = h.get_by_label(&row("Utility")).rect().center();
         let to = h.get_by_label("Bypass Overdrive").rect().center();
         drag(&mut h, from, to);
-        assert!(until(&mut h, |app| names(app).len() == 2), "{:?}", names(h.state()));
         let _ = std::fs::remove_dir_all(&settings);
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(names(h.state()), ["Utility", "Overdrive"]);
