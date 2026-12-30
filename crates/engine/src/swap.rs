@@ -127,8 +127,8 @@ pub(crate) struct SwapState {
     /// The last parameter messages, oldest overwritten first.
     recent: Vec<ParamChange>,
     recent_next: usize,
-    /// Mixer messages through this sequence are already represented by the active graph.
-    mixer_through: u64,
+    /// Parameter messages through this sequence are already represented by the active graph.
+    params_through: u64,
     mappings: Option<Consumer<MappingChange>>,
     /// The latest mapping range message per `(track, source, slot)`, bounded by
     /// [`RECENT_MAPPINGS`]; when full, the oldest distinct mapping gives way.
@@ -246,7 +246,7 @@ impl Renderer {
         self.swap.params = Some(param_consumer);
         self.swap.recent = Vec::with_capacity(RECENT_PARAMS);
         self.swap.recent_next = 0;
-        self.swap.mixer_through = 0;
+        self.swap.params_through = 0;
         self.swap.mappings = Some(mapping_consumer);
         self.swap.recent_mappings = Vec::with_capacity(RECENT_MAPPINGS);
         self.swap.plugins = Some(plugin_consumer);
@@ -410,19 +410,9 @@ impl Renderer {
         let Some(consumer) = self.swap.params.as_mut() else { return };
         while let Ok(change) = consumer.pop() {
             // If edit and undo both arrived between callbacks, a newer graph can
-            // precede the old fader message. Do not replay it over the undo.
-            if change.seq <= self.swap.mixer_through
-                && matches!(
-                    change.device,
-                    crate::MIXER_VOLUME
-                        | crate::MIXER_PAN
-                        | crate::MIXER_SEND
-                        | crate::MIXER_PAD_SEND
-                        | crate::MIXER_CROSSFADE
-                        | crate::MIXER_BRANCH
-                        | crate::MIXER_NESTED
-                )
-            {
+            // precede the old message. Do not replay it over the undo.
+            if change.seq <= self.swap.params_through {
+                apply_covered_param(&mut self.graph, change);
                 continue;
             }
             apply_param(&mut self.graph, change);
@@ -498,7 +488,7 @@ impl Renderer {
         let Some(swap) = self.swap.pending.take() else { return };
         let old_time = self.time();
         let param_seq = swap.param_seq;
-        self.swap.mixer_through = param_seq;
+        self.swap.params_through = param_seq;
         let envelope_seq = swap.envelope_seq;
         let mapping_seq = swap.mapping_seq;
         let mut old = std::mem::replace(&mut self.graph, swap.graph);
@@ -932,6 +922,31 @@ fn remember_mapping(recent: &mut Vec<MappingChange>, change: MappingChange) {
 fn apply_mapping(graph: &mut Graph, change: MappingChange) {
     if let Some(chain) = graph.chains.iter_mut().find(|chain| chain.track == change.track) {
         chain.set_mapping_range(change.source, change.slot, change.min, change.max, change.bipolar);
+    }
+}
+
+/// Takes a message that `graph` was built after. A mixer value is in the graph already. A device
+/// gets the value the graph holds, which after an undo is not the message's. Never allocates.
+fn apply_covered_param(graph: &mut Graph, change: ParamChange) {
+    if matches!(
+        change.device,
+        crate::MIXER_VOLUME
+            | crate::MIXER_PAN
+            | crate::MIXER_SEND
+            | crate::MIXER_PAD_SEND
+            | crate::MIXER_CROSSFADE
+            | crate::MIXER_BRANCH
+            | crate::MIXER_NESTED
+    ) {
+        return;
+    }
+    let Some(chain) = graph.chains.iter_mut().find(|c| c.track == change.track) else { return };
+    if change.device != crate::MIXER_PLUGIN {
+        chain.set_covered_param(change.device, change.param, change.value);
+    } else if let (Ok(id), Some(slot)) =
+        (u32::try_from(change.param), chain.plugin_slots().find(|slot| slot.key == change.key))
+    {
+        slot.params.set_covered(id, change.value);
     }
 }
 

@@ -312,6 +312,18 @@ impl SlotParams {
         }
     }
 
+    /// Takes a message `value` for parameter `id` that these set values are newer than: the plug-in
+    /// gets the project's value again, which its own editor may have moved away from, or nothing
+    /// when the project holds none. A parameter with a lane takes the message as it came: it can be
+    /// the preview of a point being dragged. Never allocates.
+    pub(crate) fn set_covered(&mut self, id: u32, value: f64) {
+        if self.lanes.iter().any(|lane| lane.id == id) {
+            self.set(id, value);
+        } else if let Some(&(_, held)) = self.base.iter().find(|&&(i, _)| i == id) {
+            self.set(id, held);
+        }
+    }
+
     /// Takes the values and lanes of `fresh` (the same device in a graph built after an edit)
     /// while keeping what this one sent: values that changed, and the set values of
     /// parameters whose lane is gone, go at the start of the next block. Never allocates.

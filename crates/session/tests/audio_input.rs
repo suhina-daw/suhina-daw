@@ -151,3 +151,29 @@ fn undo_between_callbacks_does_not_replay_a_stale_pan() {
     }
     assert_eq!(initial, stand.run_with_input());
 }
+
+#[test]
+fn undo_between_callbacks_does_not_replay_a_stale_device_parameter() {
+    let stand = Arc::new(Stand::default());
+    let mut projects = Projects::new();
+    projects.set_audio_system(stand.clone());
+    projects.add(Session::new(suhina_session::blank_project()), None).unwrap();
+    let id = track_ids(&mut projects)[2];
+    run(&mut projects, "track.setAudioInput", json!({"track":id,"input":"1","monitor":"in"})).unwrap();
+    run(&mut projects, "device.add", json!({"track":id,"id":"utility"})).unwrap();
+    projects.open_output(None).unwrap();
+    let settled = || {
+        for _ in 0..8 {
+            stand.run_with_input();
+        }
+        stand.run_with_input()
+    };
+    let initial = settled();
+    assert!(initial > 0.1);
+    let quieter = json!({"track":id,"device":0,"param":"gain","value":-6.0206});
+    run(&mut projects, "device.setParam", quieter.clone()).unwrap();
+    run(&mut projects, "edit.undo", json!({})).unwrap();
+    assert_eq!(settled(), initial);
+    run(&mut projects, "device.setParam", quieter).unwrap();
+    assert!((settled() / initial - 0.5).abs() < 0.01, "a change after the undo is heard");
+}
