@@ -174,6 +174,11 @@ fn row_y(harness: &Harness<'static, App>, name: &str) -> f32 {
 
 /// Drags from `from` to `to` and lets go, a frame at a time.
 fn drag(harness: &mut Harness<'static, App>, from: Pos2, to: Pos2) {
+    hold_drag(harness, from, to);
+    finish_drag(harness, to);
+}
+
+fn hold_drag(harness: &mut Harness<'static, App>, from: Pos2, to: Pos2) {
     // A drag repaints every frame, so the window is stepped rather than run to rest.
     harness.hover_at(from);
     harness.step();
@@ -183,6 +188,9 @@ fn drag(harness: &mut Harness<'static, App>, from: Pos2, to: Pos2) {
         harness.hover_at(from + (to - from) * share);
         harness.step();
     }
+}
+
+fn finish_drag(harness: &mut Harness<'static, App>, to: Pos2) {
     harness.drop_at(to);
     harness.step();
     harness.step();
@@ -935,6 +943,189 @@ fn a_device_dragged_onto_a_track_header_joins_its_chain_and_becomes_recent() {
     assert!(harness.query_by_label(&row("Overdrive")).is_some(), "Recent › Effects lists it");
     let _ = std::fs::remove_dir_all(&settings);
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn dropping_an_effect_before_a_panel_inserts_it_there() {
+    use suhina_ui::settings::{DeviceLayout, Settings};
+    for device_layout in [DeviceLayout::Row, DeviceLayout::Stack] {
+        let (settings, folder) = (temp("insert-settings"), temp("insert"));
+        pack(&folder);
+        let mut h = window(&settings, &folder);
+        let ctx = h.ctx.clone();
+        h.state_mut().set_settings(&ctx, Settings { device_layout, ..Settings::default() });
+        h.run();
+        h.get_by_label(&row("Effects")).click();
+        h.run();
+        let from = h.get_by_label(&row("Overdrive")).rect().center();
+        let to = h.get_by_label("Track Bass").rect().center();
+        drag(&mut h, from, to);
+        let names = |app: &App| {
+            let project = app.session().unwrap().project();
+            let track = project.tracks.iter().find(|t| t.name == "Bass").unwrap();
+            let channel = project.channel_of_track(track.id).unwrap();
+            channel.devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(h.state()), ["Overdrive"]);
+        h.run();
+        let from = h.get_by_label(&row("Utility")).rect().center();
+        let to = h.get_by_label("Bypass Overdrive").rect().center();
+        drag(&mut h, from, to);
+        let _ = std::fs::remove_dir_all(&settings);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(names(h.state()), ["Utility", "Overdrive"]);
+    }
+}
+
+fn insertion_window(
+    name: &str,
+    devices: &[&str],
+    stack: bool,
+    preset: bool,
+) -> (Harness<'static, App>, PathBuf, PathBuf) {
+    use suhina_ui::settings::{DeviceLayout, Settings};
+    let settings = temp(&format!("{name}-settings"));
+    let folder = temp(name);
+    pack(&folder);
+    let mut h = if preset {
+        let data = suhina_plugins::vstpreset::write("ABCDEF019182FAEB49746D78426E6477", b"state", None).unwrap();
+        std::fs::write(folder.join("Alpha Plate.vstpreset"), data).unwrap();
+        window_with_plugins(&settings, &folder)
+    } else {
+        window_at_size(&settings, &folder, (2600.0, 1500.0), true)
+    };
+    let ctx = h.ctx.clone();
+    let device_layout = if stack { DeviceLayout::Stack } else { DeviceLayout::Row };
+    let mut options = Settings { device_layout, ..Settings::default() };
+    if !preset {
+        options.view.mixer_height = 760;
+    }
+    h.state_mut().set_settings(&ctx, options);
+    let bass = h.state().session().unwrap().project().tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+    for id in devices {
+        h.state_mut().run(&suhina_ui::kit::widgets::Action::new("device.add", json!({"track": bass.0, "id": id})));
+    }
+    h.run();
+    h.get_by_label("Track Bass").click();
+    h.run();
+    (h, settings, folder)
+}
+
+fn bass_chain(app: &App) -> Vec<String> {
+    let project = app.session().unwrap().project();
+    let bass = project.tracks.iter().find(|t| t.name == "Bass").unwrap();
+    project.channel_of_track(bass.id).unwrap().devices.iter().map(|d| d.name.clone()).collect()
+}
+
+// Give only the insertion line a distinct color so a panel border cannot satisfy the assertion.
+fn insertion_lines(h: &mut Harness<'static, App>) -> Vec<egui::Rect> {
+    fn collect(shape: &egui::Shape, lines: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, lines)),
+            egui::Shape::LineSegment { stroke, .. } if stroke.color == egui::Color32::from_rgb(19, 87, 153) => {
+                lines.push(shape.visual_bounding_rect());
+            }
+            _ => {}
+        }
+    }
+    suhina_ui::kit::native_css::set_user_sheet(Some("drop-target[kind=\"insert\"] { color: #135799; }".into()));
+    h.step();
+    let mut lines = Vec::new();
+    for shape in &h.output().shapes {
+        collect(&shape.shape, &mut lines);
+    }
+    suhina_ui::kit::native_css::set_user_sheet(None);
+    lines
+}
+
+#[test]
+fn chain_insertion_obeys_midi_and_instrument_slots() {
+    for stack in [false, true] {
+        let (mut h, settings, folder) =
+            insertion_window("midi-position", &["pitch", "fm-synth", "utility"], stack, false);
+        for (section, name) in [("MIDI Effects", "Pitch"), ("Instruments", "Subtractive")] {
+            h.get_by_label(&row(section)).click();
+            h.run();
+            let from = h.get_by_label(&row(name)).rect().center();
+            let panel = h.get_by_label("Device Utility").rect();
+            let to = panel.right_bottom() - egui::vec2(5.0, 5.0);
+            let synth = h.get_by_label("Device FM Synth").rect();
+            hold_drag(&mut h, from, to);
+            let lines = insertion_lines(&mut h);
+            assert_eq!(lines.len(), 1);
+            let at = lines[0].center();
+            assert!(
+                if stack { (at.y - synth.top()).abs() < 2.0 } else { (at.x - synth.left()).abs() < 2.0 },
+                "{at:?} {synth:?}"
+            );
+            finish_drag(&mut h, to);
+            let instrument = if name == "Pitch" { "FM Synth" } else { "Subtractive" };
+            assert_eq!(bass_chain(h.state()), ["Pitch", "Pitch", instrument, "Utility"]);
+        }
+        let _ = std::fs::remove_dir_all(settings);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
+#[test]
+fn chain_insertion_shows_stack_move_and_undo() {
+    let (mut h, settings, folder) = insertion_window("stack-move", &["overdrive", "utility"], true, false);
+    let first = h.get_by_label("Device Overdrive").rect();
+    let second = h.get_by_label("Device Utility").rect();
+    let from = Pos2::new(first.right() - 70.0, first.top() + 10.0);
+    hold_drag(&mut h, from, first.center());
+    assert!(insertion_lines(&mut h).is_empty());
+    let to = Pos2::new(second.center().x, second.bottom() - 4.0);
+    h.hover_at(to);
+    h.step();
+    let lines = insertion_lines(&mut h);
+    assert_eq!(lines.len(), 1);
+    assert!((lines[0].center().y - second.bottom()).abs() < 2.0);
+    finish_drag(&mut h, to);
+    assert_eq!(bass_chain(h.state()), ["Utility", "Overdrive"]);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!(bass_chain(h.state()), ["Overdrive", "Utility"]);
+    let _ = std::fs::remove_dir_all(settings);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn chain_insertion_places_plugin_preset_before_a_device() {
+    let (mut h, settings, folder) = insertion_window("preset-slot", &["overdrive", "utility"], false, true);
+    h.state_mut().browser.place = Some(Place::Folder(folder.clone()));
+    h.run();
+    let from = h.get_by_label_contains("Browser Alpha Plate").rect().center();
+    let to = h.get_by_label("Device Utility").rect().left_center() + egui::vec2(4.0, 0.0);
+    hold_drag(&mut h, from, to);
+    assert_eq!(insertion_lines(&mut h).len(), 1);
+    finish_drag(&mut h, to);
+    assert_eq!(bass_chain(h.state()), ["Overdrive", "Alpha Verb", "Utility"]);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!(bass_chain(h.state()), ["Overdrive", "Utility"]);
+    let _ = std::fs::remove_dir_all(settings);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn chain_insertion_in_mixer_and_append_on_header() {
+    let (mut h, settings, folder) = insertion_window("strip-position", &["overdrive"], false, false);
+    h.get_by_label(&row("Effects")).click();
+    h.run();
+    let from = h.get_by_label(&row("Utility")).rect().center();
+    let to = h.get_by_label("Show Overdrive on Bass").rect().center_top() + egui::vec2(0.0, 2.0);
+    hold_drag(&mut h, from, to);
+    assert_eq!(insertion_lines(&mut h).len(), 1);
+    finish_drag(&mut h, to);
+    assert_eq!(bass_chain(h.state()), ["Utility", "Overdrive"]);
+    h.run();
+    let from = h.get_by_label(&row("Utility")).rect().center();
+    let to = h.get_by_label("Track Bass").rect().center();
+    drag(&mut h, from, to);
+    assert_eq!(bass_chain(h.state()), ["Utility", "Overdrive", "Utility"]);
+    let _ = std::fs::remove_dir_all(settings);
+    let _ = std::fs::remove_dir_all(folder);
 }
 
 /// A device with stock presets opens on them: its own row adds it at its defaults, a preset's row

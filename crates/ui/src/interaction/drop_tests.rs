@@ -139,6 +139,23 @@ fn system_files_a_track_takes_are_items_and_the_rest_are_not() {
 }
 
 #[test]
+fn an_insert_drop_gives_the_plug_in_and_following_effect_consecutive_positions() {
+    let mut plug = item("plugin:clap:/x.clap#id", ItemKind::Effect);
+    plug.plugin = true;
+    let items = [plug, item("device:utility", ItemKind::AudioEffect)];
+    for position in [0, 1, 3] {
+        let target = DropTarget::Insert { track: TrackId(2), position };
+        let plan = plan(&items, target, false, "rhythmic", false, &name).unwrap();
+        assert_eq!(plan.commands[0].0, "device.addPlugin");
+        assert_eq!(plan.commands[0].1["position"], position);
+        assert_eq!(plan.commands[1].0, "device.add");
+        assert_eq!(plan.commands[1].1["position"], position + 1);
+    }
+    let header = plan(&items, DropTarget::Track(TrackId(2)), false, "rhythmic", false, &name).unwrap();
+    assert!(header.commands.iter().all(|(_, params)| params.get("position").is_none()));
+}
+
+#[test]
 fn devices_go_on_the_track_or_make_one() {
     let synth = item("device:fm-synth", ItemKind::Instrument);
     let mut plug = item("plugin:clap:/x.clap#id", ItemKind::Effect);

@@ -207,6 +207,10 @@ fn faust_role(path: &Path) -> Option<PadItemRole> {
 }
 
 fn preset_role(path: &Path) -> Option<PadItemRole> {
+    // Plug-in presets require the session catalog. Do not cache a failed built-in lookup.
+    if suhina_media::info::kind_of(path) == Some(suhina_media::info::FileKind::PluginPreset) {
+        return None;
+    }
     let name = path.file_name()?.to_string_lossy();
     if name.ends_with(".drum-kit.preset.suhina") || name.ends_with(".syx") {
         return Some(PadItemRole::Instrument);
@@ -554,7 +558,7 @@ impl App {
                 return;
             }
         }
-        let target = self.drop_target(&items, pointer);
+        let target = self.pointer_drop_target(ui, &items, pointer, released);
         // Samples on a MIDI track that holds clips, or MIDI files on such an audio track, are
         // refused, with the pointer saying so (#945).
         let refused = self.refused_drop(&items, target.clone());
@@ -789,7 +793,7 @@ impl App {
             return;
         }
         let pointer = self.drag_pointer(ui.ctx());
-        let target = self.drop_target(&items, pointer);
+        let target = self.pointer_drop_target(ui, &items, pointer, dropped);
         let separate = ui.input(|i| i.modifiers.command) != self.settings.drop_separate;
         if !dropped {
             self.system_separate = Some(separate);
@@ -819,6 +823,88 @@ impl App {
         self.session()
             .and_then(|s| s.project().channel_of_track(track).and_then(|ch| ch.devices.get(device)))
             .is_some_and(|d| matches!(&d.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "instrument"))
+    }
+
+    fn chain_role(&self, item: &BrowserItem) -> Option<PadItemRole> {
+        if item.kind == drop::ItemKind::Preset
+            && let Some(path) = item.path()
+            && suhina_media::info::kind_of(&path) == Some(suhina_media::info::FileKind::PluginPreset)
+        {
+            return cached_file_role(&path, |path| {
+                Some(if self.session()?.plugin_preset_is_instrument(path).ok()? {
+                    PadItemRole::Instrument
+                } else {
+                    PadItemRole::Effect
+                })
+            });
+        }
+        pad_item_role(item)
+    }
+
+    // Show the nearest legal gap. The instrument command chooses its own fixed slot.
+    fn chain_position(&self, track: TrackId, items: &[BrowserItem], slot: usize) -> Option<(usize, PadItemRole)> {
+        let role = self.chain_role(items.first()?)?;
+        if items[1..].iter().any(|item| self.chain_role(item) != Some(role)) {
+            return None;
+        }
+        let session = self.session()?;
+        let devices = &session.project().channel_of_track(track)?.devices;
+        let midi = devices.iter().take_while(|device| model_midi_effect(device)).count();
+        let position = match role {
+            PadItemRole::Instrument => {
+                if items.len() != 1 || !session.project().track(track)?.content.notes {
+                    return None;
+                }
+                midi
+            }
+            PadItemRole::MidiEffect => slot.min(midi),
+            PadItemRole::Effect => {
+                slot.max(midi + usize::from(session.device_is_instrument(track, &[midi]).unwrap_or(false)))
+            }
+        };
+        Some((position, role))
+    }
+
+    /// Only a drop on the actual device list chooses a position. Elsewhere (including a
+    /// track header or an empty chain), keep the usual add-to-track behaviour.
+    fn pointer_drop_target(
+        &self,
+        ui: &Ui,
+        items: &[BrowserItem],
+        pointer: Option<Pos2>,
+        dropped: bool,
+    ) -> Option<DropTarget> {
+        // A file may have changed role since hover. Choose the final slot from its current contents.
+        if dropped {
+            FILE_PAD_ROLES.with(|cache| cache.borrow_mut().clear());
+        }
+        let target = self.drop_target(items, pointer)?;
+        if let DropTarget::Chain(track) | DropTarget::Track(track) = target
+            && items.iter().all(|item| item.kind.is_device())
+            && let Some(pointer) = pointer
+            && let Some(list) = drop::device_slots_under(ui.ctx(), track, pointer)
+            && list.pass == ui.ctx().cumulative_pass_nr()
+            && let Some(slot) = list.at(pointer)
+            && let Some((position, role)) = self.chain_position(track, items, slot.max(list.host_floor.unwrap_or(0)))
+        {
+            let painter = ui.painter().with_clip_rect(list.area);
+            let color = crate::kit::element::DROP_TARGET.attribute("kind", "insert").look().color();
+            let stroke = egui::Stroke::new(2.0, color);
+            let before = list.slots.iter().find(|(i, _)| *i == position);
+            if let Some((_, rect)) = before.or_else(|| list.slots.last()) {
+                if list.vertical {
+                    let y = if before.is_some() { rect.top() } else { rect.bottom() };
+                    painter.hline(list.area.x_range(), y, stroke);
+                } else {
+                    let x = if before.is_some() { rect.left() } else { rect.right() };
+                    painter.vline(x, list.area.y_range(), stroke);
+                }
+            }
+            if role != PadItemRole::Instrument {
+                return Some(DropTarget::Insert { track, position });
+            }
+        }
+        Some(target)
     }
 
     /// The target the views found under the pointer, or the detail area's track for devices.
