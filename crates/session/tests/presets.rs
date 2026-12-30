@@ -128,7 +128,7 @@ fn only_an_own_preset_that_is_there_is_updated() {
     run(&mut session, "device.remove", update.clone()).unwrap();
     run(&mut session, "device.add", json!({ "track": track, "stock": stock.key })).unwrap();
     let state = held(&mut session, track);
-    assert_eq!((state["stock"].as_str(), state["changed"].as_bool()), (Some(&*stock.key), Some(false)));
+    assert_eq!((state["stock"].as_str(), state["changed"].as_bool()), (Some(stock.key), Some(false)));
     assert!(run(&mut session, "device.updatePreset", update.clone()).unwrap_err().contains("ships with Suhina"));
 
     let saved = run(&mut session, "device.savePreset", json!({ "track": track, "device": 0, "name": "Mine" })).unwrap();

@@ -1424,11 +1424,9 @@ fn results_view(
         // leaves it open. A device that opens on its presets is added, as any device is.
         let on_chevron = row.opens
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| p.x < chevron_zone(area.left(), row.depth));
-        if on_chevron && row.item.kind != ItemKind::Preset {
+        if on_chevron && !matches!(row.item.kind, ItemKind::Preset | ItemKind::Collection) {
             // Its first click toggled it, and adding it as well would be a second action.
-        } else if row.opens && !on_chevron && row.item.kind == ItemKind::Preset {
-            state.toggle(row.node());
-        } else if row.item.kind == ItemKind::Collection {
+        } else if row.opens && !on_chevron && matches!(row.item.kind, ItemKind::Preset | ItemKind::Collection) {
             state.toggle(row.node());
         } else if row.item.kind == ItemKind::Project {
             out.open_project = row.item.path();
@@ -1440,7 +1438,7 @@ fn results_view(
                 state.category = Category::All;
                 state.scroll = 0.0;
             }
-        } else if row.item.kind != ItemKind::Heading && row.item.kind != ItemKind::Folder {
+        } else if !matches!(row.item.kind, ItemKind::Heading | ItemKind::Folder | ItemKind::Collection) {
             out.add = vec![row.item.clone()];
         }
     }

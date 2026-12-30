@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The preset controls in a device's header (docs/spec/presets.md › Saving from the device): one
-//! for every built-in device and the drum kit. They sit at the right of the name's room; where
+//! for every built-in device and the drum kit. They follow the name; where
 //! their words leave the name too little, each is an icon with the words as its label.
 
 use egui::{Align2, Color32, Id, Key, Pos2, Rect, Ui, Vec2};
@@ -102,13 +102,15 @@ pub(super) fn show(
     let kinds = offered(device);
     let widths: Vec<f32> = kinds.iter().map(|k| widgets::text_width(ui, k.words(), font.clone()) + 6.0).collect();
     let gaps = GAP * kinds.len() as f32;
-    let name = widgets::text_width(ui, &device.name, theme::ui_font(theme::TEXT)).min(NAME_LEAST);
-    let words = widths.iter().sum::<f32>() + gaps + name <= room.width();
+    let whole = widgets::text_width(ui, &device.name, theme::ui_font(theme::TEXT)) + GAP * 2.0;
+    let words = widths.iter().sum::<f32>() + gaps + whole.min(NAME_LEAST) <= room.width();
     let icons = ICON * kinds.len() as f32 + gaps + NAME_SHORTEST <= room.width();
     if !words && !icons {
         return Some(room);
     }
-    let mut right = room.right();
+    // Right after the name, or at the end of the room when the name is cut short for them.
+    let taken = if words { widths.iter().sum::<f32>() } else { ICON * kinds.len() as f32 } + gaps;
+    let mut right = (room.left() + whole + taken).min(room.right());
     for (kind, width) in kinds.iter().zip(&widths).rev() {
         let width = if words { *width } else { ICON };
         let button = Rect::from_center_size(Pos2::new(right - width / 2.0, room.center().y), Vec2::new(width, ICON));
@@ -139,6 +141,7 @@ pub(super) fn show(
     Some(room.with_max_x((right - GAP).max(room.left())))
 }
 
+#[expect(clippy::too_many_arguments)] // the header's room, the device and what it is drawn with
 fn name_field(
     ui: &mut Ui,
     painter: &egui::Painter,

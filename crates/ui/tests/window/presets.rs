@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Presets of your own in the window (docs/spec/presets.md): the header's controls.
+#![allow(clippy::unwrap_used, clippy::expect_used)] // test helpers outside #[test] functions
 
 use super::*;
 use std::path::PathBuf;

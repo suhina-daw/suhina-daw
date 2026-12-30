@@ -309,7 +309,8 @@ fn a_faulty_collection_from_outside_adds_nothing() {
     let mut faulty: Value = serde_json::from_slice(&preset).unwrap();
     faulty["params"]["output"] = json!(900.0);
     let faulty = faulty.to_string().into_bytes();
-    let bad: Vec<(&str, Vec<(&str, Vec<u8>)>)> = vec![
+    type Entry = (&'static str, Vec<u8>);
+    let bad: Vec<(&str, Vec<Entry>)> = vec![
         ("no collection", vec![(own, preset.clone())]),
         ("a preset not in the list", vec![(set, list(&[])), (own, preset.clone())]),
         ("a preset only in the list", vec![(set, list(&[own]))]),
