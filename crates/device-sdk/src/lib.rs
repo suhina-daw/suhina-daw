@@ -425,16 +425,48 @@ impl DeviceGraph {
                 changes.push((j, peer.clamp(value)));
             } else if link.enabled_by == id
                 && value > 0.5
-                // Two parameters linked to each other are copied once, the earlier to the later.
-                && (i < j || peer.ui.link.as_ref().is_none_or(|back| back.peer != source.id))
+                // The value asked for stands: no link copies another one over it.
+                && peer.id != id
+                // Two parameters this toggle links to each other are copied once, the earlier to
+                // the later, or the toggle to the other when it is one of the two.
+                && (source.id == id
+                    || i < j
+                    || peer.ui.link.as_ref().is_none_or(|back| back.peer != source.id || back.enabled_by != id))
             {
-                changes.push((j, peer.clamp(current(&source.id))));
+                let copied = if source.id == id { value } else { current(&source.id) };
+                changes.push((j, peer.clamp(copied)));
             }
         }
         changes
     }
 
+    /// Reads a graph as a project or a parent graph stores it. A key no reader knows is ignored, so
+    /// a device saved with one still plays; [`Self::import_sd`] refuses it.
     pub fn from_sd(text: &str) -> Result<Self, DeviceSdkError> {
+        Self::parse(text).map(|(graph, _)| graph)
+    }
+
+    /// Reads a graph that comes from a file. A key no reader knows, in it or in a graph it embeds,
+    /// is an error: it is a misspelt setting, or one of a newer Suhina.
+    pub fn import_sd(text: &str) -> Result<Self, DeviceSdkError> {
+        let (graph, unknown) = Self::parse(text)?;
+        if let Some(unknown) = unknown {
+            return Err(DeviceSdkError(format!("invalid .sd JSON: unknown field {unknown}")));
+        }
+        // Each level of embedding doubles the escapes in the text, so its size limits the depth.
+        for node in &graph.nodes {
+            if let NodeKind::VoiceGroup { graph: child, .. }
+            | NodeKind::Component { graph: child, .. }
+            | NodeKind::GrainPool { graph: child, .. } = &node.kind
+            {
+                Self::import_sd(child).map_err(|error| DeviceSdkError(format!("node {:?}: {error}", node.id)))?;
+            }
+        }
+        Ok(graph)
+    }
+
+    /// The graph in `text`, and the first key in it that no reader knows.
+    fn parse(text: &str) -> Result<(Self, Option<String>), DeviceSdkError> {
         if text.len() > MAX_FILE_BYTES {
             return Err(DeviceSdkError(format!("a .sd file is limited to {} KiB", MAX_FILE_BYTES / 1024)));
         }
@@ -471,9 +503,10 @@ impl DeviceGraph {
                 return Err(DeviceSdkError("version 1 connections must form a linear chain".into()));
             }
         }
+        let unknown = file.unknown_key();
         let graph: Self = file.into();
         graph.validate()?;
-        Ok(graph)
+        Ok((graph, unknown))
     }
 
     pub fn read_file(path: &Path) -> Result<Self, DeviceSdkError> {
@@ -486,7 +519,7 @@ impl DeviceGraph {
         if text.len() > MAX_FILE_BYTES {
             return Err(DeviceSdkError(format!("a .sd file is limited to {} KiB", MAX_FILE_BYTES / 1024)));
         }
-        Self::from_sd(&text)
+        Self::import_sd(&text)
     }
 
     pub fn write_file(&self, path: &Path) -> Result<(), DeviceSdkError> {
@@ -647,8 +680,10 @@ impl Connection {
     }
 }
 
+/// The keys of an object that its struct has no field for.
+type UnknownKeys = std::collections::BTreeMap<String, serde::de::IgnoredAny>;
+
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct FileV1 {
     format: String,
     version: u32,
@@ -657,10 +692,34 @@ struct FileV1 {
     connections: Vec<Connection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     editor: Option<editor::Editor>,
+    #[serde(flatten, skip_serializing)]
+    unknown: UnknownKeys,
+}
+
+impl FileV1 {
+    /// The first key no reader knows, with where it is. The objects without `unknown` refuse
+    /// theirs as they are read.
+    fn unknown_key(&self) -> Option<String> {
+        let named = |keys: &UnknownKeys, place: String| keys.keys().next().map(|key| format!("`{key}` in {place}"));
+        named(&self.unknown, "the file".into())
+            .or_else(|| named(&self.device.unknown, "device".into()))
+            .or_else(|| {
+                let mut parameters = self.device.parameters.iter();
+                parameters.find_map(|p| named(&p.unknown, format!("parameter {:?}", p.id)))
+            })
+            .or_else(|| {
+                self.nodes.iter().find_map(|node| {
+                    let extra = node.keys.keys().find(|key| *key != "kind")?;
+                    // serde refuses an unknown key of a kind that has keys, and drops one of a kind
+                    // without any.
+                    let kind = serde_json::to_value(&node.kind).ok()?;
+                    (kind.as_object()?.len() == 1).then(|| format!("`{extra}` in node {:?}", node.id))
+                })
+            })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct DeviceV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ui: Option<ui::DeviceUi>,
@@ -674,6 +733,8 @@ struct DeviceV1 {
     name: String,
     role: DeviceRole,
     parameters: Vec<ParameterV1>,
+    #[serde(flatten, skip_serializing)]
+    unknown: UnknownKeys,
 }
 
 fn initial_device_version() -> u32 {
@@ -681,7 +742,6 @@ fn initial_device_version() -> u32 {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ParameterV1 {
     id: String,
     name: String,
@@ -696,47 +756,22 @@ struct ParameterV1 {
     ui: ParameterUi,
     #[serde(default = "default_smoothing_ms")]
     smoothing_ms: f64,
+    #[serde(flatten, skip_serializing)]
+    unknown: UnknownKeys,
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(try_from = "NodeKeys")]
 struct NodeV1 {
     id: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     bindings: Vec<ParameterBinding>,
-    #[serde(skip_serializing_if = "is_visible")]
+    #[serde(default = "default_visible", skip_serializing_if = "is_visible")]
     visible: bool,
     #[serde(flatten)]
     kind: NodeKind,
-}
-
-/// A node as the file has it: its own keys, and `kind` with the keys of that kind.
-#[derive(Deserialize)]
-struct NodeKeys {
-    id: String,
-    #[serde(default)]
-    bindings: Vec<ParameterBinding>,
-    #[serde(default = "default_visible")]
-    visible: bool,
-    #[serde(flatten)]
-    kind: serde_json::Map<String, serde_json::Value>,
-}
-
-impl TryFrom<NodeKeys> for NodeV1 {
-    type Error = serde_json::Error;
-
-    fn try_from(node: NodeKeys) -> Result<Self, Self::Error> {
-        let mut keys = node.kind.keys().filter(|key| *key != "kind").cloned();
-        let extra = keys.next();
-        let kind = NodeKind::deserialize(serde_json::Value::Object(node.kind))?;
-        // serde refuses an unknown key of a kind that has keys, and drops one of a kind without any.
-        if let Some(extra) = extra
-            && serde_json::to_value(&kind)?.as_object().is_some_and(|known| known.len() == 1)
-        {
-            return Err(serde::de::Error::custom(format!("unknown field `{extra}` in node {:?}", node.id)));
-        }
-        Ok(Self { id: node.id, bindings: node.bindings, visible: node.visible, kind })
-    }
+    /// `kind` and the keys of that kind, known or not.
+    #[serde(flatten, skip_serializing)]
+    keys: UnknownKeys,
 }
 
 fn default_visible() -> bool {
@@ -757,6 +792,7 @@ impl From<&DeviceGraph> for FileV1 {
                 visible: node.visible,
                 kind: node.kind.clone(),
                 bindings: node.bindings.clone(),
+                keys: UnknownKeys::new(),
             })
             .collect();
         Self {
@@ -783,12 +819,15 @@ impl From<&DeviceGraph> for FileV1 {
                         unit: parameter.unit.clone(),
                         ui: parameter.ui.clone(),
                         smoothing_ms: parameter.smoothing_ms,
+                        unknown: UnknownKeys::new(),
                     })
                     .collect(),
+                unknown: UnknownKeys::new(),
             },
             nodes,
             connections: graph.connections.clone(),
             editor: graph.editor.clone(),
+            unknown: UnknownKeys::new(),
         }
     }
 }

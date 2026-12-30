@@ -367,9 +367,11 @@ A parameter's `ui.link` may contain `enabled_by` (a declared 0..1 Toggle id) and
 are rejected. Links expand `device.setParam` on the session thread into clamped parameter
 messages; they do not perform work on the audio thread. Expansion is one hop, not recursive.
 Declare reciprocal links for bidirectional pairs. While the toggle is enabled, either edit
-updates both stored values. When enabling the toggle, the earlier parameter in each reciprocal
-pair is copied to the later one; a link declared on one side only copies its parameter to the
-peer, whichever comes first. The complete edit shares one undo snapshot and all messages
+updates both stored values. When enabling the toggle, the earlier parameter in each pair it links
+both ways is copied to the later one; a link declared on one side only, or whose way back has
+another toggle, copies its parameter to the peer, whichever comes first. A toggle that is itself
+one of the linked parameters keeps the value it was set to: as the source it copies that value,
+as the peer it takes none. The complete edit shares one undo snapshot and all messages
 reach the attached player; undo, redo and project saving preserve the pair.
 
 ## Built-in devices are not `.sd` files
@@ -389,7 +391,9 @@ and versioned components. Node `bindings` is an optional list of `{parameter,tar
 the parent parameter id maps to a private/native parameter id. Empty lists are omitted. Unknown
 parent/target ids and duplicate targets are rejected; default values are installed before rendering.
 Old files without bindings behave unchanged. New node kinds and fields are rejected by older strict
-readers instead of being silently dropped. Existing stock Sampler ids/revisions are unchanged.
+readers instead of being silently dropped. A `.sd` file being added or updated from is refused for
+any key Suhina does not know, in the graphs it embeds too; a graph a project already holds is read
+without such a key, so its device keeps playing. Existing stock Sampler ids/revisions are unchanged.
 
 `Component`, `VoiceGroup` and `GrainPool` store their complete child `.sd` text. Every child validates
 independently, then expanded preparation caps nesting at four, nodes at 4096, voice capacity at 128,

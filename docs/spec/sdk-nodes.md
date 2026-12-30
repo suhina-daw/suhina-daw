@@ -199,7 +199,7 @@ The JSON catalog uses the same records and includes a minimal configuration exam
 | `midi_transpose_parameter` / `MidiTransposeParameter` | `in` (required, midi) | Transposes note events by an integer parameter; keys outside 0..127 are dropped. |
 | `midi_key` / `MidiKey` | None | Instrument signal containing the last MIDI key played, kept after its release so a tail stays at its pitch, or 0 before the first. midi_gate says whether it is held. |
 | `midi_velocity` / `MidiVelocity` | None | Instrument signal containing the current note velocity from 0 to 1. |
-| `midi_gate` / `MidiGate` | None | Instrument signal set to 1 while a note is held and 0 otherwise. |
+| `midi_gate` / `MidiGate` | None | Instrument signal set to 1 while the last key played is held and 0 otherwise. |
 | `lfo_rate` / `LfoRate` | `rate` (0.5, Hz), `time` (2000, ms), `division` (4, divisor or sixteenth count), `mode` (0, 0 Rate, 1 Time, 2 Synced, 3 Triplet, 4 Dotted, 5 16th), `tempo` (120, BPM) | Stateless Hz conversion. Clamps rate to 0.01..20, time to 1..20000 ms, rounded division to 1..64, rounded mode to 0..5 and tempo to 1..1000 BPM. Modes output rate, 1000/time, tempo*division/240, tempo*division/160, tempo*division/360 or tempo/(15*division). Broadcasts mono; no reset state. |
 <!-- sdk-nodes:end -->
 

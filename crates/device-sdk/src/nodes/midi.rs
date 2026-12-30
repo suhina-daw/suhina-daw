@@ -74,7 +74,7 @@ pub const MIDI_GATE: NodeInfo = NodeInfo {
     name: "MIDI Gate",
     inputs: &[],
     outputs: &["out", "left", "right"],
-    description: "Instrument signal set to 1 while a note is held and 0 otherwise.",
+    description: "Instrument signal set to 1 while the last key played is held and 0 otherwise.",
     configuration: "none",
     example: "{\"kind\":\"midi_gate\"}",
     rust_variant: "MidiGate",
