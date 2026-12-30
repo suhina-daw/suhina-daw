@@ -23,6 +23,28 @@ fn clip(content: u32, start: f64) -> Clip {
     Clip::new(ContentId(content), start, 4.0)
 }
 
+/// The preset-origin marker stores a trimmed name within its byte bound and never splits a
+/// UTF-8 character, so every stored name reads back.
+#[test]
+fn a_preset_origin_name_is_bounded_and_stays_readable() {
+    let mut device = Device::new("Warm FM Bass", DeviceKind::Builtin("fm-synth".into()));
+    assert_eq!(device.preset_of(), None);
+    device.set_preset_of("  FM Synth  ");
+    assert_eq!(device.preset_of(), Some("FM Synth"));
+    let mut accented = "é".repeat(600);
+    device.set_preset_of(&accented);
+    let expected = "é".repeat(MAX_PRESET_OF_BYTES / 2);
+    assert_eq!(device.preset_of(), Some(expected.as_str()));
+    accented = "€".repeat(400);
+    device.set_preset_of(&accented);
+    assert_eq!(device.preset_of().map(str::len), Some(MAX_PRESET_OF_BYTES - 1));
+    let long = "x".repeat(MAX_PRESET_OF_BYTES + 1);
+    device.set_preset_of(&long);
+    assert_eq!(device.preset_of(), Some(&long[..MAX_PRESET_OF_BYTES]));
+    device.set_preset_of("  ");
+    assert_eq!(device.preset_of(), None);
+}
+
 #[test]
 fn follow_kinds_read_back_their_names() {
     for kind in FollowKind::NAMED.into_iter().chain([FollowKind::Jump(0), FollowKind::Jump(41)]) {

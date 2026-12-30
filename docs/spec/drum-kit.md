@@ -273,7 +273,9 @@ project keeps the state it had.
 
 `device.add {preset}` adds the kit to a track, replacing its instrument on the track itself as an
 instrument add does, and `track.add {preset}` makes a MIDI track named after the preset's root
-name. The browser lists saved kits under **Instruments › Drum Kit**, where a saved kit's row
+name. The kit device takes the preset's root name, which its header shows, as the track does;
+hovering the title says "Preset of Drum Kit". The browser lists saved kits under
+**Instruments › Drum Kit**, where a saved kit's row
 offers **Delete** as any user preset's row does (`device.deletePreset`). The kit's pads, ranges,
 choke groups, outgoing notes, sends, returns, devices and effects travel in the preset; each pad's
 sample is written by the file it plays from (an absolute path), not copied. A pad's sidechain key

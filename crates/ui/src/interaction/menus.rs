@@ -1181,7 +1181,10 @@ pub fn device_menu(
     let device = at.value();
     // Its name: edited in place, applied with Enter (`device.rename`), as a track's is.
     let id = Id::unique(("device-rename", track, device.to_string()));
-    let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| name.to_string());
+    let mut text = ui
+        .data(|d| d.get_temp::<(String, String)>(id))
+        .filter(|(from, _)| from.as_str() == name)
+        .map_or_else(|| name.to_string(), |(_, text)| text);
     let response = crate::kit::widgets::text_input(
         ui,
         egui::TextEdit::singleline(&mut text).hint_text("Name").desired_width(140.0),
@@ -1192,11 +1195,11 @@ pub fn device_menu(
         if !renamed.is_empty() && renamed != name {
             actions.push(Action::new("device.rename", json!({ "track": track.0, "device": device, "name": renamed })));
         }
-        ui.data_mut(|d| d.remove::<String>(id));
+        ui.data_mut(|d| d.remove::<(String, String)>(id));
         ui.close();
         return;
     }
-    ui.data_mut(|d| d.insert_temp(id, text));
+    ui.data_mut(|d| d.insert_temp(id, (name.to_string(), text)));
     menu::separator(ui);
     // The key it reads (sidechain), as the panel's Sidechain button chooses it.
     if let Some(side) = sidechain {
@@ -1208,9 +1211,13 @@ pub fn device_menu(
     // 5): the menu stays open while the name is typed, as a rename's field does.
     if is_builtin {
         let id = Id::unique(("save-preset", track, device.clone()));
-        let mut draft: String = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_else(|| name.to_string());
+        let mut draft: String = ui
+            .ctx()
+            .data(|d| d.get_temp::<(String, String)>(id))
+            .filter(|(from, _)| from.as_str() == name)
+            .map_or_else(|| name.to_string(), |(_, draft)| draft);
         let field = crate::kit::widgets::text_input(ui, egui::TextEdit::singleline(&mut draft).desired_width(140.0));
-        ui.ctx().data_mut(|d| d.insert_temp(id, draft.clone()));
+        ui.ctx().data_mut(|d| d.insert_temp(id, (name.to_string(), draft.clone())));
         field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("Preset name for {name}")));
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         // Drawn every frame, Enter or not, so the rows under it keep their place.
@@ -1221,7 +1228,7 @@ pub fn device_menu(
                 "device.savePreset",
                 json!({ "track": track.0, "device": device, "name": draft.trim(), "collect": collect }),
             ));
-            ui.ctx().data_mut(|d| d.remove::<String>(id));
+            ui.ctx().data_mut(|d| d.remove::<(String, String)>(id));
             ui.close();
         }
     }

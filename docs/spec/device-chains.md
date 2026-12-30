@@ -286,7 +286,7 @@ parameter's range). `device.setParams {ids, values}` sets several parameters of 
 `device.setParam` sets each, in one call and one undo step (at most 512, an unknown id refuses
 the whole call): every edit command copies and checks the whole project, about 13 ms in a large
 one, so a drag that moves many values each frame sends them as one call. A playing engine takes
-them as messages, or, when any of them needs a new graph, one graph holds them all. `device.add {preset, voice?}` adds a device with a preset's values:
+them as messages, or, when any of them needs a new graph, one graph holds them all. `device.add {preset, voice?}` adds a device with a preset's values, named after the preset, its title's hover text saying "Preset of <device>"; a device added without a preset keeps its own name:
 `device-registry::preset` reads DX7 voice data for the FM synth and gives every parameter's
 value, which the project stores like any other (stock presets for the other devices:
 [ADR 0014](../decisions/0014-stock-presets.md), their loader is not built yet).
