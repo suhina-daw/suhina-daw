@@ -1100,7 +1100,7 @@ fn chain_insertion_places_plugin_preset_before_a_device() {
     hold_drag(&mut h, from, to);
     assert_eq!(insertion_lines(&mut h).len(), 1);
     finish_drag(&mut h, to);
-    assert_eq!(bass_chain(h.state()), ["Overdrive", "Alpha Verb", "Utility"]);
+    assert_eq!(bass_chain(h.state()), ["Overdrive", "Alpha Plate", "Utility"]);
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run();
     assert_eq!(bass_chain(h.state()), ["Overdrive", "Utility"]);
