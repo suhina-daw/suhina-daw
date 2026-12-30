@@ -259,6 +259,7 @@ pub(crate) fn save(
     let target = folder.join(file_name);
     checked_destination(base, &target)?;
     checked_destination(base, &suhina_fs::beside(&target))?;
+    crate::preset_folders::allow_replacing(&target);
     suhina_fs::write_atomic(&target, encoded).map_err(|e| e.to_string())?;
     Ok(json!({"preset":target.display().to_string(),"name":name,"collected":collect}))
 }
