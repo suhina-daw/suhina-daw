@@ -937,6 +937,39 @@ fn a_device_dragged_onto_a_track_header_joins_its_chain_and_becomes_recent() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+#[test]
+fn dropping_an_effect_before_a_panel_inserts_it_there() {
+    use suhina_ui::settings::{DeviceLayout, Settings};
+    for device_layout in [DeviceLayout::Row, DeviceLayout::Stack] {
+        let (settings, folder) = (temp("insert-settings"), temp("insert"));
+        pack(&folder);
+        let mut h = window(&settings, &folder);
+        let ctx = h.ctx.clone();
+        h.state_mut().set_settings(&ctx, Settings { device_layout, ..Settings::default() });
+        h.run();
+        h.get_by_label(&row("Effects")).click();
+        h.run();
+        let from = h.get_by_label(&row("Overdrive")).rect().center();
+        let to = h.get_by_label("Track Bass").rect().center();
+        drag(&mut h, from, to);
+        let names = |app: &App| {
+            let project = app.session().unwrap().project();
+            let track = project.tracks.iter().find(|t| t.name == "Bass").unwrap();
+            let channel = project.channel_of_track(track.id).unwrap();
+            channel.devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>()
+        };
+        assert!(until(&mut h, |app| names(app) == ["Overdrive"]));
+        h.run();
+        let from = h.get_by_label(&row("Utility")).rect().center();
+        let to = h.get_by_label("Bypass Overdrive").rect().center();
+        drag(&mut h, from, to);
+        assert!(until(&mut h, |app| names(app).len() == 2), "{:?}", names(h.state()));
+        let _ = std::fs::remove_dir_all(&settings);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(names(h.state()), ["Utility", "Overdrive"]);
+    }
+}
+
 /// A device with stock presets opens on them: its own row adds it at its defaults, a preset's row
 /// with that preset. The same presets are under their device's heading in Stock presets.
 #[test]
