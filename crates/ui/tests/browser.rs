@@ -21,6 +21,9 @@ use suhina_ui::demo::demo_project;
 use suhina_ui::{App, Status, kit::theme};
 
 const SIZE: (f32, f32) = (1280.0, 800.0);
+/// For a test that opens a list of stock presets: the browser draws only the rows in view, and
+/// this shows every row however many presets ship.
+const TALL: (f32, f32) = (1280.0, 12_000.0);
 
 /// A file dropped on the window from the system in a test.
 #[derive(Debug)]
@@ -1134,7 +1137,7 @@ fn chain_insertion_in_mixer_and_append_on_header() {
 fn a_device_opens_on_its_presets_and_each_row_adds_what_it_names() {
     let (settings, folder) = (temp("device-presets-settings"), temp("device-presets"));
     pack(&folder);
-    let mut harness = window(&settings, &folder);
+    let mut harness = window_at_size(&settings, &folder, TALL, true);
     harness.get_by_label(&row("Stock presets")).click();
     harness.run();
     assert!(harness.query_by_label(&row("Warm FM Bass")).is_none(), "the presets lie under their device");
@@ -1240,7 +1243,7 @@ fn the_librarys_presets_list_beside_the_stock_ones() {
     let mut harness = Harness::builder()
         .allow_missing_glyphs()
         .allow_missing_glyphs()
-        .with_size(SIZE)
+        .with_size(TALL)
         .with_step_dt(0.05)
         .with_max_steps(20)
         .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
@@ -1280,7 +1283,7 @@ fn the_librarys_presets_list_beside_the_stock_ones() {
 fn a_user_presets_row_deletes_it_asking_first_and_stock_presets_have_no_delete() {
     let (settings, folder) = (temp("delete-preset-settings"), temp("delete-preset"));
     pack(&folder);
-    let mut harness = window(&settings, &folder);
+    let mut harness = window_at_size(&settings, &folder, TALL, true);
     let library_base = temp("delete-preset-library");
     let folder_path = library_base.join("Presets/fm-synth");
     std::fs::create_dir_all(&folder_path).unwrap();
@@ -1304,6 +1307,9 @@ fn a_user_presets_row_deletes_it_asking_first_and_stock_presets_have_no_delete()
     harness.get_by_label(&row("Warm FM Bass")).click_secondary();
     harness.run();
     assert!(harness.query_by_label("Delete").is_none(), "stock presets have no Delete");
+    // The open menu may cover the rows under it, the user preset's among them.
+    click_at(&mut harness, Pos2::new(TALL.0 - 20.0, TALL.1 - 10.0));
+    harness.run();
     // The user preset's menu offers it; the first click arms it and names the preset.
     harness.get_by_label(&row("Home Squeeze")).click_secondary();
     harness.run();
@@ -1313,7 +1319,7 @@ fn a_user_presets_row_deletes_it_asking_first_and_stock_presets_have_no_delete()
     assert!(harness.query_by_label_contains("Delete Home Squeeze?").is_some(), "the menu asks first");
     assert!(preset.exists(), "the first click deletes nothing");
     // Leaving the menu cancels the asking.
-    click_at(&mut harness, Pos2::new(SIZE.0 - 20.0, SIZE.1 - 10.0));
+    click_at(&mut harness, Pos2::new(TALL.0 - 20.0, TALL.1 - 10.0));
     harness.run();
     harness.get_by_label(&row("Home Squeeze")).click_secondary();
     harness.run();

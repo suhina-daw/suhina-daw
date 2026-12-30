@@ -9,7 +9,10 @@ covers:
   - presets/**
   - .github/PULL_REQUEST_TEMPLATE/preset.md
   - .github/ISSUE_TEMPLATE/5-preset.yml
+  - crates/device-registry/build.rs
   - crates/device-registry/src/lib.rs
+  - crates/device-registry/src/stock_files.rs
+  - crates/device-registry/src/stock_preset_tests.rs
 ---
 
 # 0014: Presets for devices
@@ -85,8 +88,8 @@ and descriptions, and the files themselves.
 5. **Tests:** every preset file is read and checked against the device's parameter descriptions
    (known parameter ids, values in range). Loading a built-in preset with `device.add {preset}`
    gives the same values; applying an `.sd` preset to a matching existing device gives its migrated
-   parameter values. A render of a short phrase through each preset is added when the device has
-   golden renders.
+   parameter values. Every stock preset is rendered too, and must be heard and stay under full
+   scale ([Amendment: a stock preset is only a file](#amendment-a-stock-preset-is-only-a-file-2026-12-30)).
 
 ## Amendment: established style names (2026-10-29)
 
@@ -109,8 +112,8 @@ device the preset applies to is the one the file names inside. A file keeps the 
 The stock presets are built into the executable from `presets/`, so nothing beside it is needed.
 `device-registry` reads them and a preset file by the same code, and they are added with
 `device.add {stock}` and `track.add {stock}`, or `{preset}` for a file. A preset holds one device's
-values: what a sound gets from effects after it is not in the preset. A test keeps every file in
-`presets/` built in, and every stock preset naming every parameter of its device.
+values: what a sound gets from effects after it is not in the preset. A test keeps every stock
+preset naming every parameter of its device.
 
 ## Amendment: a preset may name a file (2026-11-08)
 
@@ -160,3 +163,28 @@ preset before version 3 holds the old articulation and harmonic choices, which t
 onto the compact controls by what each choice played (`docs/spec/violin.md` › Parameters). Every
 other device's preset reads the same in either version; the stock presets of version 1 stay as
 they are.
+
+## Amendment: a stock preset is only a file (2026-12-30)
+
+Adding a stock preset is adding its file to `presets/<device id>/`: no line of code, no test and no
+list in a document (#2031). `crates/device-registry/build.rs` finds the files, sorts them by key and
+builds them in, so every system builds the same list; Cargo runs it again when anything in
+`presets/` changes.
+
+- **The key comes from the file's name:** the device id, a slash, and the preset's name in lower
+  case with one hyphen for each run of characters other than a to z and the digits, none at the
+  ends (`Mid-Side Widening.eq.preset.suhina` is `eq/mid-side-widening`). Pins and recent items keep
+  the key, so a preset that has shipped keeps its file's name. The presets listed by hand until now
+  have the same keys.
+- **A file that cannot be a stock preset fails the build**, which names it: one outside its device's
+  folder or not named `<preset name>.<device id>.preset.suhina`, one whose name gives no key, and
+  two that give the same key. Hidden files are passed over.
+- **What a file holds is checked by the registry's tests**
+  (`crates/device-registry/src/stock_preset_tests.rs`), the same for every preset of every device,
+  and reported by file and field: it reads, its device is the folder's and its name the file's, it
+  has a tag, it gives every parameter of its device in range and no other, a file it names is a
+  shipped one, and its render is heard (a peak over -50 dBFS) and stays under full scale. An effect
+  gets four seconds of noise and a low tone at -13 dBFS, an instrument a held middle C, and a MIDI
+  effect must play one of the notes it gets.
+- **A golden render of a preset is optional.** The EQ's first eight keep theirs, which guard its
+  sound against an unmeant change; a new preset needs none.

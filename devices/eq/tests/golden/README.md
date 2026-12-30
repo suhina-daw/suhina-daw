@@ -50,8 +50,10 @@ scenario has no file or a file no scenario.
 
 ## The stock presets
 
-`every_stock_preset_renders_like_its_golden_file` renders the same noise through each preset of
-`presets/eq` (0.2 s at 48 kHz, every 12th frame) and compares it with `preset-<name>.f32` here
-(ADR 0014 › 5). A new preset gets its file with
-`SUHINA_BLESS=1 cargo test -p suhina-device-eq every_stock_preset`; the test fails while a preset
-has no file or a file no preset.
+`the_stock_presets_render_like_their_golden_files` renders the same noise through the presets of
+`presets/eq` that have a `preset-<name>.f32` here (0.2 s at 48 kHz, every 12th frame) and compares
+them. A new preset needs no file: `crates/device-registry` checks that every stock preset of every
+device is heard and stays under full scale (ADR 0014 › 5). To give one a golden render, create an
+empty `preset-<name>.f32` and run
+`SUHINA_BLESS=1 cargo test -p suhina-device-eq the_stock_presets_render`. The test fails while a
+file has no preset.

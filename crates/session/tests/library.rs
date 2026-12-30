@@ -437,9 +437,11 @@ fn search_finds_stock_presets_by_name_and_tag() {
     let mut p = projects(&settings);
     let presets = run(&mut p, "library.search", json!({ "category": "presets" })).unwrap();
     assert!(names(&presets).iter().any(|name| name == "Warm FM Bass"), "{presets}");
-    let by_tag = run(&mut p, "library.search", json!({ "category": "presets", "text": "trance" })).unwrap();
-    assert_eq!(names(&by_tag), ["Wide Trance Pad"]);
-    assert_eq!(by_tag["items"][0]["item"], "stock:fm-synth/wide-trance-pad");
+    // By its tag "punchy", which its name does not hold; other presets may share the tag.
+    let by_tag = run(&mut p, "library.search", json!({ "category": "presets", "text": "punchy" })).unwrap();
+    let found = by_tag["items"].as_array().unwrap().iter().find(|item| item["name"] == "Warm FM Bass");
+    assert_eq!(found.unwrap()["item"], "stock:fm-synth/warm-fm-bass");
+    assert!(!names(&by_tag).iter().any(|name| name == "Drawbar Organ"), "{by_tag}");
     let info = run(&mut p, "library.info", json!({ "item": "stock:fm-synth/wide-trance-pad" })).unwrap();
     assert_eq!((info["kind"].as_str(), info["device"].as_str()), (Some("preset"), Some("fm-synth")));
     assert!(run(&mut p, "library.info", json!({ "item": "stock:fm-synth/nothing" })).is_err());

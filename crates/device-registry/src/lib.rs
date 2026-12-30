@@ -1185,85 +1185,26 @@ pub struct Preset {
 /// A preset that ships with Suhina (ADR 0014): a file of `presets/` built into the executable.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StockPreset {
-    /// What names it in a browser item, `stock:<key>`, and in `device.add`: `<device id>/<name>`. It
-    /// stays when the shown name changes, as pins and recent items keep it.
+    /// What names it in a browser item, `stock:<key>`, and in `device.add`: `<device id>/<name>`, the
+    /// name from its file's. Pins and recent items keep it, so a preset that has shipped keeps its
+    /// file's name.
     pub key: &'static str,
     pub tags: Vec<String>,
     pub preset: Preset,
 }
 
-/// Every stock preset's key and file.
-const STOCK_FILES: &[(&str, &str)] = &[
-    ("eq/vocal-clean-up", include_str!("../../../presets/eq/Vocal Clean-Up.eq.preset.suhina")),
-    ("eq/kick-punch", include_str!("../../../presets/eq/Kick Punch.eq.preset.suhina")),
-    ("eq/bass-room", include_str!("../../../presets/eq/Bass Room.eq.preset.suhina")),
-    ("eq/mid-side-widening", include_str!("../../../presets/eq/Mid-Side Widening.eq.preset.suhina")),
-    ("eq/gentle-master-tilt", include_str!("../../../presets/eq/Gentle Master Tilt.eq.preset.suhina")),
-    ("eq/de-esser", include_str!("../../../presets/eq/De-Esser.eq.preset.suhina")),
-    ("eq/resonance-tamer", include_str!("../../../presets/eq/Resonance Tamer.eq.preset.suhina")),
-    ("eq/telephone", include_str!("../../../presets/eq/Telephone.eq.preset.suhina")),
-    ("fm-synth/warm-fm-bass", include_str!("../../../presets/fm-synth/Warm FM Bass.fm-synth.preset.suhina")),
-    ("fm-synth/drawbar-organ", include_str!("../../../presets/fm-synth/Drawbar Organ.fm-synth.preset.suhina")),
-    ("fm-synth/struck-fm-keys", include_str!("../../../presets/fm-synth/Struck FM Keys.fm-synth.preset.suhina")),
-    ("fm-synth/wide-trance-pad", include_str!("../../../presets/fm-synth/Wide Trance Pad.fm-synth.preset.suhina")),
-    ("fm-synth/slow-warm-pad", include_str!("../../../presets/fm-synth/Slow Warm Pad.fm-synth.preset.suhina")),
-    ("subtractive/warm-poly-pad", include_str!("../../../presets/subtractive/Warm Poly Pad.subtractive.preset.suhina")),
-    ("subtractive/round-bass", include_str!("../../../presets/subtractive/Round Bass.subtractive.preset.suhina")),
-    ("subtractive/glass-keys", include_str!("../../../presets/subtractive/Glass Keys.subtractive.preset.suhina")),
-    (
-        "subtractive/wide-unison-lead",
-        include_str!("../../../presets/subtractive/Wide Unison Lead.subtractive.preset.suhina"),
-    ),
-    (
-        "subtractive/crisp-stereo-pluck",
-        include_str!("../../../presets/subtractive/Crisp Stereo Pluck.subtractive.preset.suhina"),
-    ),
-    (
-        "nam-amp-modeler/bright-clean",
-        include_str!("../../../presets/nam-amp-modeler/Bright Clean.nam-amp-modeler.preset.suhina"),
-    ),
-    (
-        "nam-amp-modeler/tight-high-gain",
-        include_str!("../../../presets/nam-amp-modeler/Tight High Gain.nam-amp-modeler.preset.suhina"),
-    ),
-    (
-        "nam-amp-modeler/warm-crunch",
-        include_str!("../../../presets/nam-amp-modeler/Warm Crunch.nam-amp-modeler.preset.suhina"),
-    ),
-    (
-        "nam-amp-modeler/dark-lead",
-        include_str!("../../../presets/nam-amp-modeler/Dark Lead.nam-amp-modeler.preset.suhina"),
-    ),
-    (
-        "nam-amp-modeler/clean-boost",
-        include_str!("../../../presets/nam-amp-modeler/Clean Boost.nam-amp-modeler.preset.suhina"),
-    ),
-    (
-        "nam-cab-loader/rumble-cut",
-        include_str!("../../../presets/nam-cab-loader/Rumble Cut.nam-cab-loader.preset.suhina"),
-    ),
-    (
-        "nam-cab-loader/dark-cabinet",
-        include_str!("../../../presets/nam-cab-loader/Dark Cabinet.nam-cab-loader.preset.suhina"),
-    ),
-    (
-        "nam-cab-loader/bright-cabinet",
-        include_str!("../../../presets/nam-cab-loader/Bright Cabinet.nam-cab-loader.preset.suhina"),
-    ),
-    ("nam-cab-loader/mid-dip", include_str!("../../../presets/nam-cab-loader/Mid Dip.nam-cab-loader.preset.suhina")),
-    (
-        "nam-cab-loader/second-cab",
-        include_str!("../../../presets/nam-cab-loader/Second Cab.nam-cab-loader.preset.suhina"),
-    ),
-];
+/// Every stock preset's key, file and text, by key: the files of `presets/`, which `build.rs`
+/// finds.
+static STOCK: &[(&str, &str, &str)] = &include!(concat!(env!("OUT_DIR"), "/stock_presets.rs"));
 
-/// The stock presets, read once. A file that does not read is left out; a test keeps there being none.
+/// The stock presets, by key, read once. A file that does not read is left out; a test keeps there
+/// being none.
 pub fn stock_presets() -> &'static [StockPreset] {
-    static STOCK: OnceLock<Vec<StockPreset>> = OnceLock::new();
-    STOCK.get_or_init(|| {
-        STOCK_FILES
+    static READ: OnceLock<Vec<StockPreset>> = OnceLock::new();
+    READ.get_or_init(|| {
+        STOCK
             .iter()
-            .filter_map(|&(key, text)| {
+            .filter_map(|&(key, _, text)| {
                 let (preset, tags) = read_preset_file(text.as_bytes()).ok()?;
                 Some(StockPreset { key, tags, preset })
             })
@@ -1559,6 +1500,10 @@ fn read_voices(data: &[u8]) -> Result<suhina_device_fm_synth::patch::Voices, Str
     suhina_device_fm_synth::patch::read(data).map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
+mod stock_files;
+#[cfg(test)]
+mod stock_preset_tests;
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;

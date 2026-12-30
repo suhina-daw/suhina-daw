@@ -490,15 +490,25 @@ fn stock_presets() -> Vec<(String, Vec<(usize, f64)>)> {
     presets
 }
 
-/// Each stock preset renders like its golden file: the noise bed through it, 0.2 s at 48 kHz
-/// (ADR 0014 › 5: a render of each preset where the device has golden renders). A preset without
-/// its file, or a file without its preset, fails too.
+/// Each stock preset with a golden file renders like it: the noise bed through it, 0.2 s at 48 kHz.
+/// A new preset needs none: that every stock preset is heard and stays under full scale is checked
+/// in the device registry (ADR 0014 › 5). A golden file without its preset fails.
 #[test]
-fn every_stock_preset_renders_like_its_golden_file() {
+fn the_stock_presets_render_like_their_golden_files() {
     let bless = std::env::var_os("SUHINA_BLESS").is_some();
     let presets = stock_presets();
-    assert!(!presets.is_empty(), "the EQ ships presets");
-    for (name, values) in &presets {
+    let mut files: Vec<String> = std::fs::read_dir(golden_dir())
+        .unwrap()
+        .filter_map(|e| {
+            e.ok()?.file_name().to_str()?.strip_prefix(PRESET_PREFIX)?.strip_suffix(".f32").map(str::to_owned)
+        })
+        .collect();
+    files.sort_unstable();
+    assert!(!files.is_empty(), "the golden files of the EQ's first presets");
+    for name in &files {
+        let Some((_, values)) = presets.iter().find(|(preset, _)| preset == name) else {
+            panic!("{PRESET_PREFIX}{name}.f32 is the golden file of a preset there is not");
+        };
         let scenario = Scenario {
             name: "preset",
             sample_rate: 48_000.0,
@@ -516,19 +526,10 @@ fn every_stock_preset_renders_like_its_golden_file() {
             std::fs::write(&path, ours.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
             continue;
         }
-        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}; run with SUHINA_BLESS=1", path.display()));
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let theirs: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
         assert_eq!(theirs.len(), ours.len(), "{name}");
         let worst = ours.iter().zip(&theirs).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
         assert!(worst <= TOLERANCE, "{name}: differs by {worst}");
     }
-    let mut files: Vec<String> = std::fs::read_dir(golden_dir())
-        .unwrap()
-        .filter_map(|e| {
-            e.ok()?.file_name().to_str()?.strip_prefix(PRESET_PREFIX)?.strip_suffix(".f32").map(str::to_owned)
-        })
-        .collect();
-    files.sort_unstable();
-    let names: Vec<String> = presets.into_iter().map(|(name, _)| name).collect();
-    assert_eq!(files, names, "a preset's golden file without its preset, or the other way round");
 }
