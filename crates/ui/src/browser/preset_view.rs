@@ -30,9 +30,9 @@ const COLLECTION_KEY: &str = "collection:";
 
 /// How tall the bar over the list is, and a line of the forms under it.
 pub(super) const BAR: f32 = 20.0;
-const LINE: f32 = 18.0;
+const LINE: f32 = 19.0;
 const GAP: f32 = 3.0;
-const LABEL: f32 = 66.0;
+const LABEL: f32 = 72.0;
 /// The most faults of an export shown at once.
 const FAULTS: usize = 4;
 

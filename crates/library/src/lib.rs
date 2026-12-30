@@ -812,6 +812,21 @@ impl Library {
         Ok(count)
     }
 
+    /// The author the person last gave one of their presets.
+    pub fn preset_author(&mut self) -> String {
+        self.load();
+        self.store.preset_author.clone()
+    }
+
+    pub fn set_preset_author(&mut self, author: &str) -> Result<(), String> {
+        self.load();
+        if self.store.preset_author == author {
+            return Ok(());
+        }
+        self.store.preset_author = author.to_owned();
+        self.save()
+    }
+
     /// Forgets an item that is gone: its pin, its recent places and its color tags are removed
     /// from `browser.json`. A file moved keeps them with [`Library::relocate`]. A failed save
     /// leaves the store and its revision as they were, so a later call tries again.

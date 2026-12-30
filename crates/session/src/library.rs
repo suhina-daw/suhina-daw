@@ -1327,31 +1327,16 @@ pub fn prepare_search(
                 ranked.push((rank, found));
             }
         }
-        for stock in suhina_device_registry::stock_presets() {
-            let found = Found {
-                item: Item::Stock(stock.key.to_string()),
-                name: stock.preset.name.clone(),
-                kind: "preset",
-                detail: None,
-                plugin: false,
-                format: None,
-                folder: None,
-            };
-            if let Some(rank) = suhina_library::rank(&words, &stock.preset.name, &stock.details.search_text())
-                && fits(&found, category)
-                && tagged(projects.file_library_mut(), &found.item.key())
-            {
-                ranked.push((rank, found));
-            }
-        }
         // The library's own presets (`device.savePreset` wrote them) find a search like the
         // stock ones do, so search and quick-add find what the browser's tree lists
         // ([ADR 0036] › 5): the shared walk reads the Presets folder once for both
         // ([ADR 0036] › 5, the review), so a change to the naming cannot leave the tree and
         // the search disagreeing.
+        let mut twins: Vec<&'static str> = Vec::new();
         if let Some(base) = projects.library_base().map(Path::to_path_buf) {
             for (device, path, stem) in user_presets(&base) {
                 // The path is no name a person gave it: a search for "user" would find them all.
+                let twin = projects.browser.preset_details.twin(&path);
                 let haystack = format!("{device} {}", projects.preset_details(&path).search_text());
                 let found = Found {
                     item: Item::File(path),
@@ -1366,8 +1351,27 @@ pub fn prepare_search(
                     && fits(&found, category)
                     && tagged(projects.file_library_mut(), &found.item.key())
                 {
+                    twins.extend(twin);
                     ranked.push((rank, found));
                 }
+            }
+        }
+        // One the person has as their own too, the same name and sound, is listed once: theirs.
+        for stock in suhina_device_registry::stock_presets().iter().filter(|stock| !twins.contains(&stock.key)) {
+            let found = Found {
+                item: Item::Stock(stock.key.to_string()),
+                name: stock.preset.name.clone(),
+                kind: "preset",
+                detail: None,
+                plugin: false,
+                format: None,
+                folder: None,
+            };
+            if let Some(rank) = suhina_library::rank(&words, &stock.preset.name, &stock.details.search_text())
+                && fits(&found, category)
+                && tagged(projects.file_library_mut(), &found.item.key())
+            {
+                ranked.push((rank, found));
             }
         }
         let env = projects.plugin_env();
@@ -1493,6 +1497,19 @@ fn put_details(out: &mut Value, details: &suhina_device_registry::PresetDetails)
     out["preset_tags"] = json!(details.tags);
 }
 
+/// After `device.savePreset`: the files are read again, and an author the save gave is the one the
+/// next new preset gets.
+pub(crate) fn preset_written(projects: &mut Projects, saved: &Value, params: &Value) {
+    projects.browser.preset_details.clear();
+    if Args::new(params).has("author")
+        && let Some(path) = saved["preset"].as_str()
+    {
+        let author = projects.preset_details(Path::new(path)).author.clone();
+        // Remembering is a help, not the save: a browser.json that cannot be written loses only it.
+        let _ = projects.file_library_mut().set_preset_author(&author);
+    }
+}
+
 /// `device.setPresetDetails` ([ADR 0014] › Amendment: preset version 4): what one of the person's
 /// own presets says about itself, and nothing else in its file. The answer holds the details it had
 /// (`before`), so a caller can put them back with the same command.
@@ -1516,6 +1533,9 @@ fn set_preset_details(projects: &mut Projects, params: &Value) -> Result<Value, 
         let bytes = crate::preset_folders::with_details(&data, &details).map_err(CommandError::new)?;
         // Taken back with `preset.undo`, as every change to what presets say is.
         projects.change_preset(&path, &before, &details, (data, bytes))?;
+        if details.author != before.author {
+            let _ = projects.file_library_mut().set_preset_author(&details.author);
+        }
     }
     let mut out = crate::preset_folders::details_json(&details);
     out["preset"] = json!(preset.path.display().to_string());

@@ -962,6 +962,9 @@ pub struct Store {
     pub sections: Vec<Section>,
     /// How the browser shows plug-ins.
     pub plugins_view: PluginsView,
+    /// The author the person last gave one of their presets, which the next new one gets. Empty
+    /// for none.
+    pub preset_author: String,
     /// Audio files outside a project's folder that the person loaded into a project and saved
     /// it with, which opening a project may read (`docs/spec/missing-files.md` › Project file
     /// boundaries). Newest first.
@@ -994,6 +997,7 @@ impl Default for Store {
             tag_limit: DEFAULT_TAG_LIMIT,
             sections: Section::default_sections(),
             plugins_view: PluginsView::Instruments,
+            preset_author: String::new(),
             trusted_audio: Vec::new(),
             project_folders: BTreeMap::new(),
         }
@@ -1167,6 +1171,9 @@ impl Store {
                 None => warnings.push("browser.json: tags is not a list; the defaults are used".into()),
             }
         }
+        // Cut to what a preset takes (ADR 0014 › Amendment: preset version 4).
+        let author = map.get("preset_author").and_then(Value::as_str).unwrap_or_default();
+        store.preset_author = author.chars().take(64).collect();
         if let Some(view) = map.get("plugins_view") {
             match view.as_str().and_then(PluginsView::parse) {
                 Some(view) => store.plugins_view = view,
@@ -1263,6 +1270,7 @@ impl Store {
             "sections": self.sections.iter().map(|s| json!({ "kind": s.kind.name(), "open": s.open }))
                 .collect::<Vec<_>>(),
             "plugins_view": self.plugins_view.name(),
+            "preset_author": self.preset_author,
             "trusted_audio": self.trusted_audio.iter().map(|f| f.display().to_string()).collect::<Vec<_>>(),
             "project_folders": self
                 .project_folders

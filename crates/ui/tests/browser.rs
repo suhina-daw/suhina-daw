@@ -4360,3 +4360,98 @@ fn the_sidebar_reads_its_inks_once_for_all_its_rows() {
     // row added the four labels to every one of them (7).
     assert!(four - one <= 3 * 3, "each folder row adds only its own elements: {one} and {four}");
 }
+
+/// The texts of one of the person's own presets are edited in the strip at the bottom: saved as a
+/// field is left, put back with Escape before that and with Undo after it. A stock preset has no
+/// Edit.
+#[test]
+fn a_presets_details_are_edited_in_the_strip() {
+    let (settings, folder) = (temp("preset-edit-settings"), temp("preset-edit"));
+    pack(&folder);
+    let mut harness = window_at_size(&settings, &folder, TALL, true);
+    let library_base = temp("preset-edit-library");
+    let own = library_base.join("Presets/fm-synth/User");
+    std::fs::create_dir_all(&own).unwrap();
+    let write = |name: &str| {
+        let path = own.join(format!("{name}.fm-synth.preset.suhina"));
+        std::fs::write(&path, suhina_device_registry::write_preset_file("fm-synth", name, None, &[]).unwrap()).unwrap();
+        path
+    };
+    let (first, _) = (write("Aamu"), write("Ilta"));
+    let details = || suhina_session::preset_file_details(&first).unwrap();
+    harness.state_mut().set_library_base(library_base.clone());
+    harness.run();
+    harness.get_by_label(&row("Stock presets")).click();
+    harness.run();
+    harness.get_by_label(&row("FM Synth")).click();
+    harness.run();
+    harness.get_by_label(&row("Warm FM Bass")).click();
+    harness.run();
+    assert!(harness.query_by_label("Made: by Suhina").is_some());
+    assert!(harness.query_by_label("Edit preset details").is_none(), "a stock preset is read only");
+    harness.get_by_label(&row("Stock presets")).click();
+    harness.run();
+    harness.get_by_label(&row("My presets")).click();
+    harness.run();
+    harness.get_by_label(&row("FM Synth")).click();
+    harness.run();
+    harness.get_by_label(&row("Aamu")).click();
+    harness.run();
+    harness.get_by_label("Edit preset details").click();
+    harness.run();
+
+    // Saved with Enter, and as another field is clicked.
+    harness.get_by_label("Preset author").click();
+    harness.run();
+    harness.get_by_label("Preset author").type_text("Aino");
+    harness.run();
+    assert_eq!(details().author, "", "not before the field is left");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(details().author, "Aino");
+    harness.get_by_label("Preset tags").click();
+    harness.run();
+    harness.get_by_label("Preset tags").type_text("soft, , low end");
+    harness.run();
+    harness.get_by_label("Preset description").click();
+    harness.run();
+    assert_eq!(details().tags, ["soft", "low end"]);
+
+    // Escape puts back what the preset has.
+    harness.get_by_label("Preset description").type_text("Never mind");
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert_eq!(details().description, "");
+
+    // A tag over its limit is refused with a reason and stays in the field.
+    harness.get_by_label("Preset tags").click();
+    harness.run();
+    harness.get_by_label("Preset tags").type_text(&"x".repeat(40));
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(matches!(harness.state().status(), Status::Error(e) if e.contains("32")), "{:?}", harness.state().status());
+    assert_eq!(details().tags, ["soft", "low end"]);
+
+    // Undo takes back one edit at a time.
+    harness.get_by_label("Undo preset details").click();
+    harness.run();
+    assert_eq!((details().author.as_str(), details().tags.len()), ("Aino", 0));
+    harness.get_by_label("Undo preset details").click();
+    harness.run();
+    assert_eq!(details(), Default::default());
+    assert!(harness.query_by_label("Undo preset details").is_none(), "nothing left to take back");
+
+    // Selecting another preset saves the text still in its field.
+    harness.get_by_label("Preset description").click();
+    harness.run();
+    harness.get_by_label("Preset description").type_text("For mornings");
+    harness.run();
+    harness.get_by_label(&row("Ilta")).click();
+    harness.run();
+    assert_eq!(details().description, "For mornings");
+    assert!(harness.query_by_label("Preset author").is_none(), "the fields close");
+    let _ = std::fs::remove_dir_all(&settings);
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::remove_dir_all(&library_base);
+}

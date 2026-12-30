@@ -538,6 +538,9 @@ pub struct Session {
     defaulted: Vec<suhina_model::TrackId>,
     /// The library's root (`Documents/Suhina`, [ADR 0036]), where `device.savePreset` writes.
     library_base: Option<PathBuf>,
+    /// The author a preset saved under a new name gets when the save gives none: the one the
+    /// person last gave a preset (`Projects` hands it over before each save).
+    pub(crate) preset_author: String,
 }
 
 /// Whether `track` records audio from an input: an audio track on a regular mixer strip (a return
@@ -618,6 +621,7 @@ impl Session {
             default_input: suhina_model::InputChannels::None,
             defaulted: Vec::new(),
             library_base: None,
+            preset_author: String::new(),
         }
     }
 
