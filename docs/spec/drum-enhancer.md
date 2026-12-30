@@ -313,8 +313,8 @@ and per-side detection; Crunch's mid-band lift, band edges without holes and odd
 positive/negative tail; Boom's frequency, peak and Audition, and Decay's ring time; Dry/Wet
 linearity, Output on the wet side only and Trim silence; Damp and Boom Freq reaching their targets
 after a glide; Drive Type changes during a fade following in turn without a jump.
-`devices/drum-enhancer/src/panel.rs` tests the panel's layout (every parameter placed, no active
-controls overlapping, no caption layer covered by a control drawing, and percent readouts bound
-for typed values); `tests.rs` checks the Bass and Out meter readouts.
+`devices/drum-enhancer/src/panel_tests.rs` tests the panel's layout (every parameter placed, no
+active controls overlapping, no caption layer covered by a control drawing, and percent readouts
+bound for typed values); `tests.rs` checks the Bass and Out meter readouts.
 `crates/als/src/devices_tests.rs` tests the import: every stored value in our units, silent and
 clamped gains, and an unknown Drive Type noted and left out.
