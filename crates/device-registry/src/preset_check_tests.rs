@@ -181,6 +181,9 @@ fn a_preset_says_its_name_its_author_and_a_tag() {
     for name in ["../Mine", "con.warm", "Mine.", "a:b"] {
         one(&changed(|file| file["name"] = name.into()), "name: ", "");
     }
+    for name in ["Reverb", "reverb "] {
+        one(&changed(|file| file["name"] = name.into()), "name: ", "a device's own");
+    }
     one(&changed(|file| file["name"] = "\u{591c}".into()), "name: ", "a letter from a to z");
     one(&changed(|file| file["name"] = format!("a{}", "\u{1f31e}".repeat(63)).into()), "name: ", "too long");
 }

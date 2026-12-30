@@ -264,6 +264,9 @@ fn name_fault(name: &str, info: &DeviceInfo) -> Option<String> {
     if !name.to_lowercase().contains(|c: char| c.is_ascii_alphanumeric()) {
         return Some("needs a letter from a to z or a digit".into());
     }
+    if DEVICES.iter().any(|device| device.name.eq_ignore_ascii_case(name)) {
+        return Some("is a device's own: the two would look the same in a list".into());
+    }
     None
 }
 

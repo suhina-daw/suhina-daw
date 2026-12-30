@@ -57,7 +57,8 @@ number (`\u{202e}`).
 - **Texts:** a missing name or author, no tag, the same tag twice, a text over its limit, and in any
   text a control or hidden character, a web address or a file's path. A slash alone is not a path,
   so the tag "mid/side" passes. The name must also be good for a file's name on every system and
-  have a letter from a to z or a digit, which its key is made of.
+  have a letter from a to z or a digit, which its key is made of. It is not a device's own name in
+  any letter case, since the two would look the same in a list. The rules file does not say this yet.
 
 Lengths are counted in Unicode characters. The hidden characters are listed by number in
 `HIDDEN_RANGES`, the same list as the website's, because each program's own Unicode tables differ. It
