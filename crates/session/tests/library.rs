@@ -1452,7 +1452,7 @@ fn a_search_lists_the_persons_own_in_the_place_of_the_same_stock_preset() {
         items.sort();
         items
     };
-    assert_eq!(found(&mut p, "telephone"), [own.clone()]);
+    assert_eq!(found(&mut p, "telephone"), std::slice::from_ref(&own));
     assert_eq!(found(&mut p, "telephone suhina"), ["stock:eq/telephone"], "only the stock one is Suhina's");
     run(&mut p, "device.setParam", json!({ "track": 3, "device": 0, "param": "a1Frequency", "value": 777.0 })).unwrap();
     run(&mut p, "device.savePreset", save).unwrap();
