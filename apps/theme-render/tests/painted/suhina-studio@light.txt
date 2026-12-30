@@ -16,9 +16,9 @@ context-menu suhina-studio@light 1604be7bba396aa0
 control-bar-toggles suhina-studio@light a19eb0ae0b9c675a
 count-in-menu suhina-studio@light 7cf76b59bfd8b189
 cpu suhina-studio@light cc5041a89e5c6067
-detail-beside suhina-studio@light ba683b88146be001
-device-group suhina-studio@light 873c94b9862bdc82
-devices suhina-studio@light 78c8c7b05120e9ba
+detail-beside suhina-studio@light 6e03b578c850dad7
+device-group suhina-studio@light 14bd19da200a6ab2
+devices suhina-studio@light c410160a8ff1657e
 empty-space-menu suhina-studio@light 05f9d5f630489742
 expanded-cello suhina-studio@light e448b07d4a3e30a0
 expanded-delay suhina-studio@light 4854c24c5c296780
@@ -31,7 +31,7 @@ expanded-instrument-sample suhina-studio@light b2446c23735c1b0d
 expanded-lfo suhina-studio@light 99026c3b25fee411
 expanded-multiband suhina-studio@light f76df59e5653a74c
 expanded-reverb suhina-studio@light 4dc88b470d28750d
-expanded-subtractive suhina-studio@light 1d864eaf5eda98a1
+expanded-subtractive suhina-studio@light 69d1835fa3367f2f
 expanded-vinyl-distortion suhina-studio@light ebe0f0306d02b4ec
 expanded-viola suhina-studio@light 0ffe976309e96cd5
 expanded-violin suhina-studio@light 758baceeeb2c30aa
@@ -59,7 +59,7 @@ settings-appearance suhina-studio@light 5f4f2c43b4fd78a5
 settings-audio suhina-studio@light 9a737c7963f82e7d
 settings-browser suhina-studio@light d1f4f0a1387335e7
 settings-devices suhina-studio@light c85ad104a8a94d30
-settings-keys suhina-studio@light 69326285afba085b
+settings-keys suhina-studio@light 413fc8f792142743
 settings-launcher suhina-studio@light b4acc6e1a901dadb
 settings-menu suhina-studio@light 0ece6130471840ae
 settings-midi suhina-studio@light a184a2c45d281265

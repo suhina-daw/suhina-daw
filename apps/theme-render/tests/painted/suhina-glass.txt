@@ -16,9 +16,9 @@ context-menu suhina-glass 48c7fd00468fe301
 control-bar-toggles suhina-glass 164526b0096a774f
 count-in-menu suhina-glass cc3af9a6d7465628
 cpu suhina-glass 03b16af5e460330d
-detail-beside suhina-glass cd5a6a256f59eda2
-device-group suhina-glass 937c0e14f16368c3
-devices suhina-glass 3dc16abcc61b2fa5
+detail-beside suhina-glass 28293b4c881611bd
+device-group suhina-glass a25060a96c8726d1
+devices suhina-glass a93200ebbbf04f0c
 empty-space-menu suhina-glass be38193d01fdfd0d
 expanded-cello suhina-glass d9c4e6d9e7ea166a
 expanded-delay suhina-glass 189fb6bfc448258e
@@ -31,7 +31,7 @@ expanded-instrument-sample suhina-glass 6488ab2ba3e74faf
 expanded-lfo suhina-glass 7fa49482d5586014
 expanded-multiband suhina-glass 878b576af1967990
 expanded-reverb suhina-glass 4715d8ae51a29f0a
-expanded-subtractive suhina-glass 818213dd4f53c9eb
+expanded-subtractive suhina-glass 8a80f68de9d44dc5
 expanded-vinyl-distortion suhina-glass 2ddb1c4de6fc5d75
 expanded-viola suhina-glass cdba162e1f396155
 expanded-violin suhina-glass cba86d973e55fdee
@@ -59,7 +59,7 @@ settings-appearance suhina-glass 0d850a3865fc2806
 settings-audio suhina-glass e237ce1f4a205448
 settings-browser suhina-glass dd3db2d1726a03b6
 settings-devices suhina-glass 2e1fa4190e777611
-settings-keys suhina-glass 763eb8dc6bf8fbfb
+settings-keys suhina-glass bf131d57c891d499
 settings-launcher suhina-glass e0038a56210badd4
 settings-menu suhina-glass 856e455702321e67
 settings-midi suhina-glass 3727f44ae035cf55

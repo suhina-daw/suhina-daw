@@ -3,7 +3,7 @@ description: The built-in utility effect - its parameters, its signal path, the 
 read_when: utility, gain, gain knob, gain taper, balance, width, mid/side, mono, bass mono, phase invert, channel select, DC filter, mute, Scale::Gain, gain smoothing, Glide, importing Live's Utility, StereoGain
 type: spec
 status: current
-last_verified: 2026-10-24
+last_verified: 2026-12-30
 covers:
   - devices/utility/**
   - crates/device-api/src/lib.rs

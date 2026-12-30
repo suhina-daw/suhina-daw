@@ -16,9 +16,9 @@ context-menu suhina-blocks 5cfb7b8e2143b52a
 control-bar-toggles suhina-blocks 1d96c5e7100c790f
 count-in-menu suhina-blocks b744946a8fc38698
 cpu suhina-blocks c23242cc3495c651
-detail-beside suhina-blocks 1c3a8fef70226949
-device-group suhina-blocks 6e6dd59b4da2a08f
-devices suhina-blocks 0f4613f4c8f92092
+detail-beside suhina-blocks 164c16ae2ddf8562
+device-group suhina-blocks 0fde5bba708dede0
+devices suhina-blocks 21c0b8709bb6cb5c
 empty-space-menu suhina-blocks 154d747457caa4f1
 expanded-cello suhina-blocks 751a2e62f8ed1b37
 expanded-delay suhina-blocks f7fc7520c6cdf7a2
@@ -31,7 +31,7 @@ expanded-instrument-sample suhina-blocks f8837989acb98fee
 expanded-lfo suhina-blocks d6c8d9800040d6ee
 expanded-multiband suhina-blocks 5c0a2a5da58eb74c
 expanded-reverb suhina-blocks 080b9f735c3c7e28
-expanded-subtractive suhina-blocks 9f247ea61c729073
+expanded-subtractive suhina-blocks 3478b0a61a139fd1
 expanded-vinyl-distortion suhina-blocks 397363520118d244
 expanded-viola suhina-blocks 913607c55108ecb8
 expanded-violin suhina-blocks e45a7d798885d31b
@@ -59,7 +59,7 @@ settings-appearance suhina-blocks 250a8f59cc23c8f6
 settings-audio suhina-blocks 8c5c958eb13145c0
 settings-browser suhina-blocks 8a9d9ddf01c9b361
 settings-devices suhina-blocks 94ade6270eaf7347
-settings-keys suhina-blocks 8fe453cb8ba4ee72
+settings-keys suhina-blocks 51c2ee490d007ccd
 settings-launcher suhina-blocks 1cef8d4e1d3ccc10
 settings-menu suhina-blocks dd38330e0eedca65
 settings-midi suhina-blocks 858f2166c007b589

@@ -16,9 +16,9 @@ context-menu nord d9f27fb11c2f6267
 control-bar-toggles nord 6ae4a55022c295fd
 count-in-menu nord 719b59e8a8e59a1c
 cpu nord b61a986cf5478ff6
-detail-beside nord 5c6d7503e6c86d76
-device-group nord c4287cbe6e9f26c8
-devices nord 375bfe06b7090388
+detail-beside nord 85a4018ac327ce68
+device-group nord 6b9d6a5469f34c11
+devices nord d399f2d36c9d8b3c
 empty-space-menu nord 93c0affd8e9150b4
 expanded-cello nord 077228a641c7543d
 expanded-delay nord ecc360a8bd72d812
@@ -31,7 +31,7 @@ expanded-instrument-sample nord c6701565edff60f6
 expanded-lfo nord 848875c8ed7f0e3f
 expanded-multiband nord fdcb986bfd5e0711
 expanded-reverb nord 10664bf47bd0d46e
-expanded-subtractive nord 9221f4136caf44b9
+expanded-subtractive nord 73fec7233e796ab9
 expanded-vinyl-distortion nord 86e8fb031f04b70b
 expanded-viola nord f063d312f6f7d004
 expanded-violin nord 465a35f33ac03361
@@ -59,7 +59,7 @@ settings-appearance nord 0d87ffd659320905
 settings-audio nord baead9de956f8d1b
 settings-browser nord 3ed3c358024f838c
 settings-devices nord e8f029e5afa14d29
-settings-keys nord 3c4545c714adec47
+settings-keys nord ac9cc3caa9e0bef5
 settings-launcher nord 45c3cf289e37aae7
 settings-menu nord a092034f854aa368
 settings-midi nord 103e29b784200fa2
