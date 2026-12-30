@@ -91,13 +91,15 @@ stereo-linked):
      curve. The Hard filter runs on whichever crossfade path is Hard, is retuned every 16 frames
      while Drive or the type glides and once when it settles, and is cleared while no Hard path is
      active.
-4. **Crunch.** A 24 dB/octave high-pass at 100 Hz followed by a 24 dB/octave low-pass at 8.8 kHz
-   (two Butterworth sections each) makes the band. The output is
+4. **Crunch.** A high-pass at 100 Hz followed by a low-pass at 8.8 kHz, one critically damped
+   (Q 0.5) section each, makes the band. The output is
    `x + c·(A·tanh(G/A · band) − band)`, where `c` is Crunch, `A = 0.95 − 0.10·c` and
-   `G = 1 + 2.68·c^0.24`. At small signals the band is lifted by the factor `G`, which gives the
-   measured +6.6 dB (50 %) and +11.3 dB (100 %) over Drive; at larger levels the band saturates
-   with odd harmonics only. Frequencies below the band pass unchanged. The stage is skipped at
-   Crunch 0.
+   `G = 1 + 2.68·c^0.24`. At small signals the band is lifted by the factor `G`, which gives
+   about +6.6 dB (50 %) and +11.3 dB (100 %) over Drive; the observed device's small-signal
+   gain is +8.5 and +13.3 dB including its default +2 dB, and its −12 dBFS sweep measures +6.0
+   and +9.8 dB. At larger levels the band saturates with odd harmonics only. Frequencies below
+   the band pass unchanged, and the single section per edge keeps the band from cancelling the
+   direct signal at the edges. The stage is skipped at Crunch 0.
 5. **Damp.** A first-order low-pass (6 dB/octave) with its −3 dB corner at Damp (500 Hz–20 kHz,
    prewarped bilinear design). Retuned every 16 frames while it glides and once when settled.
 6. **Transients.** A first-order low-pass at 100 Hz splits each side into low and high
@@ -214,12 +216,16 @@ Each entry: what was chosen, what it costs, why.
    one detector and a per-side reduction follower. The detector is peak, matching the measured
    triangle/peak level readings; stereo linking is not used because the measured left/right gains
    differ (the original's detector is per channel).
-6. **Crunch is a band-limited tanh replacing the band.** A 100 Hz–8.8 kHz Linkwitz-Riley-style
-   band (two Butterworth sections per edge, as the note's building-block list suggested) shaped by
-   a tanh with amount-dependent gain and ceiling reproduces the measured +6.0/+9.8 dB mid-band
-   lift, the low roll-off below 63 Hz and high roll-off above 8 kHz, and the odd harmonics.
-   Cost: four biquads per side while Crunch is above zero; skipped at 0. The alternative, an
-   additive parallel waveshaper, was about 1 dB off the static curve.
+6. **Crunch is a band-limited tanh replacing the band.** A 100 Hz–8.8 kHz band with one
+   critically damped biquad section per edge, shaped by a tanh with amount-dependent gain and
+   ceiling, reproduces the small-signal +8.5/+13.3 dB (including the default +2 dB), the −12 dBFS
+   sweep's +6.0/+9.8 dB mid-band lift, the low roll-off below 63 Hz and high roll-off above
+   8 kHz, and the odd harmonics. Two Butterworth sections per edge turned the band's phase by
+   180 degrees at the edges and cut an 8 dB hole at 107 Hz when added to the direct signal, so
+   each edge is one section whose phase never turns that far while it still has level. Cost: two
+   biquads per side while Crunch is above zero; skipped at 0. The alternative, an additive
+   parallel waveshaper, was about 1 dB off the static curve; an all-pass Linkwitz-Riley split
+   would colour the direct path at Crunch 0 and at Dry/Wet below 100 %.
 7. **Boom is a resonant high-pass with two low-passes, not a plain band-pass.** The measured
    branch is steep on both sides (±24 dB/octave) and cuts the low end below resonance by
    cancellation, unlike a 2nd-order band-pass (6 dB/octave). The cascade reproduces the measured
@@ -275,10 +281,10 @@ Each entry: what was chosen, what it costs, why.
   artwork or colors, and its **Bass Meter** scale and ballistics are our own (the resonator
   branch's peak over −60 to +6 dBFS); the observed meter's calibration was not measured.
 - **Decay at Boom 0 %** does not shape the direct low end (only the resonator's Q is modelled).
-- **Trim's control travel** is linear in decibels from −70 to 0 dB, rather than the original's
-  exact non-linear dB taper (the parameter declares Suhina's Gain scale for automation and
-  modulation); the stored dB values and range are the same, so presets and import keep their
-  values.
+- **Trim's control travel** follows Suhina's `Scale::Gain` law (silence at −70 dB at the bottom,
+  0 dB at the top, and about −35 dB at mid-travel), rather than the observed device's own
+  non-linear dB taper (about −20 dB at mid-travel). The stored dB values and range are the same,
+  so presets and import keep their values.
 - **Drive Type changes** crossfade over 20 ms; the original's switching behaviour was not
   measured (candidate run: the note's edge cases). All other changes ramp over 20 ms.
 - **The Transients parameter's unit** is plain (`-1` to `1`, shown as `0.00`), matching the
@@ -302,12 +308,13 @@ the Hard filter, and caches the tone/drive/resonance coefficients when their con
 `devices/drum-enhancer/src/tests.rs`: the device contract (`device_api::conformance`); default and
 minimum Drive small-signal gains; Drive Type gains, odd symmetry, Hard's bass lift and its
 crossfade when switching Drive Type; the fixed compressor's makeup, compression, Trim-before-comp
-and per-side detection; Crunch's mid-band lift, band edges and odd harmonics; Damp's −3 dB corner
-and first-order slope; the transient shaper's onset lift, steady loud part, and positive/negative
-tail; Boom's frequency, peak and Audition, and Decay's ring time; Dry/Wet linearity, Output on the
-wet side only and Trim silence; Damp and Boom Freq reaching their targets after a glide; Drive
-Type changes during a fade following in turn without a jump. `devices/drum-enhancer/src/panel.rs`
-tests the panel's layout (every parameter placed, no active controls overlapping and percent
-readouts bound for typed values); `tests.rs` checks the Bass and Out meter readouts.
+and per-side detection; Crunch's mid-band lift, band edges without holes and odd harmonics; Damp's
+−3 dB corner and first-order slope; the transient shaper's onset lift, steady loud part, and
+positive/negative tail; Boom's frequency, peak and Audition, and Decay's ring time; Dry/Wet
+linearity, Output on the wet side only and Trim silence; Damp and Boom Freq reaching their targets
+after a glide; Drive Type changes during a fade following in turn without a jump.
+`devices/drum-enhancer/src/panel.rs` tests the panel's layout (every parameter placed, no active
+controls overlapping, no caption layer covered by a control drawing, and percent readouts bound
+for typed values); `tests.rs` checks the Bass and Out meter readouts.
 `crates/als/src/devices_tests.rs` tests the import: every stored value in our units, silent and
 clamped gains, and an unknown Drive Type noted and left out.

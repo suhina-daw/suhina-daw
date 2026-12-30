@@ -4164,9 +4164,10 @@ fn a_transparent_bound_readout_stays_transparent_under_panel_text_color() {
     output.textures_delta.clear();
     let visible_text = |expected: &str| {
         output.shapes.iter().any(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.job.text == expected => {
-                text.galley.job.sections.iter().any(|section| section.format.color.a() > 0)
-            }
+            egui::Shape::Text(text) if text.galley.job.text == expected => text.override_text_color.map_or_else(
+                || text.galley.job.sections.iter().any(|section| section.format.color.a() > 0),
+                |color| color.a() > 0,
+            ),
             _ => false,
         })
     };

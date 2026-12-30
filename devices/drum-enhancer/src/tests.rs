@@ -195,6 +195,12 @@ fn crunch_lifts_the_mid_band_and_adds_odd_harmonics() {
     assert!(mid > 5.0, "{mid}");
     assert!(low < 1.0, "{low}");
     assert!(high < mid - 2.0, "{mid} {high}");
+    // The band edges stay close to the direct signal: no frequency is scooped out by a phase
+    // reversal at 100 Hz or 8.8 kHz.
+    for hz in [63.0, 80.0, 94.0, 107.0, 120.0, 8_000.0, 8_400.0, 9_240.0] {
+        let change = gain_db(&crunch, hz, -40.0) - gain_db(&drive0, hz, -40.0);
+        assert!(change > -3.0, "Crunch cuts {hz} Hz by {change} dB");
+    }
     // Odd harmonics only.
     let third = harmonic_ratio(&crunch, 1_000.0, -6.0, 3);
     let second = harmonic_ratio(&crunch, 1_000.0, -6.0, 2);

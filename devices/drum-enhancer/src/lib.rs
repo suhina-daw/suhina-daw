@@ -23,7 +23,6 @@ use suhina_device_api::{
     DEFAULT_SAMPLE_RATE, Device, DeviceError, DeviceInfo, MAX_READOUTS, ParamBank, ParamInfo, ProcessContext, Role,
     Scale, Unit, check_sample_rate,
 };
-use suhina_dsp::biquad::BUTTERWORTH_Q;
 use suhina_dsp::gain::{db_to_gain_f64, db_to_gain_or_silence};
 use suhina_dsp::shape::Curve;
 use suhina_dsp::{AttackRelease, Biquad, Coefficients, FirstOrder, FirstOrderCoefficients, Smoother};
@@ -59,9 +58,11 @@ const TONE_HIGH_PASS_HZ: f64 = 19.7;
 const HARD_BOOST_HZ: f64 = 80.0;
 const HARD_BOOST_Q: f64 = 0.8;
 
-/// Crunch's band: a 24 dB/octave high-pass at 100 Hz and a 24 dB/octave low-pass at 8.8 kHz.
+/// Crunch's band: a high-pass at 100 Hz and a low-pass at 8.8 kHz, one critically damped
+/// section each (12 dB/octave) so the band stays in phase with the direct signal at its edges.
 const CRUNCH_HIGH_PASS_HZ: f64 = 100.0;
 const CRUNCH_LOW_PASS_HZ: f64 = 8_800.0;
+const CRUNCH_EDGE_Q: f64 = 0.5;
 const CRUNCH_MAX_GAIN: f64 = 2.68;
 
 /// The transient shaper's split and envelope followers.
@@ -246,8 +247,8 @@ struct Side {
     tone_mid: Biquad,
     tone_high: Biquad,
     hard_low: Biquad,
-    crunch_high: [Biquad; 2],
-    crunch_low: [Biquad; 2],
+    crunch_high: Biquad,
+    crunch_low: Biquad,
     damp: FirstOrder,
     transient_low: FirstOrder,
     fast_env: f64,
@@ -264,8 +265,8 @@ impl Side {
             tone_mid: Biquad::default(),
             tone_high: Biquad::default(),
             hard_low: Biquad::default(),
-            crunch_high: [Biquad::default(); 2],
-            crunch_low: [Biquad::default(); 2],
+            crunch_high: Biquad::default(),
+            crunch_low: Biquad::default(),
             damp: FirstOrder::new(FirstOrderCoefficients::IDENTITY),
             transient_low: FirstOrder::new(FirstOrderCoefficients::IDENTITY),
             fast_env: 0.0,
@@ -431,16 +432,16 @@ impl DrumEnhancer {
         let tone_low = Coefficients::peak(sr, TONE_LOW.0, TONE_LOW.1, TONE_LOW.2);
         let tone_mid = Coefficients::peak(sr, TONE_MID.0, TONE_MID.1, TONE_MID.2);
         let tone_high = Coefficients::peak(sr, TONE_HIGH.0, TONE_HIGH.1, TONE_HIGH.2);
-        let crunch_high = Coefficients::highpass(sr, CRUNCH_HIGH_PASS_HZ, BUTTERWORTH_Q);
-        let crunch_low = Coefficients::lowpass(sr, CRUNCH_LOW_PASS_HZ, BUTTERWORTH_Q);
+        let crunch_high = Coefficients::highpass(sr, CRUNCH_HIGH_PASS_HZ, CRUNCH_EDGE_Q);
+        let crunch_low = Coefficients::lowpass(sr, CRUNCH_LOW_PASS_HZ, CRUNCH_EDGE_Q);
         let transient_low = FirstOrderCoefficients::lowpass(sr, TRANSIENT_SPLIT_HZ);
         for side in &mut self.sides {
             side.tone_high_pass.set(tone_high_pass);
             side.tone_low.set(tone_low);
             side.tone_mid.set(tone_mid);
             side.tone_high.set(tone_high);
-            side.crunch_high = [Biquad::new(crunch_high); 2];
-            side.crunch_low = [Biquad::new(crunch_low); 2];
+            side.crunch_high = Biquad::new(crunch_high);
+            side.crunch_low = Biquad::new(crunch_low);
             side.transient_low.set(transient_low);
         }
     }
@@ -725,9 +726,8 @@ impl Device for DrumEnhancer {
             }
             if crunch <= 0.0 && !self.crunch_cleared {
                 for side in &mut self.sides {
-                    for filter in side.crunch_high.iter_mut().chain(&mut side.crunch_low) {
-                        filter.reset();
-                    }
+                    side.crunch_high.reset();
+                    side.crunch_low.reset();
                 }
                 self.crunch_cleared = true;
             } else if crunch > 0.0 {
@@ -782,10 +782,7 @@ impl Device for DrumEnhancer {
                 // Crunch: the band-limited saturation, blended in by its amount.
                 if crunch > 0.0 {
                     let side = &mut self.sides[side_index];
-                    let mut band = side.crunch_high[0].process(x);
-                    band = side.crunch_high[1].process(band);
-                    band = side.crunch_low[0].process(band);
-                    band = side.crunch_low[1].process(band);
+                    let band = side.crunch_low.process(side.crunch_high.process(x));
                     let shaped = crunch_ceiling * Curve::Soft.apply(crunch_gain / crunch_ceiling * band);
                     x += crunch * (shaped - band);
                 }
