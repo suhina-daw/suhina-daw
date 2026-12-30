@@ -539,6 +539,122 @@ fn a_pointer_from_before_the_system_drag_does_not_target_a_slot() {
 }
 
 #[test]
+fn a_move_only_on_the_drop_frame_does_not_override_the_fallback_hint() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = drop_window(View::Session);
+    let at = h.get_by_label("Stop First (scene 1)").rect().center();
+    let path = drop_sample();
+    h.input_mut().hovered_files.push(egui::HoveredFile { path: Some(path.clone()), ..Default::default() });
+    h.step();
+    assert_eq!(h.state().system_hint.as_deref(), Some("Drop as with Enter: Second in scene 1"));
+    h.input_mut().hovered_files.clear();
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    h.input_mut().dropped_files.push(std::sync::Arc::new(TestFile(path)));
+    h.step();
+    h.state_mut().finish_drop();
+    let p = h.state().session().unwrap().project();
+    assert!(p.launcher.columns[0].slots[0].clip.is_none());
+    assert!(p.launcher.columns[1].slots[0].clip.is_some());
+}
+
+#[test]
+fn an_explicit_system_release_still_wins_over_the_fallback_hint() {
+    let mut app = App::new();
+    app.system_hint = Some("Drop as with Enter: Second in scene 1".into());
+    let mut input = egui::RawInput::default();
+    let at = Pos2::new(54.0, 123.0);
+    input.dropped_files.push(std::sync::Arc::new(TestFile(drop_sample())));
+    input.events.push(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    });
+    input.events.push(egui::Event::PointerMoved(Pos2::ZERO));
+    egui::Context::default()
+        .run_ui(input, |ui| {
+            assert_eq!(app.drag_pointer_with(ui.ctx(), None), Some(at));
+        })
+        .textures_delta
+        .clear();
+}
+
+#[test]
+fn the_stems_fallback_hint_matches_the_new_group() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/tests/data/tones-aac.stem.mp4");
+    let items = vec![drop::system_file(&path).unwrap()];
+    let mut h = drop_window(View::Arrangement);
+    let app = h.state_mut();
+    assert_eq!(
+        app.fallback_hint(&items).unwrap(),
+        "Drop as with Enter: a new group after Second at the play start marker"
+    );
+    app.add_to_selected(items);
+    app.finish_drop();
+    let p = app.session().unwrap().project();
+    let group = &p.tracks[2];
+    assert_eq!(group.name, "tones-aac");
+    assert_eq!(p.tracks.iter().filter(|t| t.parent == Some(group.id)).count(), 5);
+}
+
+#[test]
+fn fallback_hints_match_group_return_and_stems_routing() {
+    for view in [View::Session, View::Arrangement] {
+        let mut session = Session::new(suhina_session::blank_project());
+        let group = session.execute("track.group", &json!({"tracks": [1, 2], "name": "Drums"})).unwrap();
+        let group = TrackId(group["track"].as_u64().unwrap() as u32);
+        let ret = session.execute("return.add", &json!({"name":"Room"})).unwrap();
+        let ret = TrackId(ret["track"].as_u64().unwrap() as u32);
+        let mut app = App::new();
+        app.set_session(session, &[]);
+        app.shown = view;
+        let select = |app: &mut App, id| {
+            app.view.selected = Some(id);
+            app.arrangement.selected_tracks = vec![id];
+        };
+        let items = vec![drop::system_file(&drop_sample()).unwrap()];
+        let stems = [drop::system_file(Path::new("beats.stem.mp4")).unwrap()];
+        select(&mut app, TrackId(3));
+        assert!(app.fallback_hint(&stems).unwrap().contains("a new group after "));
+        select(&mut app, group);
+        assert!(app.fallback_hint(&stems).unwrap().contains("a new group in Drums"));
+        let project = app.session().unwrap().project();
+        let before = project.tracks.len();
+        let scene = project.launcher.scenes.len();
+        let when = match view {
+            View::Session => format!("in scene {}", scene + 1),
+            View::Arrangement => "at the play start marker".into(),
+        };
+        assert_eq!(
+            app.fallback_hint(&items).unwrap(),
+            format!("Drop as with Enter: new tracks after the regular tracks {when}")
+        );
+        app.add_to_selected(items.clone());
+        app.finish_drop();
+        let p = app.session().unwrap().project();
+        assert_eq!(p.tracks.len(), before + 1);
+        let added = p.tracks.iter().find(|t| t.id.0 > ret.0).unwrap();
+        assert!(added.content.audio && added.parent.is_none());
+        assert_eq!(p.tracks.iter().filter(|t| t.parent == Some(group)).count(), 2);
+        match view {
+            View::Session => {
+                assert!(p.launcher.columns.iter().find(|c| c.track == added.id).unwrap().slots[scene].clip.is_some())
+            }
+            View::Arrangement => {
+                assert!(p.arrangement.lanes.iter().any(|l| l.track == Some(added.id) && !l.clips.is_empty()))
+            }
+        }
+        let before = p.clone();
+        select(&mut app, ret);
+        assert_eq!(app.fallback_hint(&items).unwrap(), "Room cannot hold clips. Select an audio or MIDI track.");
+        app.add_to_selected(items);
+        app.finish_drop();
+        assert_eq!(app.session().unwrap().project(), &before);
+        assert!(matches!(app.status(), Status::Error(s) if s.contains("holds no clips")));
+    }
+}
+
+#[test]
 fn the_fallback_hint_includes_the_new_track_after_an_occupied_midi_track() {
     for view in [View::Session, View::Arrangement] {
         let mut h = drop_window(view);
@@ -577,6 +693,7 @@ fn a_completed_decode_is_collected_before_an_add_from_the_sample_map() {
     let app = h.state_mut();
     let (send, decoded) = std::sync::mpsc::channel();
     app.pending_drop = Some(PendingDrop {
+        retry: None,
         project: app.projects.active(),
         commands: vec![("marker.add", json!({"beat": 4.0, "name": "First"}))],
         guards: vec![],
@@ -646,6 +763,51 @@ fn a_sample_on_a_header_uses_that_track_in_either_view() {
 }
 
 #[test]
+fn an_occupied_midi_header_refuses_audio_from_both_sources() {
+    use egui_kittest::kittest::Queryable;
+    for view in [View::Arrangement, View::Session] {
+        for system in [true, false] {
+            let mut h = drop_window(view);
+            h.state_mut().run(&Action::new("clip.create", json!({"track": 1, "scene": 0})));
+            h.run();
+            let before = h.state().session().unwrap().project().clone();
+            let at = h.get_by_label("Track First").rect().center();
+            let path = drop_sample();
+            let items = vec![drop::system_file(&path).unwrap()];
+            if system {
+                h.input_mut().hovered_files.push(egui::HoveredFile { path: Some(path.clone()), ..Default::default() });
+            } else {
+                h.drag_at(at);
+                h.step();
+                h.state_mut().browser.drag = Some(items.clone());
+            }
+            h.hover_at(at);
+            h.step();
+            let app = h.state();
+            let target = app.drop_target(&items, Some(at)).unwrap();
+            let probe = match view {
+                View::Arrangement => app.arrangement.drop.as_ref(),
+                View::Session => app.view.drop.as_ref(),
+            }
+            .unwrap();
+            assert!(probe.area.is_none(), "a refused target has no outline");
+            let why = app.refused_drop(&items, &target).unwrap();
+            assert!(why.starts_with("First holds clips of another kind"));
+            if system {
+                h.input_mut().hovered_files.clear();
+                h.input_mut().dropped_files.push(std::sync::Arc::new(TestFile(path)));
+            } else {
+                h.drop_at(at);
+            }
+            h.step();
+            assert_eq!(h.state().status(), &Status::Hint(why));
+            assert!(h.state().pending_drop.is_none());
+            assert_eq!(h.state().session().unwrap().project(), &before);
+        }
+    }
+}
+
+#[test]
 fn a_drop_uses_the_probed_position_even_if_the_cursor_moves_to_a_sampler() {
     let mut app = App::new();
     app.set_session(Session::new(suhina_session::blank_project()), &[]);
@@ -677,6 +839,7 @@ fn a_second_decode_cannot_replace_an_uncollected_drop() {
         app.set_session(Session::new(suhina_session::blank_project()), &[]);
         let (send, decoded) = std::sync::mpsc::channel();
         app.pending_drop = Some(PendingDrop {
+            retry: None,
             project: app.projects.active(),
             commands: vec![("marker.add", json!({"beat": 4.0, "name": "First"}))],
             guards: vec![],
@@ -686,12 +849,22 @@ fn a_second_decode_cannot_replace_an_uncollected_drop() {
         if ready {
             send.send(Vec::new()).unwrap();
         }
-        app.decode_then_run(vec![drop_sample()], vec![("marker.add", json!({"beat": 8.0, "name": "Second"}))]);
+        app.relink(vec![("gone.wav".into(), drop_sample())]);
+        assert!(matches!(app.status(), Status::Hint(s) if s.contains("Relink skipped")));
+        app.decode_then_run_guarded(
+            vec![drop_sample()],
+            vec![],
+            vec![],
+            Some(QuickAddDrop { name: "Kit".into(), track: None }),
+        );
+        assert!(matches!(app.status(), Status::Hint(s) if s.contains("Quick add skipped")));
+        app.decode_then_run(vec![drop_sample()], vec![("clip.addFiles", json!({}))]);
         assert!(matches!(app.status(), Status::Hint(s) if s.contains("previous samples")));
         if !ready {
             send.send(Vec::new()).unwrap();
         }
         app.finish_drop();
+        assert!(matches!(app.status(), Status::Hint(s) | Status::Done(s) if s.contains("Files not added.")));
         let markers = &app.session().unwrap().project().arrangement.markers;
         assert_eq!(markers.len(), 1);
         assert_eq!(markers[0].name, "First");
@@ -797,6 +970,7 @@ fn failed_sampler_decode_leaves_the_empty_track_unchanged() {
         };
         send.send(result).unwrap();
         app.pending_drop = Some(PendingDrop {
+            retry: None,
             project: app.projects.active(),
             commands: plan.commands.clone(),
             guards: Vec::new(),
@@ -837,6 +1011,7 @@ fn failed_pad_sample_decode_leaves_the_kit_unchanged() {
         let (send, channel) = std::sync::mpsc::channel();
         send.send(decoded).unwrap();
         app.pending_drop = Some(PendingDrop {
+            retry: None,
             project: app.projects.active(),
             commands: plan.commands.clone(),
             guards: Vec::new(),
@@ -1600,6 +1775,7 @@ fn pending_drop_is_cancelled_when_another_project_is_active() {
     let (send, decoded) = std::sync::mpsc::channel();
     send.send(Vec::new()).unwrap();
     app.pending_drop = Some(PendingDrop {
+        retry: None,
         project,
         decoded,
         guards: Vec::new(),
@@ -1656,6 +1832,7 @@ fn a_kit_preset_drop_says_when_a_sample_could_not_be_read() {
     let (send, decoded) = std::sync::mpsc::channel();
     send.send(Vec::new()).unwrap();
     app.pending_drop = Some(PendingDrop {
+        retry: None,
         project: app.projects.active(),
         commands: plan.commands,
         guards: Vec::new(),
@@ -1688,8 +1865,14 @@ fn a_pending_drop_is_cancelled_when_its_kit_was_replaced_while_samples_decoded()
         std::sync::Arc::new(suhina_engine::AudioData { sample_rate: 48000, channels: 1, samples: vec![0.25; 480] });
     send.send(vec![(PathBuf::from("/samples/kick.wav"), None, data.clone(), crate::kit::waveform::peaks(&data))])
         .unwrap();
-    app.pending_drop =
-        Some(PendingDrop { project: app.projects.active(), commands: plan.commands, guards, quick_add: None, decoded });
+    app.pending_drop = Some(PendingDrop {
+        retry: None,
+        project: app.projects.active(),
+        commands: plan.commands,
+        guards,
+        quick_add: None,
+        decoded,
+    });
     app.poll_drop(&egui::Context::default());
     assert_eq!(app.session().unwrap().project(), &before, "the replacement kit is left alone");
     assert!(matches!(app.status, Status::Hint(_)));

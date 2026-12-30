@@ -353,9 +353,11 @@ sends the window no pointer moves during such a drag, the pointer is read from t
 | A Launcher slot (empty or not) | Clips into that slot and the ones below it; a clip already there is replaced. Scenes are added at the bottom when there are more clips than slots. |
 | The empty area | New tracks, see below. |
 
-**A track takes the files it can play:** samples go to an audio track, MIDI files to a note
-track. Files the dropped-on track cannot take go onto a new track of their kind inserted after
-it (one track for all of them, or one each with Ctrl).
+**A track takes the files it can play.** Samples go to an audio track and MIDI files to a
+note track. An empty track takes the first file's kind. On the header, lane or slot of a track
+already holding clips, a file of the other kind refuses the whole drop (#945). Both the browser
+and the file manager show a refusal instead of an outline, leave the project unchanged and
+give the same explanation on release. Adding with Enter follows the placement below.
 
 **The empty area** is the space right of the last track in the Launcher (above the scenes, or
 in the scene row dropped on) and the space under the last lane in the Arrangement (at the
@@ -419,6 +421,12 @@ while the files hover and on the frame they are dropped, so the outline and the 
 A reported release position takes precedence. Without a screen position, only pointer events
 from this drag count. With no position there is no outline or beat marker. The status bar shows
 where Enter would put the files (*Adding without dragging*), and the drop uses that destination.
+A pointer move that comes only with the drop, as when the pointer reenters an X11 window,
+does not override that hint. An explicit release or a screen position still takes precedence.
+The hint accounts for new tracks after an occupied track of another kind. With a group
+selected, ordinary files go at the end of the regular tracks, outside the group. A Stems file
+creates a group inside the selected group or after the selected regular track. A return cannot
+take clips and the hint says so.
 A drop outside the views (on the browser, the bars) says in the status bar where files can go. Without
 an open project nothing is added.
 

@@ -2275,9 +2275,7 @@ fn show_lanes(
                 let x = x_of(beat);
                 let mark =
                     Rect::from_x_y_ranges(egui::Rangef::new(x, (x + 2.0).min(row.clip.right())), row.clip.y_range());
-                if row.clip.contains(probe.pointer) && probe.target.is_none() {
-                    probe.target = Some(DropTarget::Lane { track: row.track, beat });
-                    probe.area = Some(row.clip);
+                if probe.offer(row.clip, DropTarget::Lane { track: row.track, beat }) && probe.area.is_some() {
                     let ink = crate::kit::element::DROP_TARGET.attribute("kind", "insert").look().color();
                     painter.rect_filled(mark, 0.0, ink);
                 }

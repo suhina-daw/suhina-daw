@@ -196,6 +196,8 @@ struct QuickAddDrop {
 
 /// A drop whose samples are being decoded on another thread before its commands run.
 struct PendingDrop {
+    /// Keep a refused second action visible when the first one finishes.
+    retry: Option<&'static str>,
     project: Option<ProjectId>,
     commands: Vec<(&'static str, serde_json::Value)>,
     /// The kit, pad or Sampler the commands target, checked when decoding finishes.
@@ -4659,14 +4661,21 @@ impl App {
             };
             let dropped = dragged.as_deref().map(|items| self.carried_files(items)).unwrap_or_default();
             // The tracks a drop turns to its first file's kind, for the files to be drawn there.
-            let empty_tracks = if dropped.is_empty() {
-                Vec::new()
-            } else {
-                self.session().map_or_else(Vec::new, |s| {
-                    let p = s.project();
-                    p.tracks.iter().map(|t| t.id).filter(|t| suhina_session::takes_any_kind(p, *t)).collect()
-                })
-            };
+            let mut empty_tracks = Vec::new();
+            let mut refused_tracks = Vec::new();
+            if !dropped.is_empty()
+                && let Some(s) = self.session()
+            {
+                let samples = dropped.iter().any(|f| f.audio);
+                let midi = dropped.iter().any(|f| !f.audio);
+                for t in &s.project().tracks {
+                    if suhina_session::takes_any_kind(s.project(), t.id) {
+                        empty_tracks.push(t.id);
+                    } else if drop::incompatible_files(t.content, samples, midi) {
+                        refused_tracks.push(t.id);
+                    }
+                }
+            }
             let probe = dragged.as_ref().and_then(|items| {
                 let pointer = if system.is_some() { system_pointer } else { self.drag_pointer(ui.ctx()) };
                 pointer.map(|pointer| DropProbe {
@@ -4674,6 +4683,7 @@ impl App {
                         && ui.input(|i| i.modifiers.command) != self.settings.drop_separate,
                     dropped,
                     empty_tracks,
+                    refused_tracks,
                     ..DropProbe::new(pointer, items)
                 })
             });

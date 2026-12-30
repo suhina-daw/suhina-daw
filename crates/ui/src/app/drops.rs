@@ -559,16 +559,8 @@ impl App {
             }
         }
         let target = self.pointer_drop_target(ui, &items, pointer, released);
-        // Samples on a MIDI track that holds clips, or MIDI files on such an audio track, are
-        // refused, with the pointer saying so (#945).
-        let refused = self.refused_drop(&items, target.clone());
-        if refused.is_some() && !released {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
-        }
         let separate = ctrl != self.settings.drop_separate;
-        if let Some(pointer) = pointer {
-            self.drag_label(ui, pointer, &items, target.clone(), separate);
-        }
+        let refused = self.show_drop_target(ui, pointer, &items, target.as_ref(), separate);
         if released {
             self.browser.drag = None;
             self.map_window.drag = None;
@@ -659,8 +651,8 @@ impl App {
 
     /// Why dropping `items` on `target` is refused (#945): samples on a MIDI track, or MIDI files
     /// on an audio track, that holds clips. An empty track takes their kind instead.
-    pub(super) fn refused_drop(&self, items: &[BrowserItem], target: Option<DropTarget>) -> Option<String> {
-        let track = match target? {
+    pub(super) fn refused_drop(&self, items: &[BrowserItem], target: &DropTarget) -> Option<String> {
+        let track = match *target {
             DropTarget::Track(t)
             | DropTarget::Chain(t)
             | DropTarget::Lane { track: t, .. }
@@ -671,9 +663,9 @@ impl App {
         let t = session.project().track(track)?;
         let samples = items.iter().any(|i| i.kind == crate::interaction::drop::ItemKind::Sample);
         let midi = items.iter().any(|i| i.kind == crate::interaction::drop::ItemKind::Midi);
-        let other = (samples && !t.content.audio && t.content.notes) || (midi && !t.content.notes && t.content.audio);
+        let other = drop::incompatible_files(t.content, samples, midi);
         (other && !session.track_is_empty(track)).then(|| {
-            let what = if samples { "audio" } else { "MIDI" };
+            let what = if samples && !t.content.audio { "audio" } else { "MIDI" };
             format!(
                 "{} holds clips of another kind: drop the {what} on an empty track, or below the tracks",
                 session.project().shown_track_name(track)
@@ -801,11 +793,9 @@ impl App {
         }
         let target = pointer.and_then(|at| self.pointer_drop_target(ui, &items, Some(at), dropped));
         let separate = ui.input(|i| i.modifiers.command) != self.settings.drop_separate;
+        let refused = self.show_drop_target(ui, pointer, &items, target.as_ref(), separate);
         if !dropped {
             self.system_separate = Some(separate);
-            if let Some(pointer) = pointer {
-                self.drag_label(ui, pointer, &items, target.clone(), separate);
-            }
             return;
         }
         // The drop does what the label said while the files hovered: on Windows the drag runs in
@@ -814,6 +804,10 @@ impl App {
         let separate = self.system_separate.take().unwrap_or(separate);
         self.view.drop = None;
         self.arrangement.drop = None;
+        if let Some(why) = refused {
+            self.status = Status::Hint(why);
+            return;
+        }
         match (target, pointer) {
             _ if self.session().is_none() => self.status = Status::Hint("Open a project to add the files to".into()),
             (Some(target), _) => self.drop_items(&items, target, separate),
@@ -959,25 +953,31 @@ impl App {
         }
     }
 
-    /// The label beside the pointer while dragging: what a drop there does, or what is dragged.
-    /// The pill beside the pointer that says what a drag does, accent-edged while what is
-    /// under the pointer accepts the drop.
-    pub(super) fn drag_label(
+    /// Browser and system drags use the same refusal for the cursor, the label
+    /// and the release. A positionless system drop follows Enter instead.
+    fn show_drop_target(
         &self,
         ui: &Ui,
-        pointer: Pos2,
+        pointer: Option<Pos2>,
         items: &[BrowserItem],
-        target: Option<DropTarget>,
+        target: Option<&DropTarget>,
         separate: bool,
-    ) {
-        let plan = target.clone().and_then(|t| self.plan_drop(items, t, separate));
-        let label = plan.as_ref().map(|p| p.label.clone());
-        let refused = if label.is_none() { target.and_then(|t| self.drop_refusal_label(items, &t)) } else { None };
+    ) -> Option<String> {
+        let pointer = pointer?;
+        if let Some(why) = target.and_then(|t| self.refused_drop(items, t)) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
+            drag_pill(ui, pointer, &why, false);
+            return Some(why);
+        }
+        let plan = target.and_then(|t| self.plan_drop(items, t.clone(), separate));
+        let label = plan.map(|p| p.label);
+        let refused = if label.is_none() { target.and_then(|t| self.drop_refusal_label(items, t)) } else { None };
         let text = label.clone().or(refused).unwrap_or_else(|| match items {
             [one] => one.name.clone(),
             many => format!("{} items", many.len()),
         });
         drag_pill(ui, pointer, &text, label.is_some());
+        None
     }
 
     /// Why a drop on `target` would change nothing, when the target itself refuses it.
@@ -1682,9 +1682,18 @@ impl App {
             return;
         }
         // Never replace a receiver: even a result already sent still owns its commands.
-        if self.pending_drop.is_some() {
-            self.status =
-                Status::Hint("Still reading the previous samples. Drop these files again when it finishes.".into());
+        if let Some(pending) = &mut self.pending_drop {
+            let retry = if quick_add.is_some() {
+                "Quick add skipped. Try adding it again."
+            } else if commands.iter().any(|(id, _)| *id == "project.relinkFiles") {
+                "Relink skipped. Try relinking the files again."
+            } else if commands.iter().any(|(id, _)| *id == "clip.addFiles") {
+                "Files not added. Try adding them again."
+            } else {
+                "Drop skipped. Drop these files again."
+            };
+            pending.retry = Some(retry);
+            self.status = Status::Hint(format!("Still reading the previous samples. {retry}"));
             return;
         }
         let (send, decoded) = std::sync::mpsc::channel();
@@ -1714,8 +1723,14 @@ impl App {
         match started {
             Ok(_) => {
                 self.status = Status::Hint(format!("Reading {count} sample{}", if count == 1 { "" } else { "s" }));
-                self.pending_drop =
-                    Some(PendingDrop { project: self.projects.active(), commands, guards, quick_add, decoded });
+                self.pending_drop = Some(PendingDrop {
+                    project: self.projects.active(),
+                    commands,
+                    guards,
+                    quick_add,
+                    decoded,
+                    retry: None,
+                });
             }
             Err(_) => self.status = Status::Error("could not start the sample decoder".into()),
         }
@@ -1772,6 +1787,11 @@ impl App {
                     && let Some(quick) = quick_add
                 {
                     self.finish_quick_add(&quick.name, quick.track, &result);
+                }
+                if let Some(retry) = pending.retry {
+                    let (Status::Hint(text) | Status::Done(text) | Status::Error(text)) = &mut self.status;
+                    text.push_str(" · ");
+                    text.push_str(retry);
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {

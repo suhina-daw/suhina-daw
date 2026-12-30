@@ -260,6 +260,11 @@ impl App {
                     let scale = ctx.pixels_per_point();
                     return Some(Pos2::new(x as f32 / scale, y as f32 / scale) - main.min.to_vec2());
                 }
+                // X11 may send a window-enter move with the drop. When no position
+                // was available throughout hover, honor the Enter destination we showed.
+                if self.system_hint.is_some() && ctx.input(|i| !i.raw.dropped_files.is_empty()) {
+                    return None;
+                }
                 // latest_pos may predate the drag. Only reuse a position from this drag.
                 ctx.input(|i| {
                     i.raw
@@ -455,31 +460,70 @@ impl App {
     pub(super) fn fallback_hint(&self, items: &[BrowserItem]) -> Option<String> {
         let target = self.enter_target(items, self.selected_track())?;
         let project = self.session()?.project();
-        // clip.addFiles keeps an occupied track's kind. Files it cannot play go
-        // immediately after it, at the same beat or scene as the ones that fit.
-        let destination = |track| {
-            let name = project.shown_track_name(track);
-            let Some(t) = project.track(track) else { return name };
-            let audio = items.iter().any(|i| i.kind == drop::ItemKind::Sample);
-            let midi = items.iter().any(|i| i.kind == drop::ItemKind::Midi);
-            if audio && midi {
-                return format!("{name} and a new track after it");
+        let mut audio = false;
+        let mut midi = false;
+        let mut stems = false;
+        for item in items {
+            match item.kind {
+                drop::ItemKind::Sample if item.path().is_some_and(|p| suhina_media::stems::is_stems_path(&p)) => {
+                    stems = true
+                }
+                drop::ItemKind::Sample => audio = true,
+                drop::ItemKind::Midi => midi = true,
+                _ => {}
             }
-            if (audio && t.content.notes || midi && t.content.audio) && !suhina_session::takes_any_kind(project, track)
-            {
-                let kind = if audio { "audio" } else { "MIDI" };
-                return format!("a new {kind} track after {name}");
+        }
+        let (track, when) = match target {
+            DropTarget::Lane { track, .. } => (Some(track), "at the play start marker".into()),
+            DropTarget::Slot { track, scene } => (Some(track), format!("in scene {}", scene + 1)),
+            DropTarget::NewTracks { scene: Some(_), .. } => (None, "in scene 1".into()),
+            DropTarget::NewTracks { .. } => (None, "at the start".into()),
+            DropTarget::Track(track) => {
+                return Some(format!("Drop as with Enter: {}", project.shown_track_name(track)));
             }
-            name
-        };
-        let place = match target {
-            DropTarget::Lane { track, .. } => format!("{} at the play start marker", destination(track)),
-            DropTarget::Slot { track, scene } => format!("{} in scene {}", destination(track), scene + 1),
-            DropTarget::NewTracks { scene: Some(_), .. } => "new tracks in scene 1".into(),
-            DropTarget::NewTracks { .. } => "new tracks at the start".into(),
-            DropTarget::Track(track) => project.shown_track_name(track),
             _ => return None,
         };
+        let mut destinations = Vec::new();
+        if let Some(track) = track {
+            let name = project.shown_track_name(track);
+            let t = project.track(track)?;
+            let group =
+                project.channel_of_track(track).is_some_and(|c| c.role == suhina_engine::model::ChannelRole::Submix);
+            if !group && !t.content.audio && !t.content.notes {
+                return Some(format!("{name} cannot hold clips. Select an audio or MIDI track."));
+            }
+            // clip.addFiles keeps an occupied track's kind, puts other files after
+            // it and places ordinary files dropped on groups outside the group.
+            if audio || midi {
+                destinations.push(if group {
+                    "new tracks after the regular tracks".into()
+                } else if audio && midi {
+                    format!("{name} and a new track after it")
+                } else if (audio && !t.content.audio || midi && !t.content.notes)
+                    && !suhina_session::takes_any_kind(project, track)
+                {
+                    let kind = if audio { "audio" } else { "MIDI" };
+                    format!("a new {kind} track after {name}")
+                } else {
+                    name.clone()
+                });
+            }
+            if stems {
+                destinations.push(if group {
+                    format!("a new group in {name}")
+                } else {
+                    format!("a new group after {name}")
+                });
+            }
+        } else {
+            if audio || midi {
+                destinations.push("new tracks".into());
+            }
+            if stems {
+                destinations.push("a new group".into());
+            }
+        }
+        let place = format!("{} {when}", destinations.join(" and "));
         Some(format!("Drop as with Enter: {place}"))
     }
 }
