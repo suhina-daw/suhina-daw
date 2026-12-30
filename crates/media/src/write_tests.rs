@@ -967,3 +967,24 @@ fn windows_new_export_moves_the_stage_and_refuses_a_late_destination() {
     super::rename_over(&stage, &path).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"second");
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_export_can_publish_a_stage_longer_than_max_path() {
+    use std::os::windows::ffi::OsStrExt;
+    let root = tempfile::tempdir().unwrap();
+    let mut dir = root.path().to_path_buf();
+    while dir.as_os_str().encode_wide().count() < 240 {
+        dir.push("audio");
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["mix.wav", "a-longer-destination-for-the-export.wav"] {
+        let path = dir.join(name);
+        let stage = super::staged(&path).unwrap();
+        assert!(stage.as_os_str().encode_wide().count() >= 260);
+        std::fs::write(&stage, b"mix").unwrap();
+        super::link_in_place(&stage, &path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"mix");
+        assert!(!stage.try_exists().unwrap());
+    }
+}

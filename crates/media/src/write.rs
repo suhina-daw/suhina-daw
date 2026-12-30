@@ -433,11 +433,23 @@ fn rename_over(stage: &Path, path: &Path) -> Result<(), std::io::Error> {
 /// A no-replace move publishes the file without that second name.
 #[cfg(windows)]
 fn link_in_place(stage: &Path, path: &Path) -> std::io::Result<()> {
+    // tempfile passes the paths directly to Win32. The longer staging name alone can
+    // exceed MAX_PATH. Resolve only the shared directory to a verbatim path, never
+    // the destination itself: it may not exist, or may have become a symlink.
+    use std::os::windows::ffi::OsStrExt;
+    let mut stage = std::path::absolute(stage)?;
+    let mut path = std::path::absolute(path)?;
+    if stage.as_os_str().encode_wide().count() >= 260 || path.as_os_str().encode_wide().count() >= 260 {
+        let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
+        let directory = stage.parent().ok_or_else(invalid)?.canonicalize()?;
+        stage = directory.join(stage.file_name().ok_or_else(invalid)?);
+        path = directory.join(path.file_name().ok_or_else(invalid)?);
+    }
     commit_file(|| {
-        let mut file = tempfile::TempPath::try_from_path(stage)?;
+        let mut file = tempfile::TempPath::try_from_path(&stage)?;
         // The caller owns cleanup across retries, including a failed move.
         file.disable_cleanup(true);
-        file.persist_noclobber(path).map_err(|failure| failure.error)
+        file.persist_noclobber(&path).map_err(|failure| failure.error)
     })
 }
 
