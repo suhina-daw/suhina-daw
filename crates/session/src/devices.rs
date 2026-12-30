@@ -2542,7 +2542,7 @@ pub(crate) fn save_preset(session: &mut Session, params: &Value) -> Result<Value
         .map_err(CommandError::new)?;
     let base = session.library_base().ok_or("the library's folder is not set")?;
     let file_name = format!("{name}.{}.preset.suhina", info.id);
-    let details = crate::preset_folders::details_to_save(base, &info.id, &file_name, params)?;
+    let details = crate::preset_folders::details_to_save(base, &info.id, &file_name, &session.preset_author, params)?;
     let bytes = crate::preset_folders::with_details(&bytes, &details).map_err(CommandError::new)?;
     let folder = crate::preset_folders::ready_user_folder(base, &info.id).map_err(CommandError::new)?;
     // The preset publishes whole or not at all (the unpack's publish is the same shape, one

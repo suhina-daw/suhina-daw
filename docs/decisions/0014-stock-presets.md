@@ -212,6 +212,9 @@ A field that is empty is left out of the file.
 - **Every version's details are read.** The stock presets of versions 1 and 2 carry `author` and
   `tags` already, and keep their files as they are.
 - **Saving again under the same name keeps the details** unless the save gives new ones.
+- **The author is asked once.** Saving does not ask who made the preset. A preset of a new name
+  gets the author the person last gave one of their presets, kept in `browser.json`; one whose
+  author they last took away gets none.
 - **`device.setPresetDetails`** changes the details of one of the person's own presets and
   nothing else in it. A file of an earlier version is written as version 4, with its values moved
   as a reader moves them. Stock presets are read only.

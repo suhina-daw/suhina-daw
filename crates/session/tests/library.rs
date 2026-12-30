@@ -1432,3 +1432,65 @@ fn a_shipped_preset_saved_again_goes_to_user() {
     assert_eq!(std::fs::read(&copy).unwrap(), before);
     let _ = std::fs::remove_dir_all(&settings);
 }
+
+/// A stock preset the person has as their own too, with the same name and sound, is found once,
+/// as theirs, whatever the two say about themselves. Another sound, or a search only the stock one
+/// answers, shows the stock one.
+#[test]
+fn a_search_lists_the_persons_own_in_the_place_of_the_same_stock_preset() {
+    let settings = temp("preset-twin");
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    run(&mut p, "device.add", json!({ "track": 3, "stock": "eq/telephone" })).unwrap();
+    let save = json!({ "track": 3, "device": 0, "name": "Telephone", "author": "Aino", "tags": ["mine"] });
+    let own = run(&mut p, "device.savePreset", save.clone()).unwrap()["preset"].as_str().unwrap().to_string();
+    let found = |p: &mut Projects, text: &str| -> Vec<String> {
+        let found = run(p, "library.search", json!({ "text": text, "category": "presets" })).unwrap();
+        let mut items: Vec<String> =
+            found["items"].as_array().unwrap().iter().map(|i| i["item"].as_str().unwrap().to_string()).collect();
+        items.retain(|item| item.to_lowercase().contains("telephone"));
+        items.sort();
+        items
+    };
+    assert_eq!(found(&mut p, "telephone"), [own.clone()]);
+    assert_eq!(found(&mut p, "telephone suhina"), ["stock:eq/telephone"], "only the stock one is Suhina's");
+    run(&mut p, "device.setParam", json!({ "track": 3, "device": 0, "param": "a1Frequency", "value": 777.0 })).unwrap();
+    run(&mut p, "device.savePreset", save).unwrap();
+    assert_eq!(found(&mut p, "telephone"), [own, "stock:eq/telephone".to_string()], "another sound is another preset");
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
+/// The author given once is in the next new preset, across a restart; a preset saved again keeps
+/// its own, and an author taken away is not filled in any more.
+#[test]
+fn a_new_preset_gets_the_author_last_given() {
+    let settings = temp("preset-author");
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    run(&mut p, "device.add", json!({ "track": 3, "id": "utility" })).unwrap();
+    let save = |p: &mut Projects, name: &str| {
+        run(p, "device.savePreset", json!({ "track": 3, "device": 0, "name": name })).unwrap()["preset"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let author =
+        |p: &mut Projects, key: &str| run(p, "library.info", json!({ "item": key })).unwrap()["author"].clone();
+    let first = save(&mut p, "First");
+    assert_eq!(author(&mut p, &first), "", "nothing is made up");
+    run(&mut p, "device.setPresetDetails", json!({ "preset": first, "author": "Aino" })).unwrap();
+    let second = save(&mut p, "Second");
+    assert_eq!(author(&mut p, &second), "Aino");
+
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    run(&mut p, "device.add", json!({ "track": 3, "id": "utility" })).unwrap();
+    let third = save(&mut p, "Third");
+    assert_eq!(author(&mut p, &third), "Aino", "kept in browser.json");
+    run(&mut p, "device.setPresetDetails", json!({ "preset": third, "author": "" })).unwrap();
+    save(&mut p, "Second");
+    assert_eq!(author(&mut p, &second), "Aino", "saved again, it keeps its own");
+    let fourth = save(&mut p, "Fourth");
+    assert_eq!(author(&mut p, &fourth), "");
+    let _ = std::fs::remove_dir_all(&settings);
+}

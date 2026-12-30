@@ -15,7 +15,7 @@ use suhina_engine::model::TrackId;
 use suhina_library::{FolderContent, FolderState, Group, Item, SectionKind};
 use suhina_session::{Category, Projects};
 
-use crate::browser::{BrowserState, Place, Row, duration_text};
+use crate::browser::{BrowserState, Place, Row, duration_text, preset_strip};
 use crate::interaction::drop::{BrowserItem, ItemKind};
 use crate::interaction::status::Status;
 use crate::kit::element::{
@@ -279,7 +279,7 @@ fn run(projects: &mut Projects, id: &str, params: serde_json::Value, out: &mut B
 }
 
 /// [`run`], with the command's reply when it ran.
-fn run_reply(
+pub(super) fn run_reply(
     projects: &mut Projects,
     id: &str,
     params: serde_json::Value,
@@ -413,7 +413,8 @@ pub fn show(ui: &mut Ui, area: Rect, state: &mut BrowserState, cx: Context<'_>) 
     y += FILTER + 6.0;
     painter.hline(area.x_range(), y - 0.5, theme::hairline(rule()));
 
-    let bottom = area.bottom() - FOOTER - PREVIEW;
+    let preview = preset_strip::height(state);
+    let bottom = area.bottom() - FOOTER - preview;
     let sidebar = Rect::from_min_max(Pos2::new(area.left(), y), Pos2::new(area.left() + SIDEBAR, bottom));
     let results = Rect::from_min_max(Pos2::new(sidebar.right() + 1.0, y), Pos2::new(area.right(), bottom));
     painter.vline(sidebar.right() + 0.5, sidebar.y_range(), theme::hairline(rule()));
@@ -426,7 +427,7 @@ pub fn show(ui: &mut Ui, area: Rect, state: &mut BrowserState, cx: Context<'_>) 
         (crate::browser::ResultsMode::Other, Some(draw)) => draw(ui, results, state, projects),
         _ => results_view(ui, results, state, projects, settings, selected_track, &mut out),
     }
-    let strip = Rect::from_min_max(Pos2::new(area.left(), bottom), Pos2::new(area.right(), bottom + PREVIEW));
+    let strip = Rect::from_min_max(Pos2::new(area.left(), bottom), Pos2::new(area.right(), bottom + preview));
     preview_strip(ui, strip, state, projects, settings, selected_track, &mut out);
     let footer = Rect::from_min_max(Pos2::new(area.left(), strip.bottom()), area.max);
     footer_view(ui, footer, state, projects, &mut out);
@@ -3026,11 +3027,7 @@ fn preview_strip(
         painter.rect_filled(area, 0.0, crate::browser::browser_fill("window"));
     }
     painter.hline(area.x_range(), area.top() + 0.5, theme::hairline(rule()));
-    if let [one] = state.selected.as_slice()
-        && let Some(details) = preset_details(projects, one)
-    {
-        let name = one.name.clone();
-        preset_strip(ui, area, &name, &details);
+    if preset_strip::show(ui, area, state, projects, out) {
         return;
     }
     // The Auto switch at the top right: a selected sample plays by itself while it is lit
@@ -3222,58 +3219,6 @@ fn preview_strip(
         let from = f64::from((pointer.x - wave.left()) / wave.width().max(1.0)) * total;
         start_preview(state, projects, settings, track, &item, from.max(0.0), out);
     }
-}
-
-/// What the selected preset says about itself: a stock preset, or a preset file of Suhina's own
-/// format. `None` for anything else, a plug-in's preset among it.
-fn preset_details(projects: &mut Projects, item: &BrowserItem) -> Option<suhina_device_registry::PresetDetails> {
-    match item.item()? {
-        suhina_library::Item::Stock(key) => {
-            suhina_device_registry::stock_preset(&key).map(|stock| stock.details.clone())
-        }
-        suhina_library::Item::File(path) if path.to_string_lossy().ends_with(".preset.suhina") => {
-            Some(projects.preset_details(&path).clone())
-        }
-        _ => None,
-    }
-}
-
-/// The strip while a preset is selected: its name and who made it, its description, and its tags.
-/// A text cut by the panel's width is read whole by pointing at it.
-fn preset_strip(ui: &mut Ui, area: Rect, name: &str, details: &suhina_device_registry::PresetDetails) {
-    let tier = inks();
-    let painter = ui.painter_at(area);
-    let inside = Rect::from_min_max(
-        Pos2::new(area.left() + PAD, area.top() + 4.0),
-        Pos2::new(area.right() - PAD, area.bottom() - 3.0),
-    );
-    let line = inside.height() / 3.0;
-    let maker = if details.maker().is_empty() { String::new() } else { format!("by {}", details.maker()) };
-    let description =
-        if details.description.is_empty() { "No description".to_owned() } else { details.description.clone() };
-    let tags = details.tags.join(", ");
-    let font = theme::ui_font(theme::TEXT_SMALL);
-    // The name keeps at least half the line beside a long maker's name.
-    let maker_width = widgets::text_width(ui, &maker, font.clone()).min(inside.width() * 0.5);
-    let show = |index: f32, left: f32, right: f32, label: &str, text: &str, ink: Color32, align: Align2| {
-        if text.is_empty() {
-            return;
-        }
-        let top = inside.top() + index * line;
-        let rect = Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, top + line));
-        widgets::text_in(&painter, rect, align, text, font.clone(), ink);
-        let response = ui.interact(rect, Id::unique(("browser-preset", label)), Sense::hover());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{label}: {text}")));
-        if widgets::text_width(ui, text, font.clone()) > rect.width() {
-            response.on_hover_text(text);
-        }
-    };
-    let split = inside.right() - maker_width;
-    show(0.0, inside.left(), split - PAD, "Preset", name, tier.primary, Align2::LEFT_CENTER);
-    show(0.0, split, inside.right(), "Made", &maker, tier.secondary, Align2::RIGHT_CENTER);
-    let ink = if details.description.is_empty() { tier.hint } else { tier.secondary };
-    show(1.0, inside.left(), inside.right(), "Description", &description, ink, Align2::LEFT_CENTER);
-    show(2.0, inside.left(), inside.right(), "Preset tags", &tags, tier.hint, Align2::LEFT_CENTER);
 }
 
 fn footer_view(ui: &mut Ui, area: Rect, state: &mut BrowserState, projects: &mut Projects, out: &mut BrowserOut) {
