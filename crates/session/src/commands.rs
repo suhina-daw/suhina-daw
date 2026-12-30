@@ -529,6 +529,8 @@ pub enum After {
     Nothing,
     /// It filled a clipboard, which every open project shares.
     Copies,
+    /// It wrote a preset into the library: what was read from the files there is read again.
+    PresetSaved,
     /// It saved the project: the tab takes the file's name, its backups need no offering, and the
     /// audio it plays is trusted from then on.
     Saves,

@@ -9,10 +9,14 @@
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
-use suhina_device_registry::{check_preset_name, preset_text_fault};
+use suhina_device_registry::{
+    MAX_PRESET_DESCRIPTION, MAX_PRESET_NAME, MAX_PRESET_TAG, MAX_PRESET_TAGS, PresetDetails, check_preset_name,
+    preset_text_fault,
+};
 
 use crate::commands::{Args, CommandKind, CommandSpec, Effect, ParamType, Target, optional, param};
 use crate::history::{DiskChange, apply_disk_changes};
+use crate::preset_folders::{SHIPPED_FOLDER, preset_file_details, with_details};
 use crate::presets::{PresetSource, place_path, preset_place, shown};
 use crate::{Agents, CommandError, PathKind, Policy, Projects};
 
@@ -36,10 +40,8 @@ const MAX_EDITED: usize = 1000;
 const MAX_STEPS: usize = 100;
 
 /// The longest texts, in characters: the limits of a shared preset (docs/spec/preset-rules.md).
-const MAX_ARTIST: usize = 64;
-const MAX_DESCRIPTION: usize = 500;
-const MAX_TAG: usize = 32;
-const MAX_TAGS: usize = 8;
+const MAX_ARTIST: usize = MAX_PRESET_NAME;
+const MAX_DESCRIPTION: usize = MAX_PRESET_DESCRIPTION;
 
 /// A preset in a collection: where it is, and what to call it when it is not there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,7 +152,7 @@ fn check_text(field: &str, text: &str, most: usize) -> Result<String, String> {
 fn check_tags(values: Vec<&str>) -> Result<Vec<String>, String> {
     let mut tags: Vec<String> = Vec::new();
     for value in values {
-        let tag = check_text("a tag", value, MAX_TAG)?;
+        let tag = check_text("a tag", value, MAX_PRESET_TAG)?;
         if !tag.is_empty() && !has_tag(&tags, &tag) {
             tags.push(tag);
         }
@@ -197,6 +199,28 @@ impl Projects {
         self.library_base().map(listed).unwrap_or_default()
     }
 
+    /// Writes one preset's details, as `device.setPresetDetails` gives them, in a step of its own.
+    pub(crate) fn change_preset(
+        &mut self,
+        path: &Path,
+        was: &PresetDetails,
+        now: &PresetDetails,
+        (before, after): (Vec<u8>, Vec<u8>),
+    ) -> Result<(), CommandError> {
+        let changed = [
+            ("Author", was.author != now.author),
+            ("Artist", was.artist != now.artist),
+            ("Description", was.description != now.description),
+            ("Tags", was.tags != now.tags),
+        ];
+        let what = match changed.iter().filter(|(_, changed)| *changed).collect::<Vec<_>>()[..] {
+            [(field, _)] => *field,
+            _ => "Details",
+        };
+        let change = DiskChange { path: path.to_path_buf(), before: Some(before), after: Some(after) };
+        self.change_presets(format!("{what} changed on {}", shown(path)), vec![change], Vec::new())
+    }
+
     fn change_presets(
         &mut self,
         label: String,
@@ -207,6 +231,7 @@ impl Projects {
             return Ok(());
         }
         apply_disk_changes(&files, true).map_err(CommandError::new)?;
+        self.browser.preset_details.clear();
         self.follow(&moved, false);
         let history = &mut self.browser.preset_history;
         history.redo.clear();
@@ -237,6 +262,7 @@ impl Projects {
         let from = if back { &mut history.undo } else { &mut history.redo };
         let Some(step) = from.pop() else { return Ok(None) };
         let applied = apply_disk_changes(&step.files, !back);
+        self.browser.preset_details.clear();
         if applied.is_ok() {
             self.follow(&step.moved, back);
         }
@@ -326,7 +352,7 @@ pub(crate) fn library_preset(base: &Path, path: &Path) -> Result<CollectionPrese
         .and_then(|stem| stem.rsplit_once('.'))
         .map(|(_, device)| device.to_owned())
         .ok_or_else(|| format!("{shown_path} is not a preset file"))?;
-    if place.split('/').nth(1) == Some("Suhina") {
+    if place.split('/').nth(1) == Some(SHIPPED_FOLDER) {
         return Err(format!("{} ships with Suhina; a collection holds presets of your own", shown(path)));
     }
     if !is_plain_file(&base.join("Presets"), path) {
@@ -574,7 +600,7 @@ fn edit_many(projects: &mut Projects, params: &Value) -> Result<Value, CommandEr
     let args = Args::new(params);
     let artist = args.raw_str("artist").map(|text| check_text("artist", text, MAX_ARTIST)).transpose()?;
     let tags = |name: &str| match args.has(name) {
-        true => check_tags(args.texts(name, MAX_TAGS)?).map_err(CommandError::new),
+        true => check_tags(args.texts(name, MAX_PRESET_TAGS)?).map_err(CommandError::new),
         false => Ok(Vec::new()),
     };
     let (add, remove) = (tags("addTags")?, tags("removeTags")?);
@@ -591,34 +617,23 @@ fn edit_many(projects: &mut Projects, params: &Value) -> Result<Value, CommandEr
         let preset = crate::user_preset(&base, &path).map_err(CommandError::new)?;
         let max = suhina_project_file::MAX_GROUP_PRESET_BYTES;
         let before = suhina_fs::read_plain(&path, max).map_err(|e| CommandError::new(e.message(&path, max)))?;
-        let mut file: Value = serde_json::from_slice(&before)
-            .ok()
-            .filter(Value::is_object)
-            .ok_or_else(|| CommandError::new(format!("{} is not a preset file", preset.name)))?;
-        let was = file.clone();
+        let was = preset_file_details(&path).map_err(|e| CommandError::new(format!("{}: {e}", preset.name)))?;
+        let mut now = was.clone();
         if let Some(artist) = &artist {
-            file["artist"] = json!(artist);
+            now.artist.clone_from(artist);
         }
-        if !add.is_empty() || !remove.is_empty() {
-            let mut tags: Vec<String> = file["tags"]
-                .as_array()
-                .map(|tags| tags.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-                .unwrap_or_default();
-            tags.retain(|tag| !has_tag(&remove, tag));
-            for tag in &add {
-                if !has_tag(&tags, tag) {
-                    tags.push(tag.clone());
-                }
+        now.tags.retain(|tag| !has_tag(&remove, tag));
+        for tag in &add {
+            if !has_tag(&now.tags, tag) {
+                now.tags.push(tag.clone());
             }
-            if tags.len() > MAX_TAGS {
-                return Err(format!("{} would have more than {MAX_TAGS} tags", preset.name).into());
-            }
-            file["tags"] = json!(tags);
+        }
+        if now.tags.len() > MAX_PRESET_TAGS {
+            return Err(format!("{} would have more than {MAX_PRESET_TAGS} tags", preset.name).into());
         }
         given.push(path.clone());
-        if file != was {
-            let mut after = serde_json::to_vec_pretty(&file).map_err(|e| CommandError::new(e.to_string()))?;
-            after.push(b'\n');
+        if now != was {
+            let after = with_details(&before, &now).map_err(CommandError::new)?;
             files.push(DiskChange { path, before: Some(before), after: Some(after) });
         }
     }

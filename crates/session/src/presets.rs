@@ -344,7 +344,7 @@ fn write(
     if let Some(target) = target {
         params["name"] = json!(shown(target));
     }
-    let mut saved = crate::devices::save_preset(session, &params, target)?;
+    let mut saved = crate::devices::save_preset(session, &params)?;
     let file = PathBuf::from(saved["preset"].as_str().ok_or("the preset was not saved")?);
     let name = saved["name"].as_str().unwrap_or_default().to_owned();
     let source = PresetSource::of_file(session.library_base(), &file);
@@ -362,27 +362,6 @@ fn write(
     session.history.changes = session.history.changes.wrapping_add(1);
     saved["replaced"] = json!(target.is_some());
     Ok(saved)
-}
-
-/// What a preset says about itself besides its name, by its field in the file.
-const DETAILS: [&str; 4] = ["author", "artist", "description", "tags"];
-
-/// The preset file `bytes` with the details of the preset at `over`, which it replaces.
-pub(crate) fn with_details_of(bytes: Vec<u8>, over: Option<&Path>) -> Result<Vec<u8>, CommandError> {
-    let Some(over) = over else { return Ok(bytes) };
-    let unread = |why: String| CommandError::new(format!("the preset to replace could not be read: {why}"));
-    let max = suhina_project_file::MAX_GROUP_PRESET_BYTES;
-    let old = suhina_fs::read_plain(over, max).map_err(|e| unread(e.message(over, max)))?;
-    let old: Value = serde_json::from_slice(&old).map_err(|e| unread(e.to_string()))?;
-    let mut new: Value = serde_json::from_slice(&bytes).map_err(|e| CommandError::new(e.to_string()))?;
-    for field in DETAILS {
-        if let Some(value) = old.get(field) {
-            new[field] = value.clone();
-        }
-    }
-    let mut bytes = serde_json::to_vec_pretty(&new).map_err(|e| CommandError::new(e.to_string()))?;
-    bytes.push(b'\n');
-    Ok(bytes)
 }
 
 /// A preset file's name as the browser shows it: what is before `.<device>.preset.suhina`.

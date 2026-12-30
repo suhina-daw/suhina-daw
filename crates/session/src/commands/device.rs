@@ -572,7 +572,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "device.savePreset",
-        label: "Save a built-in device's values and native Instrument model/source or NAM file reference, or a drum kit's pads, into the library: Presets/<device>/<name>.<device id>.preset.suhina, or Presets/drum-kit/<name>.drum-kit.preset.suhina; the device then holds that preset; a name in use is refused unless replace, which keeps the replaced preset's artist, description and tags",
+        label: "Save a built-in device's values and native Instrument model/source or NAM file reference, or a drum kit's pads, into the library: Presets/<device>/User/<name>.<device id>.preset.suhina, or Presets/drum-kit/User/<name>.drum-kit.preset.suhina; the device then holds that preset. A name in use is refused unless replace, which keeps the author, artist, description and tags the preset had unless this gives others",
         params: &[
             DEVICE_TRACK,
             DEVICE,
@@ -583,11 +583,16 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
                 ParamType::Bool,
                 "Instrument only: collect its source beside the preset so the folder can move",
             ),
+            crate::library::PRESET_AUTHOR,
+            crate::library::PRESET_ARTIST,
+            crate::library::PRESET_DESCRIPTION,
+            crate::library::PRESET_TAGS,
         ],
         kind: CommandKind::on(crate::commands::Target::Library, crate::commands::Effect::Change),
         run: crate::presets::save,
         policy: Policy {
             heard: false,
+            after: After::PresetSaved,
             agents: Agents::Denied("the user keeps their library's presets"),
             ..Policy::DEFAULT
         },
@@ -608,6 +613,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         run: crate::presets::update,
         policy: Policy {
             heard: false,
+            after: After::PresetSaved,
             agents: Agents::Denied("the user keeps their library's presets"),
             ..Policy::DEFAULT
         },

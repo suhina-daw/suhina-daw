@@ -1252,7 +1252,7 @@ fn a_library_relative_state_still_renders_from_the_pack() {
 
 /// `device.savePreset` (docs/decisions/0036-library-and-shipped-content.md › 5): a device's
 /// values and, with the file it selects, one file reference, written into the library's
-/// `Presets/<device id>/` ([`ADR 0014`]'s format), a save again replacing the same name's file,
+/// `Presets/<device id>/User/` ([`ADR 0014`]'s format), a save again replacing the same name's file,
 /// and the project it runs on changed by nothing. The stock presets that name a pack file add
 /// their device with the file state it carries.
 #[test]
@@ -1272,7 +1272,7 @@ fn a_preset_is_saved_into_the_library_and_replaced_on_saving_again() {
         run(&mut session, "device.savePreset", json!({ "track": 1, "device": 0, "name": "Home Crunch" })).unwrap();
     assert_eq!(saved["name"], "Home Crunch");
     let path = PathBuf::from(saved["preset"].as_str().unwrap());
-    assert_eq!(path, dir.join("Presets/nam-amp-modeler/Home Crunch.nam-amp-modeler.preset.suhina"));
+    assert_eq!(path, dir.join("Presets/nam-amp-modeler/User/Home Crunch.nam-amp-modeler.preset.suhina"));
     assert_eq!(
         crate::support::sound_of(session.project()),
         crate::support::sound_of(&before),
@@ -1300,7 +1300,7 @@ fn a_preset_is_saved_into_the_library_and_replaced_on_saving_again() {
     let lead = PathBuf::from(padded["preset"].as_str().unwrap());
     assert_eq!(
         lead,
-        dir.join("Presets/nam-amp-modeler/Lead.nam-amp-modeler.preset.suhina"),
+        dir.join("Presets/nam-amp-modeler/User/Lead.nam-amp-modeler.preset.suhina"),
         "the trimmed name is the file's"
     );
     assert_eq!(padded["name"], "Lead");
@@ -1329,7 +1329,7 @@ fn a_preset_is_not_saved_without_the_library_or_a_name() {
     ] {
         assert!(run(&mut session, "device.savePreset", bad.clone()).is_err(), "{bad}");
     }
-    assert!(!dir.join("Presets/compressor/Nothing was written").exists());
+    assert!(!dir.join("Presets/compressor/User/Nothing was written").exists());
     assert!(dir.read_dir().is_ok_and(|mut entries| entries.next().is_none()), "nothing was written");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1898,7 +1898,7 @@ fn a_drum_kit_preset_saves_and_loads_into_another_project() {
         "saving leaves the sound"
     );
     let path = PathBuf::from(saved["preset"].as_str().unwrap());
-    assert_eq!(path, dir.join("Presets/drum-kit/Kit A.drum-kit.preset.suhina"));
+    assert_eq!(path, dir.join("Presets/drum-kit/User/Kit A.drum-kit.preset.suhina"));
     // A name that cannot be a file's is refused before anything is written.
     assert!(run(&mut session, "device.savePreset", json!({ "track": track, "device": 0, "name": " A/B " })).is_err());
     assert!(run(&mut session, "device.savePreset", json!({ "track": track, "device": 0, "name": "  " })).is_err());
@@ -1936,7 +1936,7 @@ fn a_drum_kit_preset_saves_and_loads_into_another_project() {
         "enabled": true,
         "params": [],
     }));
-    let plugin_path = dir.join("Presets/drum-kit/Kit B.drum-kit.preset.suhina");
+    let plugin_path = dir.join("Presets/drum-kit/User/Kit B.drum-kit.preset.suhina");
     std::fs::write(&plugin_path, serde_json::to_vec(&with_plugin).unwrap()).unwrap();
     let extra = run(&mut other, "track.add", json!({ "kind": "midi" })).unwrap()["track"].as_u64().unwrap();
     let loaded_plugin =
@@ -2001,7 +2001,7 @@ fn a_drum_kit_preset_names_its_track_and_replaces_the_tracks_instrument() {
     run(&mut saved, "device.rename", json!({ "track": 1, "device": 0, "name": "My Drums" })).unwrap();
     run(&mut saved, "device.savePreset", json!({ "track": 1, "device": 0, "name": "Kit C" })).unwrap();
     for name in ["Kit B", "Kit C"] {
-        let preset = dir.join(format!("Presets/drum-kit/{name}.drum-kit.preset.suhina"));
+        let preset = dir.join(format!("Presets/drum-kit/User/{name}.drum-kit.preset.suhina"));
         let mut check = Session::new(blank_project());
         run(&mut check, "device.add", json!({ "track": 1, "preset": text(&preset) })).unwrap();
         let kit = &check.project().channel(ChannelId(1)).unwrap().devices[0];

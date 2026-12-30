@@ -973,6 +973,32 @@ pub fn group_preset_json(device: &Device, name: &str) -> Result<Vec<u8>, Project
     Ok(out.inner)
 }
 
+/// The drum kit preset file `data` with `details` in the place of its own, and nothing else in it
+/// changed ([ADR 0014] › Amendment: preset version 4).
+///
+/// [ADR 0014]: ../../../docs/decisions/0014-stock-presets.md
+pub fn set_group_preset_details(
+    data: &[u8],
+    details: &suhina_device_registry::PresetDetails,
+) -> Result<Vec<u8>, ProjectFileError> {
+    let details = details.checked().map_err(ProjectFileError)?;
+    if read_group_preset(data)?.is_none() {
+        return Err("not a drum kit preset".into());
+    }
+    let mut root: Map<String, Value> =
+        serde_json::from_slice(data).map_err(|e| ProjectFileError(format!("the preset is not JSON: {e}")))?;
+    details.write(&mut root);
+    let mut out = CappedWriter::new(Vec::new(), MAX_GROUP_PRESET_BYTES as u64);
+    serde_json::to_writer_pretty(&mut out, &root).map_err(|e| {
+        if out.over {
+            ProjectFileError(preset_size_error())
+        } else {
+            ProjectFileError(format!("the preset could not be written: {e}"))
+        }
+    })?;
+    Ok(out.inner)
+}
+
 fn preset_size_error() -> String {
     format!("a drum kit preset is limited to {} MiB", MAX_GROUP_PRESET_BYTES / (1024 * 1024))
 }

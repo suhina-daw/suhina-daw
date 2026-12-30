@@ -15,9 +15,10 @@ use suhina_model::{Device, DeviceKind, TrackId, device_at};
 
 use crate::commands::{Args, device_channel_read, track_or_main_id};
 use crate::device_groups;
+use crate::preset_folders;
 use crate::{CommandError, Session};
 
-/// The folder a saved kit goes into under the library: `Presets/drum-kit`.
+/// The folder of kit presets under the library: `Presets/drum-kit`.
 const KIT_PRESET_FOLDER: &str = "drum-kit";
 /// The end of a kit preset's file name, after the preset's name.
 const KIT_PRESET_SUFFIX: &str = ".drum-kit.preset.suhina";
@@ -49,6 +50,12 @@ fn sample_candidates(inner: &Device) -> Vec<PathBuf> {
         let path = crate::files::absolute(Path::new(file));
         if !out.contains(&path) {
             out.push(path);
+        }
+    }
+    // An asset of a preset that moved into the User folder since the kit was saved.
+    for moved in out.iter().filter_map(|path| suhina_media::moved_preset_asset(path)).collect::<Vec<_>>() {
+        if !out.contains(&moved) {
+            out.push(moved);
         }
     }
     out
@@ -159,13 +166,9 @@ impl Session {
 }
 
 /// `device.savePreset` for a drum kit: writes the kit's device group into
-/// `Presets/drum-kit/<name>.drum-kit.preset.suhina`, publishing the whole file at once as a
+/// `Presets/drum-kit/User/<name>.drum-kit.preset.suhina`, publishing the whole file at once as a
 /// device preset does. The samples are referenced, not copied.
-pub(crate) fn save(
-    session: &mut Session,
-    params: &Value,
-    over: Option<&std::path::Path>,
-) -> Result<Value, CommandError> {
+pub(crate) fn save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let name = Args::new(params).text("name")?;
     let name = suhina_device_registry::check_preset_name(name).map_err(CommandError::new)?.to_owned();
     let track = track_or_main_id(&session.project, params)?;
@@ -204,13 +207,11 @@ pub(crate) fn save(
         }
     });
     let bytes = suhina_project_file::group_preset_json(&saved, &name).map_err(|e| CommandError::new(e.to_string()))?;
-    let bytes = crate::presets::with_details_of(bytes, over)?;
     let base = session.library_base().ok_or("the library's folder is not set")?;
-    let folder = base.join("Presets").join(KIT_PRESET_FOLDER);
-    if std::fs::create_dir_all(&folder).is_err() {
-        return Err(format!("the library's {} folder could not be made", folder.display()).into());
-    }
     let file_name = preset_file_name(&name);
+    let details = preset_folders::details_to_save(base, KIT_PRESET_FOLDER, &file_name, params)?;
+    let bytes = preset_folders::with_details(&bytes, &details).map_err(CommandError::new)?;
+    let folder = preset_folders::ready_user_folder(base, KIT_PRESET_FOLDER).map_err(CommandError::new)?;
     let target = folder.join(&file_name);
     let staging = folder.join(format!("{file_name}.suhina-new"));
     crate::files::stage_and_rename(&staging, &target, &bytes)
@@ -334,7 +335,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         session.set_library_base(dir.clone());
         session.execute("device.savePreset", &json!({ "track": 1, "device": 0, "name": "Kit" })).unwrap();
-        let bytes = std::fs::read(dir.join("Presets/drum-kit/Kit.drum-kit.preset.suhina")).unwrap();
+        let bytes = std::fs::read(dir.join("Presets/drum-kit/User/Kit.drum-kit.preset.suhina")).unwrap();
         let saved = suhina_project_file::read_group_preset(&bytes).unwrap().unwrap().device;
         let plugin = suhina_model::walk_devices(std::slice::from_ref(&saved))
             .into_iter()

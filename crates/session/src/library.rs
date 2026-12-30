@@ -16,6 +16,7 @@ use suhina_library::{FileKind, FileSearch, FolderContent, Group, Item, Library, 
 
 use crate::commands::{Args, CommandKind, CommandSpec, Param, ParamType, optional, param};
 use crate::devices::role_name;
+use crate::preset_folders::{SHIPPED_FOLDER, USER_FOLDER};
 use crate::{Agents, CommandError, PathKind, Policy, Projects, Session};
 
 const FOLDER: Param = param("folder", ParamType::Path(PathKind::Folder), "a folder, as library.folders lists them");
@@ -24,6 +25,21 @@ const ITEM: Param = param(
     "item",
     ParamType::Path(PathKind::LibraryItem),
     "an item: a file's path, <bank>.syx#<voice>, device:<id> or plugin:<spec>, as library.search gives them",
+);
+
+pub(crate) const PRESET_AUTHOR: Param =
+    optional("author", ParamType::Text, "who made the preset, at most 64 characters; an empty text takes it away");
+pub(crate) const PRESET_ARTIST: Param =
+    optional("artist", ParamType::Text, "a name shown in the author's place, at most 64 characters");
+pub(crate) const PRESET_DESCRIPTION: Param = optional(
+    "description",
+    ParamType::Text,
+    "what the preset is for and what to play through it, on one line of at most 500 characters",
+);
+pub(crate) const PRESET_TAGS: Param = optional(
+    "tags",
+    ParamType::Texts,
+    "words the preset is found by, at most 8 of 32 characters; not the browser's color tags (library.tag)",
 );
 
 static LIBRARY_COMMANDS: &[CommandSpec<Projects>] = &[
@@ -321,10 +337,32 @@ static LIBRARY_COMMANDS: &[CommandSpec<Projects>] = &[
         params: &[param(
             "preset",
             ParamType::Path(PathKind::LibraryItem),
-            "a user preset's file path, as library.search gives it: Presets/<device>/<name>.<device id>.preset.suhina",
+            "a user preset's file path, as library.search gives it: Presets/<device>/User/<name>.<device id>.preset.suhina",
         )],
         kind: CommandKind::on(crate::commands::Target::Library, crate::commands::Effect::Change),
         run: delete_preset,
+        policy: Policy {
+            heard: false,
+            agents: Agents::Denied("the user keeps their library's presets"),
+            ..Policy::DEFAULT
+        },
+    },
+    CommandSpec {
+        id: "device.setPresetDetails",
+        label: "Change what one of the user's own presets says about itself: its author, artist name, description and tags; what is left out stays, an empty text or list takes it away, and the sound is not touched. Presets that ship with Suhina are read only. The answer's before holds the earlier details",
+        params: &[
+            param(
+                "preset",
+                ParamType::Path(PathKind::LibraryItem),
+                "a user preset's file path, as library.search gives it: Presets/<device>/User/<name>.<device id>.preset.suhina",
+            ),
+            PRESET_AUTHOR,
+            PRESET_ARTIST,
+            PRESET_DESCRIPTION,
+            PRESET_TAGS,
+        ],
+        kind: CommandKind::on(crate::commands::Target::Library, crate::commands::Effect::Change),
+        run: set_preset_details,
         policy: Policy {
             heard: false,
             agents: Agents::Denied("the user keeps their library's presets"),
@@ -717,6 +755,9 @@ pub struct PreparedSearch {
     files: Option<FileSearch>,
     words: Vec<String>,
     limit: usize,
+    /// The library, when its presets are among `ranked`: its folder may be one of the browser's
+    /// too, and a preset is listed once.
+    presets_of: Option<PathBuf>,
 }
 
 impl PreparedSearch {
@@ -732,6 +773,9 @@ impl PreparedSearch {
         }
         let mut ranked = self.ranked;
         for file in self.files.iter().flat_map(|files| files.run(cancel)) {
+            if self.presets_of.as_deref().is_some_and(|base| listed_as_preset(base, &file.path)) {
+                continue;
+            }
             let rank = suhina_library::rank(&self.words, file.name(), &file.rel).unwrap_or(3);
             ranked.push((
                 rank,
@@ -756,9 +800,20 @@ impl PreparedSearch {
     }
 }
 
-/// A user preset the library carries: `Presets/<device>/<name>.<device id>.preset.suhina` for
-/// a device the registry knows, or `Presets/drum-kit/<name>.drum-kit.preset.suhina` for a drum
-/// kit ([docs/spec/drum-kit.md] › Presets).
+/// Whether the file at `path` is a preset the search lists without the browser's folders: one of
+/// the person's own, or the copy of one that ships with Suhina.
+fn listed_as_preset(base: &Path, path: &Path) -> bool {
+    let presets = base.join("Presets");
+    let Ok(rel) = path.strip_prefix(&presets) else { return false };
+    user_preset(base, path).is_ok()
+        || suhina_device_registry::stock_preset_files()
+            .any(|(device, name, _)| rel == Path::new(device).join(SHIPPED_FOLDER).join(name))
+}
+
+/// A user preset the library carries: `Presets/<device>/User/<name>.<device id>.preset.suhina` for
+/// a device the registry knows, or `Presets/drum-kit/User/<name>.drum-kit.preset.suhina` for a drum
+/// kit ([docs/spec/drum-kit.md] › Presets). One saved before the `User` folder that could not move
+/// into it lies directly in the device's folder and is the user's all the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserPreset {
     /// The device the folder and the file's suffix name.
@@ -772,8 +827,9 @@ pub struct UserPreset {
 }
 
 /// Reads the path of a user preset in the library at `base`: a plain `.preset.suhina` file
-/// under `Presets/<device>/` whose name and device id match a device the registry knows, or a
-/// drum kit preset under `Presets/drum-kit/`. Anything else — a stock key, a `.syx` bank or
+/// under `Presets/<device>/User/` whose name and device id match a device the registry knows, or a
+/// drum kit preset under `Presets/drum-kit/User/`. A file in `Presets/<device>/Suhina/`, which came
+/// with Suhina, and anything else — a stock key, a `.syx` bank or
 /// voice, a file outside `Presets`, another kind of file, or a path carrying `..` — is refused.
 pub fn user_preset(base: &Path, path: &Path) -> Result<UserPreset, String> {
     if path.components().any(|component| matches!(component, Component::ParentDir)) {
@@ -784,10 +840,21 @@ pub fn user_preset(base: &Path, path: &Path) -> Result<UserPreset, String> {
         .strip_prefix(&presets)
         .map_err(|_| format!("{} is outside the library's Presets folder", path.display()))?;
     let mut parts = rel.components();
-    let (Some(Component::Normal(device)), Some(Component::Normal(file)), None) =
-        (parts.next(), parts.next(), parts.next())
-    else {
-        return Err(format!("{} is not a preset in the library's Presets folder", path.display()));
+    // `<device>/User/<file>`, or `<device>/<file>` for one saved before the User folder that could
+    // not move into it.
+    let (device, file, in_user) = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(Component::Normal(device)), Some(Component::Normal(folder)), Some(Component::Normal(file)), None)
+            if folder == USER_FOLDER =>
+        {
+            (device, file, true)
+        }
+        (Some(Component::Normal(_)), Some(Component::Normal(folder)), Some(Component::Normal(_)), None)
+            if folder == SHIPPED_FOLDER =>
+        {
+            return Err(format!("{} came with Suhina: it is not one of your own presets", path.display()));
+        }
+        (Some(Component::Normal(device)), Some(Component::Normal(file)), None, None) => (device, file, false),
+        _ => return Err(format!("{} is not a preset in the library's Presets folder", path.display())),
     };
     let device = device.to_str().ok_or_else(|| format!("{}: the device folder is not text", path.display()))?;
     let (id, label): (&'static str, &'static str) = if device == "drum-kit" {
@@ -806,7 +873,9 @@ pub fn user_preset(base: &Path, path: &Path) -> Result<UserPreset, String> {
     }
     // A link or a folder named like a preset is not a preset file to delete, and a linked
     // device folder could lead outside the library's Presets folder.
-    for folder in [presets, base.join("Presets").join(device)] {
+    let device_folder = presets.join(device);
+    let user = in_user.then(|| device_folder.join(USER_FOLDER));
+    for folder in [presets, device_folder].into_iter().chain(user) {
         let meta = std::fs::symlink_metadata(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         if !meta.file_type().is_dir() {
             return Err(format!("{} is not a folder in the library's Presets folder", folder.display()));
@@ -821,7 +890,7 @@ pub fn user_preset(base: &Path, path: &Path) -> Result<UserPreset, String> {
 }
 
 /// The library's own presets ([ADR 0036] › 5): for every device the registry knows, the
-/// `*.preset.suhina` files of its `Presets/<device id>/` folder — the folder
+/// `*.preset.suhina` files of its `Presets/<device id>/User/` folder — the folder
 /// `device.savePreset` writes — and a drum kit's `Presets/drum-kit/` presets, each `(device
 /// id, path, stem before the suffix, trimmed)`, sorted by file name without case. One walk
 /// for the browser's tree and the search both, so a change to the naming cannot leave the
@@ -840,7 +909,11 @@ pub fn user_presets(base: &Path) -> Vec<(&'static str, PathBuf, String)> {
             let Some(info) = suhina_device_registry::info(&folder) else { continue };
             info.id.as_ref()
         };
-        let mut files = std::fs::read_dir(device.path()).map(|d| d.flatten().collect::<Vec<_>>()).unwrap_or_default();
+        let mut files: Vec<std::fs::DirEntry> = [device.path().join(USER_FOLDER), device.path()]
+            .iter()
+            .filter_map(|folder| std::fs::read_dir(folder).ok())
+            .flat_map(|listed| listed.flatten())
+            .collect();
         files.sort_by_key(|file| file.file_name().to_string_lossy().to_lowercase());
         for file in files {
             let Ok(preset) = user_preset(base, &file.path()) else { continue };
@@ -1205,9 +1278,17 @@ pub fn prepare_search(
             out.sort_by(Found::compare_name);
         }
         out.truncate(limit);
-        return Ok(PreparedSearch { listed: Some(out), ranked: Vec::new(), files: None, words, limit });
+        return Ok(PreparedSearch {
+            listed: Some(out),
+            ranked: Vec::new(),
+            files: None,
+            words,
+            limit,
+            presets_of: None,
+        });
     }
     let within = place.map(PathBuf::from);
+    let presets_of = projects.library_base().filter(|_| within.is_none()).map(Path::to_path_buf);
     let mut ranked: Vec<(u8, Found)> = Vec::new();
     // Built-in effects and instruments, and plug-ins, unless a folder is the place.
     if within.is_none() {
@@ -1256,7 +1337,7 @@ pub fn prepare_search(
                 format: None,
                 folder: None,
             };
-            if let Some(rank) = suhina_library::rank(&words, &stock.preset.name, &stock.tags.join(" "))
+            if let Some(rank) = suhina_library::rank(&words, &stock.preset.name, &stock.details.search_text())
                 && fits(&found, category)
                 && tagged(projects.file_library_mut(), &found.item.key())
             {
@@ -1268,8 +1349,10 @@ pub fn prepare_search(
         // ([ADR 0036] › 5): the shared walk reads the Presets folder once for both
         // ([ADR 0036] › 5, the review), so a change to the naming cannot leave the tree and
         // the search disagreeing.
-        if let Some(base) = projects.library_base() {
-            for (_, path, stem) in user_presets(base) {
+        if let Some(base) = projects.library_base().map(Path::to_path_buf) {
+            for (device, path, stem) in user_presets(&base) {
+                // The path is no name a person gave it: a search for "user" would find them all.
+                let haystack = format!("{device} {}", projects.preset_details(&path).search_text());
                 let found = Found {
                     item: Item::File(path),
                     name: stem,
@@ -1279,7 +1362,6 @@ pub fn prepare_search(
                     format: None,
                     folder: None,
                 };
-                let haystack = found.item.key();
                 if let Some(rank) = suhina_library::rank(&words, &found.name, &haystack)
                     && fits(&found, category)
                     && tagged(projects.file_library_mut(), &found.item.key())
@@ -1316,7 +1398,7 @@ pub fn prepare_search(
         library.poll();
         library.prepare_search(&query)
     });
-    Ok(PreparedSearch { listed: None, ranked, files, words, limit })
+    Ok(PreparedSearch { listed: None, ranked, files, words, limit, presets_of })
 }
 
 fn search(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {
@@ -1391,12 +1473,55 @@ fn info(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> 
         }
         Item::Stock(key) => {
             let stock = suhina_device_registry::stock_preset(key).ok_or_else(|| format!("no stock preset {key:?}"))?;
-            json!({ "kind": "preset", "name": stock.preset.name, "device": stock.preset.device, "preset_tags": stock.tags })
+            let mut out = json!({ "kind": "preset", "name": stock.preset.name, "device": stock.preset.device });
+            put_details(&mut out, &stock.details);
+            out
         }
         Item::File(path) | Item::Voice(path, _) => file_info(path, &item)?,
     };
     out["item"] = json!(item.key());
     out["tags"] = json!(tags);
+    Ok(out)
+}
+
+/// Puts what a preset says about itself into `library.info`'s answer. `tags` there are the
+/// browser's color tags, so the preset's own are `preset_tags`.
+fn put_details(out: &mut Value, details: &suhina_device_registry::PresetDetails) {
+    out["author"] = json!(details.author);
+    out["artist"] = json!(details.artist);
+    out["description"] = json!(details.description);
+    out["preset_tags"] = json!(details.tags);
+}
+
+/// `device.setPresetDetails` ([ADR 0014] › Amendment: preset version 4): what one of the person's
+/// own presets says about itself, and nothing else in its file. The answer holds the details it had
+/// (`before`), so a caller can put them back with the same command.
+fn set_preset_details(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {
+    let key = Args::new(params).text("preset")?;
+    let path = match Item::parse(key).ok_or("preset must be a library item's path")? {
+        Item::File(path) => path,
+        Item::Stock(_) => return Err("a preset that ships with Suhina is read only".into()),
+        _ => return Err("only one of your own preset files can be changed".into()),
+    };
+    if !["author", "artist", "description", "tags"].iter().any(|field| Args::new(params).has(field)) {
+        return Err("give at least one of author, artist, description and tags".into());
+    }
+    let base = projects.library_base().ok_or("the library's folder is not set")?.to_path_buf();
+    let preset = user_preset(&base, &path).map_err(CommandError::new)?;
+    let before = crate::preset_folders::preset_file_details(&path).map_err(CommandError::new)?;
+    let details = crate::preset_folders::given_details(params, before.clone())?;
+    if details != before {
+        let max = suhina_project_file::MAX_GROUP_PRESET_BYTES;
+        let data = suhina_fs::read_plain(&path, max).map_err(|e| e.message(&path, max))?;
+        let bytes = crate::preset_folders::with_details(&data, &details).map_err(CommandError::new)?;
+        // Taken back with `preset.undo`, as every change to what presets say is.
+        projects.change_preset(&path, &before, &details, (data, bytes))?;
+    }
+    let mut out = crate::preset_folders::details_json(&details);
+    out["preset"] = json!(preset.path.display().to_string());
+    out["name"] = json!(preset.name);
+    out["device"] = json!(preset.device);
+    out["before"] = crate::preset_folders::details_json(&before);
     Ok(out)
 }
 
@@ -1467,6 +1592,7 @@ pub fn file_info(path: &Path, item: &Item) -> Result<Value, CommandError> {
                 out["device"] = json!("drum-kit");
                 out["voices"] = json!([]);
                 out["kit"] = json!(kit.name);
+                put_details(&mut out, &crate::preset_folders::preset_file_details(path).map_err(CommandError::new)?);
                 return Ok(out);
             }
             let voices =
@@ -1475,6 +1601,7 @@ pub fn file_info(path: &Path, item: &Item) -> Result<Value, CommandError> {
             out["device"] = json!(preset.device);
             out["voices"] =
                 json!(voices.iter().map(|(n, name)| json!({ "voice": n, "name": name })).collect::<Vec<_>>());
+            put_details(&mut out, &suhina_device_registry::preset_details(&data).unwrap_or_default());
             if let Item::Voice(_, voice) = item {
                 out["voice"] = json!(voice);
             }

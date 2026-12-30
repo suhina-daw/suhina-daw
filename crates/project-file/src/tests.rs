@@ -3244,3 +3244,24 @@ fn a_missing_instrument_placeholder_is_refused_in_a_return() {
     let project = Project { channels: vec![channel], ..Project::default() };
     assert!(from_json(&to_json(&project)).is_err());
 }
+
+/// A kit preset says who made it as a device preset does; its kit is not touched (ADR 0014 ›
+/// Amendment: preset version 4).
+#[test]
+fn a_drum_kit_presets_details_are_set_without_touching_the_kit() {
+    let pads: Vec<Branch> = (0..128).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    let bytes = group_preset_json(&Device::drum_kit("Kit", pads), "My Kit").unwrap();
+    let details = suhina_device_registry::PresetDetails {
+        author: "Aino".into(),
+        artist: "Night Bus".into(),
+        description: "Dry and short".into(),
+        tags: vec!["dry".into()],
+    };
+    let told = set_group_preset_details(&bytes, &details).unwrap();
+    let root: serde_json::Value = serde_json::from_slice(&told).unwrap();
+    assert_eq!(suhina_device_registry::PresetDetails::read(&root), details);
+    assert_eq!(read_group_preset(&told), read_group_preset(&bytes));
+    let long = suhina_device_registry::PresetDetails { author: "a".repeat(65), ..details.clone() };
+    assert!(set_group_preset_details(&bytes, &long).is_err());
+    assert!(set_group_preset_details(br#"{ "format": "suhina-preset" }"#, &details).is_err());
+}

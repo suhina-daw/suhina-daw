@@ -76,6 +76,8 @@ pub(crate) struct Browser {
     /// when a replaced library could read as the same place and revisions ([#1254]
     /// review).
     pub(crate) library_generation: u64,
+    /// What the library's preset files say about themselves.
+    pub(crate) preset_details: crate::preset_folders::DetailsCache,
     /// The Trash a deleted user preset and its assets go to (`device.deletePreset`): the
     /// system's when `None`, or a stand-in in tests that touches no real Trash.
     pub(crate) preset_trash: Option<crate::library::PresetTrash>,
@@ -1256,6 +1258,11 @@ impl Projects {
         &mut self.browser.files
     }
 
+    /// Who made the preset at `path` and what it is for, read from the file once until it changes.
+    pub fn preset_details(&mut self, path: &Path) -> &suhina_device_registry::PresetDetails {
+        self.browser.preset_details.of(path)
+    }
+
     /// Moves `paths` to the Trash for `device.deletePreset`: the system's, or the one
     /// [`Projects::test_set_preset_trash`] gave. The returned handle puts them back if clearing
     /// the library's records fails.
@@ -1598,6 +1605,7 @@ impl Projects {
             crate::After::Nothing => {}
             crate::After::Copies => self.share_clipboards(target),
             crate::After::Recent(recent) => crate::library::record_use(&mut self.browser.files, recent, params, value),
+            crate::After::PresetSaved => self.browser.preset_details.clear(),
             crate::After::Saves => self.after_save(target, value),
         }
         result
