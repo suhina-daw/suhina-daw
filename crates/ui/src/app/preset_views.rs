@@ -1,19 +1,75 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What the views show of the person's own presets (docs/spec/presets.md): which preset each shown
-//! device holds, worked out when something changed rather than every frame, and saving one.
+//! What the window does for the person's own presets (docs/spec/presets.md): which preset each
+//! shown device holds, worked out when something changed rather than every frame; saving one from
+//! a device's header; the preset view in a window of its own; trying a preset on the selected
+//! track; undoing changes to the presets in their turn among the project's; export and import.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use suhina_engine::model::{Project, TrackId};
-use suhina_session::{HeldPreset, ProjectId, Session};
+use suhina_session::{Category, HeldPreset, PresetSource, ProjectId, Session};
 
-use super::App;
+use super::browser_panel::{MapWindow, ToolWindow};
+use super::{App, Projects, drops};
+use crate::browser::preset_view::{self, PresetAsk, PresetTools};
+use crate::browser::{BrowserState, browser_view};
 use crate::detail::detail_view::DeviceAt;
+use crate::interaction::drop::{BrowserItem, ItemKind};
+use crate::interaction::pick::{PickField, PickRequest};
 use crate::interaction::status::Status;
 use crate::kit::widgets::Action;
+
+/// The window's size when nothing says where it was, in points.
+const WINDOW_SIZE: [f32; 2] = [420.0, 560.0];
+/// The changes whose order Undo follows.
+const MAX_TURNS: usize = 1000;
+
+/// Whose history a change is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Presets,
+    Project,
+}
+
+/// The order changes were made in, across the presets' history and the active project's.
+#[derive(Default)]
+struct Turns {
+    /// The project looked at, and how many steps it and the presets had made then.
+    seen: Option<(Option<ProjectId>, u64, u64)>,
+    done: Vec<Turn>,
+    undone: Vec<Turn>,
+}
+
+impl Turns {
+    fn follow(&mut self, projects: &Projects) {
+        let active = projects.active();
+        let made = active.and_then(|id| projects.get(id)).map_or(0, |session| session.undo_steps().1);
+        let presets = projects.preset_changes_made();
+        let last = self.seen.replace((active, made, presets));
+        let Some((project, steps, changes)) = last else { return };
+        if project != active {
+            // Another project's edits are not this one's to take back.
+            self.done.retain(|turn| *turn == Turn::Presets);
+            self.undone.clear();
+        }
+        let edited = project == active && made != steps;
+        if presets != changes {
+            self.done.extend((0..presets.wrapping_sub(changes).min(MAX_TURNS as u64)).map(|_| Turn::Presets));
+        }
+        if edited {
+            self.done.push(Turn::Project);
+        }
+        if edited || presets != changes {
+            self.undone.clear();
+        }
+        let over = self.done.len().saturating_sub(MAX_TURNS);
+        self.done.drain(..over);
+    }
+}
 
 #[derive(Default)]
 pub(super) struct PresetViews {
@@ -24,6 +80,15 @@ pub(super) struct PresetViews {
     pub(super) tried: Option<Project>,
     /// A name in use the header is to ask about: the device, the text typed and the preset's name.
     pub(super) ask: Option<(TrackId, DeviceAt, String, String)>,
+    /// The preset view is in a window of its own, with its own list and selection.
+    pub(super) window: bool,
+    pub(super) browser: BrowserState,
+    place: MapWindow,
+    /// The item being tried, so another one selected takes its place.
+    trying: Option<String>,
+    /// What the save dialog that is open writes.
+    exporting: Option<PathBuf>,
+    turns: Turns,
 }
 
 impl PresetViews {
@@ -49,6 +114,42 @@ impl PresetViews {
     }
 }
 
+/// Whether a file from the system is a preset or an exported collection to add to the library.
+pub(super) fn brings_presets(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy().to_lowercase();
+        name.ends_with(".preset.suhina") || name.ends_with(".collection.zip")
+    })
+}
+
+/// The file an export writes when `picked` was chosen for `source`: with the ending such a file
+/// must have, which a save dialog may have cut or changed.
+fn export_target(source: &Path, picked: &Path) -> PathBuf {
+    let name = |path: &Path| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let own = name(source);
+    let ending = match own.strip_suffix(".preset.suhina").and_then(|stem| stem.rsplit_once('.')) {
+        Some((_, device)) => format!(".{device}.preset.suhina"),
+        None => ".collection.zip".to_owned(),
+    };
+    let chosen = name(picked);
+    if chosen.to_lowercase().ends_with(&ending) {
+        return picked.to_path_buf();
+    }
+    let stem = [".preset.suhina", ".collection", ".suhina", ".zip"]
+        .iter()
+        .fold(chosen.as_str(), |name, cut| name.strip_suffix(cut).unwrap_or(name));
+    picked.with_file_name(format!("{stem}{ending}"))
+}
+
+/// The name a save dialog starts with for `source`.
+fn export_name(source: &Path) -> String {
+    let name = source.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    match name.strip_suffix(".collection.suhina") {
+        Some(stem) => format!("{stem}.collection.zip"),
+        None => name,
+    }
+}
+
 impl App {
     /// Asks in the device's header when the name to save a preset under is in use. Whether it did.
     pub(super) fn ask_to_replace_preset(&mut self, action: &Action) -> bool {
@@ -60,7 +161,8 @@ impl App {
             let at = DeviceAt::parse(&action.params["device"])?;
             let name = action.params["name"].as_str()?;
             let session = self.session()?;
-            let device = suhina_engine::model::device_at(&session.project().channel_of_track(track)?.devices, &at.0)?;
+            let project = self.preset_views.tried.as_ref().unwrap_or(session.project());
+            let device = suhina_engine::model::device_at(&project.channel_of_track(track)?.devices, &at.0)?;
             let taken = session.own_preset_called(device, name)?;
             Some((track, at, name.trim().to_owned(), taken))
         };
@@ -71,14 +173,392 @@ impl App {
         true
     }
 
-    /// A saved preset is said in the status bar, where the library writes land.
+    /// A saved preset is said in the status bar, where the library writes land, and selected in
+    /// the preset view.
     pub(super) fn preset_saved(&mut self, command: &str, result: &Value) {
         self.browser.refresh();
+        self.preset_views.browser.refresh();
         let name = result["name"].as_str().unwrap_or_default();
         self.status = Status::Hint(match command {
             "device.updatePreset" => format!("Preset {name} updated with the device's sound"),
             _ if result["replaced"] == true => format!("Preset {name} replaced"),
             _ => format!("Preset {name} saved into the library's Presets folder"),
         });
+        if let Some(path) = result["preset"].as_str().map(Path::new)
+            && let Some(base) = self.projects.library_base()
+            && let Ok(preset) = suhina_session::user_preset(base, path)
+        {
+            self.preset_list().reveal_preset(path, preset.device);
+        }
+    }
+
+    /// The list the preset view shows: the window's, or the browser's.
+    fn preset_list(&mut self) -> &mut BrowserState {
+        if self.preset_views.window { &mut self.preset_views.browser } else { &mut self.browser }
+    }
+
+    /// Opens the preset view in a window of its own, or puts it back into the browser, with what
+    /// was selected, open and searched for.
+    pub(super) fn toggle_preset_window(&mut self) {
+        if self.preset_views.window {
+            self.close_preset_window();
+            return;
+        }
+        if !self.close_settings() {
+            return;
+        }
+        let from_view = preset_view::shown(&self.browser);
+        hand_over(&mut self.browser, &mut self.preset_views.browser, from_view);
+        self.preset_views.window = true;
+        self.settings.preset_window = true;
+        self.settings_changed = true;
+    }
+
+    fn close_preset_window(&mut self) {
+        hand_over(&mut self.preset_views.browser, &mut self.browser, true);
+        self.browser.place = None;
+        self.browser.category = Category::Presets;
+        self.preset_views.window = false;
+        self.preset_views.place = MapWindow::default();
+        self.settings.preset_window = false;
+        self.settings.browser_open = true;
+        self.settings_changed = true;
+    }
+
+    /// Draws the preset view in its own window while it has one, as the sample map's.
+    pub(super) fn preset_window(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        if !self.preset_views.window {
+            return;
+        }
+        let tools = self.preset_tools(true);
+        let views = &mut self.preset_views;
+        views.browser.set_library_if_new(self.projects.library_base());
+        views.browser.category = Category::Presets;
+        views.browser.place = None;
+        let spec = ToolWindow {
+            id: "preset-window",
+            title: "Presets - Suhina",
+            size: WINDOW_SIZE,
+            least: [300.0, 260.0],
+            saved: self.settings.preset_window_rect,
+            own_frame: crate::kit::own_window::Frame {
+                see_through: self.see_through_asked,
+                title_bar: self.title_bar,
+                corner: self.window_corner,
+            },
+        };
+        let search_key = self.keymap.label("browser.search").unwrap_or_default();
+        let (browser, projects, settings) = (&mut views.browser, &mut self.projects, &self.settings);
+        let mut drawn = None;
+        let frame = views.place.show(ctx, &spec, &self.keymap, |ui, rect, embedded| {
+            let cx = browser_view::Context {
+                projects,
+                settings,
+                selected_track: None,
+                search_key: search_key.clone(),
+                other_results: None,
+                presets: tools.clone(),
+            };
+            drawn = Some(browser_view::show(ui, rect, browser, cx));
+            if !embedded {
+                browser_view::list_keys(ui, browser);
+            }
+            (false, !embedded && drops::manual_handoff(ui, browser.drag.as_deref()))
+        });
+        if let Some(out) = drawn {
+            if let Some(status) = out.status {
+                self.status = status;
+            }
+            if let Some(path) = out.reveal {
+                self.reveal = Some(path);
+            }
+            if !out.add.is_empty() {
+                self.add_to_selected(out.add);
+            }
+            self.preset_asks(out.presets, true);
+        }
+        if frame.close {
+            self.close_preset_window();
+            return;
+        }
+        if !self.dialog_holds_actions() {
+            for action in &frame.keys {
+                self.do_action(action, actions);
+            }
+        }
+        // A drag that starts here goes on in the main window, which reads the pointer from this
+        // one until the button is let go, as for the sample map's.
+        if let Some(items) = self.preset_views.browser.drag.take() {
+            self.browser.drag = Some(items);
+            self.preset_views.place.drag = Some(frame.drag);
+        }
+        if self.browser.drag.is_none() {
+            self.preset_views.place.drag = None;
+        } else if self.preset_views.place.drag.is_some() && !frame.embedded {
+            self.preset_views.place.drag = Some(frame.drag);
+            self.map_window.drag = Some(frame.drag);
+        }
+        self.preset_views.browser.presets.carried =
+            self.browser.drag.as_ref().is_some_and(|items| holds_presets(items));
+        if let Some(place) = self.preset_views.place.settled(ctx, &frame, self.settings.preset_window_rect) {
+            self.settings.preset_window_rect = Some(place);
+            self.settings_changed = true;
+        }
+    }
+
+    /// What the view's bar offers now.
+    pub(super) fn preset_tools(&self, window: bool) -> PresetTools {
+        let mut tools = PresetTools { window, ..PresetTools::default() };
+        let state = if window { &self.preset_views.browser } else { &self.browser };
+        let Some(session) = self.session().filter(|_| preset_view::shown(state) || window) else { return tools };
+        let named = |track: TrackId| Some(session.project().shown_track_name(track).to_string());
+        if let Some(tried) = session.tried_preset().filter(|_| self.preset_views.trying.is_some()) {
+            tools.trying = true;
+            tools.track = named(tried.track);
+            return tools;
+        }
+        let can = |track: &TrackId| {
+            let item = preset_view::one_preset(state)?.item()?;
+            let (source, device) = session.preset_item(&item)?;
+            let there = source.path(self.projects.library_base()).is_none_or(|path| path.is_file());
+            let selected = self.selected_device_path();
+            (there && session.can_try(*track, selected.as_deref(), &device, &source)).then_some(())
+        };
+        tools.track = self.selected_track().filter(|track| can(track).is_some()).and_then(named);
+        tools
+    }
+
+    fn selected_device_path(&self) -> Option<Vec<usize>> {
+        self.session()?.selected_device_path()
+    }
+
+    /// Does what the preset view asked for.
+    pub(super) fn preset_asks(&mut self, asks: Vec<PresetAsk>, window: bool) {
+        for ask in asks {
+            match ask {
+                PresetAsk::Window => self.toggle_preset_window(),
+                PresetAsk::Keep => {
+                    self.preset_views.trying = None;
+                    self.run(&Action::new("preset.keep", json!({})));
+                }
+                PresetAsk::Try(false) => self.end_trial(),
+                PresetAsk::Try(true) => {
+                    let state = if window { &self.preset_views.browser } else { &self.browser };
+                    if let Some(item) = preset_view::one_preset(state).cloned() {
+                        self.try_preset(&item);
+                    }
+                }
+                PresetAsk::Export(path) => self.ask_to_export(path, window),
+            }
+        }
+    }
+
+    /// Tries `item` on the selected track, or on the track the trial is on.
+    fn try_preset(&mut self, item: &BrowserItem) {
+        let Some(session) = self.session() else { return };
+        let on = session.tried_preset().map(|tried| tried.track);
+        let Some(track) = on.or_else(|| self.selected_track()) else { return };
+        let Some((source, _)) = item.item().and_then(|item| session.preset_item(&item)) else { return };
+        let mut params = json!({ "track": track.0 });
+        match &source {
+            PresetSource::Stock(key) => params["stock"] = json!(key),
+            _ => params["preset"] = json!(item.key),
+        }
+        if let Some(path) = self.selected_device_path().filter(|_| self.selected_track() == Some(track)) {
+            params["device"] = DeviceAt(path).value();
+        }
+        match self.projects.execute("preset.try", &params) {
+            Ok(tried) => {
+                self.preset_views.trying = Some(item.key.clone());
+                self.status = Status::Hint(match tried["file_missing"].as_str() {
+                    Some(why) => format!("Trying {} without its file: {why}", item.name),
+                    None => format!("Trying {}: the project is not changed until you keep it", item.name),
+                });
+            }
+            Err(e) => {
+                self.status = Status::Error(e.message().to_owned());
+                // The row that was moved to cannot be tried: what is heard is the old sound.
+                self.end_trial();
+            }
+        }
+    }
+
+    fn end_trial(&mut self) {
+        self.preset_views.trying = None;
+        if self.session().is_some_and(|session| session.tried_preset().is_some()) {
+            let _ = self.projects.execute("preset.endTry", &json!({}));
+        }
+    }
+
+    /// Lets the trial follow the selection, and ends it when its track or the view is left. Keeps
+    /// the order of changes for Undo.
+    pub(super) fn follow_presets(&mut self) {
+        self.preset_views.turns.follow(&self.projects);
+        let Some(trying) = self.preset_views.trying.clone() else { return };
+        // Changing the device kept the preset, or its track went.
+        let Some(tried) = self.session().and_then(Session::tried_preset) else {
+            self.preset_views.trying = None;
+            return;
+        };
+        let window = self.preset_views.window;
+        let open = window || (self.settings.browser_open && preset_view::shown(&self.browser));
+        if !open || self.selected_track() != Some(tried.track) {
+            self.end_trial();
+            return;
+        }
+        let state = if window { &self.preset_views.browser } else { &self.browser };
+        if let Some(item) = preset_view::one_preset(state).filter(|item| item.key != trying).cloned() {
+            self.try_preset(&item);
+        }
+    }
+
+    /// Undo and Redo take changes back in the order they were made: whether this turn was a change
+    /// to the presets, and is done.
+    pub(super) fn undo_presets(&mut self, back: bool) -> bool {
+        self.preset_views.turns.follow(&self.projects);
+        let (can_undo, can_redo) = self.session().map_or((false, false), |s| (s.can_undo(), s.can_redo()));
+        let (undo, redo) = self.projects.preset_steps();
+        let (project, presets) = if back { (can_undo, undo.is_some()) } else { (can_redo, redo.is_some()) };
+        let turns = &mut self.preset_views.turns;
+        let (from, to) = if back { (&mut turns.done, &mut turns.undone) } else { (&mut turns.undone, &mut turns.done) };
+        // With no turn noted (a project just opened), whichever history has something.
+        let turn = from.pop().unwrap_or(if project { Turn::Project } else { Turn::Presets });
+        let turn = match turn {
+            Turn::Presets if !presets => Turn::Project,
+            Turn::Project if !project && presets => Turn::Presets,
+            turn => turn,
+        };
+        to.push(turn);
+        if turn == Turn::Project {
+            return false;
+        }
+        let (command, key, said) =
+            if back { ("preset.undo", "undone", "Undone") } else { ("preset.redo", "redone", "Redone") };
+        self.status = match self.projects.execute(command, &json!({})) {
+            Ok(done) => Status::Done(format!("{said}: {}", done[key].as_str().unwrap_or_default())),
+            Err(e) => Status::Error(e.message().to_owned()),
+        };
+        true
+    }
+
+    /// Checks a preset or a collection and asks where to write it; what is wrong is shown at its
+    /// fields instead.
+    fn ask_to_export(&mut self, path: PathBuf, window: bool) {
+        let faults = match self.projects.export_faults(&path) {
+            Ok(faults) => faults,
+            Err(e) => {
+                self.status = Status::Error(e.message().to_owned());
+                return;
+            }
+        };
+        let state = if window { &mut self.preset_views.browser } else { &mut self.browser };
+        if faults.is_empty() {
+            state.presets.faults = None;
+            self.pick_request =
+                Some(PickRequest { field: PickField::PresetFile, start: None, name: Some(export_name(&path)) });
+            self.preset_views.exporting = Some(path);
+        } else {
+            let count = if faults.len() == 1 { "1 thing".to_owned() } else { format!("{} things", faults.len()) };
+            self.status = Status::Error(format!("Not exported yet: {count} to put right first, under the list"));
+            state.presets.faults = Some((path, faults));
+        }
+    }
+
+    /// Writes what the save dialog was opened for.
+    pub(super) fn export_presets_to(&mut self, picked: PathBuf) {
+        let Some(source) = self.preset_views.exporting.take() else { return };
+        let to = export_target(&source, &picked);
+        if to != picked && to.exists() {
+            self.status = Status::Error(format!("{} is there already; choose another name", to.display()));
+            return;
+        }
+        let collection = source.to_string_lossy().ends_with(".collection.suhina");
+        let (command, key) = if collection { ("collection.export", "collection") } else { ("preset.export", "preset") };
+        let params = json!({ key: source.display().to_string(), "path": to.display().to_string() });
+        self.status = match self.projects.execute(command, &params) {
+            Ok(_) => Status::Done(format!("Exported to {}", to.display())),
+            Err(e) => Status::Error(e.message().to_owned()),
+        };
+    }
+
+    /// Adds the presets of a file from elsewhere to the library.
+    pub(super) fn import_presets(&mut self, path: &Path) {
+        match self.projects.execute("preset.import", &json!({ "path": path.display().to_string() })) {
+            Ok(added) => {
+                let name = added["name"].as_str().unwrap_or_default().to_owned();
+                let count = added["presets"].as_array().map_or(0, Vec::len);
+                self.status = Status::Done(match added["collection"].as_str() {
+                    Some(_) => format!("Added the collection {name} with {count} presets"),
+                    None => format!("Added the preset {name}, under Imported"),
+                });
+                if !self.preset_views.window {
+                    self.settings.browser_open = true;
+                    self.browser.place = None;
+                    self.browser.search.clear();
+                    self.browser.category = Category::Presets;
+                }
+                let collection = added["collection"].as_str().map(PathBuf::from);
+                let preset = added["presets"][0].as_str().map(PathBuf::from);
+                let list = self.preset_list();
+                match (collection, preset) {
+                    (Some(collection), _) => list.reveal_collection(&collection),
+                    (None, Some(preset)) => list.reveal_imported(&preset),
+                    _ => {}
+                }
+            }
+            Err(e) => self.status = Status::Error(e.message().to_owned()),
+        }
+    }
+
+    /// The collection the presets being dragged are over, in either list.
+    pub(super) fn preset_drop_target(&mut self) -> Option<PathBuf> {
+        let own = self.browser.presets.drop.clone();
+        own.or_else(|| self.preset_views.window.then(|| self.preset_views.browser.presets.drop.clone()).flatten())
+    }
+
+    pub(super) fn drop_on_collection(&mut self, collection: &Path, items: &[BrowserItem]) {
+        let presets: Vec<&str> =
+            items.iter().filter(|item| item.kind == ItemKind::Preset).map(|item| &*item.key).collect();
+        let params = json!({ "collection": collection.display().to_string(), "presets": presets });
+        self.status = match self.projects.execute("collection.add", &params) {
+            Ok(added) if added["added"] == 0 => Status::Hint("Already in the collection".into()),
+            Ok(_) => Status::Done(self.projects.preset_steps().0.unwrap_or_default().to_owned()),
+            Err(e) => Status::Error(e.message().to_owned()),
+        };
+    }
+}
+
+fn holds_presets(items: &[BrowserItem]) -> bool {
+    items.iter().any(|item| item.kind == ItemKind::Preset)
+}
+
+/// Gives the view's selection, open rows and search to the list it moves to.
+fn hand_over(from: &mut BrowserState, to: &mut BrowserState, selection: bool) {
+    to.open.extend(from.open.iter().cloned());
+    if selection {
+        to.search = std::mem::take(&mut from.search);
+        to.scroll = from.scroll;
+        to.selected.clone_from(&from.selected);
+        to.anchor.clone_from(&from.anchor);
+        to.list_focused = from.list_focused;
+    }
+    to.refresh();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_export_keeps_the_ending_its_file_must_have() {
+        let preset = Path::new("/p/Low Lift.eq.preset.suhina");
+        let at = |source: &Path, picked: &str| export_target(source, Path::new(picked)).display().to_string();
+        assert_eq!(at(preset, "/x/Low Lift.eq.preset.suhina"), "/x/Low Lift.eq.preset.suhina");
+        assert_eq!(at(preset, "/x/Mine"), "/x/Mine.eq.preset.suhina");
+        assert_eq!(at(preset, "/x/Mine.suhina"), "/x/Mine.eq.preset.suhina");
+        let collection = Path::new("/p/Night Drive.collection.suhina");
+        assert_eq!(export_name(collection), "Night Drive.collection.zip");
+        assert_eq!(at(collection, "/x/Night Drive.zip"), "/x/Night Drive.collection.zip");
+        assert_eq!(at(collection, "/x/Night Drive.collection.zip"), "/x/Night Drive.collection.zip");
     }
 }

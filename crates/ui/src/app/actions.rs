@@ -91,6 +91,7 @@ impl App {
                 }
             }
             "view.sampleMapWindow" => self.toggle_map_window(),
+            "view.presetWindow" => self.toggle_preset_window(),
             "view.zoomIn" => self.step_zoom(1),
             "view.waveformZoomIn" | "view.waveformZoomOut" => {
                 let steps = if action == "view.waveformZoomIn" { 1 } else { -1 };

@@ -49,6 +49,8 @@ map_dot_size = 150
 map_label_size = 50
 map_window = on
 map_window_rect = 10, 20, 640, 480
+preset_window = on
+preset_window_rect = 30, 40, 420, 560
 audio_host = ASIO
 audio_device = Interface
 audio_sample_rate = 96000
@@ -106,6 +108,8 @@ fn a_settings_file_from_before_the_regrouping_loads_with_the_same_values() {
         map_label_size: 50,
         map_window: true,
         map_window_rect: Some([10, 20, 640, 480]),
+        preset_window: true,
+        preset_window_rect: Some([30, 40, 420, 560]),
         audio_host: "ASIO".into(),
         audio_device: "Interface".into(),
         audio_sample_rate: 96_000,

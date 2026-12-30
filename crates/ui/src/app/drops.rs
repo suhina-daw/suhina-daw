@@ -335,7 +335,9 @@ impl App {
         let mut opened = false;
         let mut clips = Vec::new();
         for path in dropped {
-            if let Some(item) = drop::system_file(&path).filter(|_| !path.is_dir()) {
+            if preset_views::brings_presets(&path) && !path.is_dir() {
+                self.import_presets(&path);
+            } else if let Some(item) = drop::system_file(&path).filter(|_| !path.is_dir()) {
                 clips.push(item);
             } else if path.is_dir() {
                 match self.projects.execute("library.addFolder", &json!({ "folder": path.display().to_string() })) {
@@ -363,7 +365,7 @@ impl App {
                 opened = true;
                 self.request_open(path);
             } else {
-                let what = "is not a sample, a MIDI file, a plug-in's preset, a project (.suhina, .als, .flp or .dawproject, or a zip holding one), a theme package (.theme.suhina), a theme (.css or .json), a zip of themes or a folder for the browser";
+                let what = "is not a sample, a MIDI file, a plug-in's preset, a project (.suhina, .als, .flp or .dawproject, or a zip holding one), a theme package (.theme.suhina), a theme (.css or .json), a zip of themes, a preset (.preset.suhina), an exported collection (.collection.zip) or a folder for the browser";
                 self.status = Status::Error(format!("{} {what}", path.display()));
             }
         }
@@ -477,6 +479,19 @@ impl App {
             match copy {
                 Some(copy) => self.files_into_folder(files, &folder, copy),
                 None => self.folder_drop = Some((files, folder)),
+            }
+            return;
+        }
+        // Presets over a collection go into it (docs/spec/presets.md › Collections).
+        if let Some(collection) = self.preset_drop_target() {
+            if released {
+                self.browser.drag = None;
+                self.map_window.drag = None;
+                self.view.drop = None;
+                self.arrangement.drop = None;
+                self.drop_on_collection(&collection, &items);
+            } else {
+                self.status = Status::Hint("Drop to add to the collection; the presets stay in their folders".into());
             }
             return;
         }

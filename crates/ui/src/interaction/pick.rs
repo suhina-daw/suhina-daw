@@ -51,6 +51,10 @@ pub enum PickField {
     MissingFolder,
     /// A folder of one-note recordings an Instrument fits into one model (Fit folder…).
     InstrumentFitFolder,
+    /// The file a preset or a collection is exported to.
+    PresetFile,
+    /// A preset file or an exported collection to add (File › Import presets…).
+    PresetImport,
 }
 
 impl PickField {
@@ -65,7 +69,14 @@ impl PickField {
                 | Self::ThemePackage
                 | Self::MissingFile
                 | Self::FaustFile
+                | Self::PresetFile
+                | Self::PresetImport
         )
+    }
+
+    /// Whether the file is written, and need not exist yet: a save dialog, not an open one.
+    pub fn writes(self) -> bool {
+        matches!(self, Self::ExportFile | Self::PresetFile)
     }
 
     /// The dialog's title.
@@ -91,6 +102,8 @@ impl PickField {
             Self::MissingFile => "Locate the missing file",
             Self::MissingFolder => "Search a folder for the missing files",
             Self::InstrumentFitFolder => "Fit a folder of one-note recordings",
+            Self::PresetFile => "Export presets to",
+            Self::PresetImport => "Import presets",
         }
     }
 
@@ -102,6 +115,7 @@ impl PickField {
             Self::ThemePackage => &["suhina", "zip", "css", "json"],
             Self::MissingFile => &["wav", "aif", "aiff", "flac", "mp3", "ogg", "oga", "mp4", "m4a"],
             Self::FaustFile => &["dsp"],
+            Self::PresetFile | Self::PresetImport => &["suhina", "zip"],
             field if field.folder() => &[],
             _ => &["suhina", "als", "flp", "dawproject", "zip"],
         }
@@ -114,6 +128,7 @@ impl PickField {
             Self::BackgroundImage => "PNG image",
             Self::MissingFile => "Audio",
             Self::FaustFile => "Faust DSP",
+            Self::PresetFile | Self::PresetImport => "Presets",
             _ => "Projects",
         }
     }
@@ -125,4 +140,6 @@ pub struct PickRequest {
     pub field: PickField,
     /// The folder the dialog opens in, when the field names one.
     pub start: Option<PathBuf>,
+    /// The name a file to write is given at first.
+    pub name: Option<String>,
 }

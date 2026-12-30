@@ -52,6 +52,31 @@ pub struct CollectionPreset {
     pub device: String,
 }
 
+impl CollectionPreset {
+    /// The preset's file in the library at `base`, there or not.
+    pub fn path(&self, base: &Path) -> Option<PathBuf> {
+        place_path(base, &self.place)
+    }
+}
+
+/// The presets of the library at `base` that came as single files from elsewhere, by name.
+pub fn imported_presets(base: &Path) -> Vec<(PathBuf, String)> {
+    let mut presets: Vec<(PathBuf, String)> = std::fs::read_dir(base.join("Presets").join(IMPORTED))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().ends_with(PRESET_ENDING)))
+        .map(|path| {
+            let name = shown(&path);
+            (path, name)
+        })
+        .collect();
+    presets.sort_by_key(|(_, name)| name.to_lowercase());
+    presets
+}
+
 /// What a collection's file holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Collection {
@@ -180,12 +205,19 @@ pub(crate) struct PresetHistory {
     redo: Vec<Step>,
     /// Counts every change, taken back or made again too.
     revision: u64,
+    /// Counts the changes made, not the ones taken back or made again.
+    made: u64,
 }
 
 impl Projects {
     /// Counts the changes to presets and collections: a view reads them again when it moves.
     pub fn preset_revision(&self) -> u64 {
         self.browser.preset_history.revision
+    }
+
+    /// Counts the changes `preset.undo` was given to take back, as `Session::undo_steps` does.
+    pub fn preset_changes_made(&self) -> u64 {
+        self.browser.preset_history.made
     }
 
     /// What `preset.undo` would take back, and what `preset.redo` would make again.
@@ -239,6 +271,7 @@ impl Projects {
             history.undo.remove(0);
         }
         history.undo.push(Step { label, files, moved });
+        history.made = history.made.wrapping_add(1);
         history.revision = history.revision.wrapping_add(1);
         Ok(())
     }

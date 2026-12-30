@@ -9,8 +9,8 @@ use egui::{Align2, Color32, Id, Key, Pos2, Rect, Ui, Vec2};
 use serde_json::json;
 use suhina_engine::model::TrackId;
 
+use super::DeviceAt;
 use super::model::DeviceBox;
-use super::{DeviceAt, PAD};
 use crate::kit::theme;
 use crate::kit::widgets::{self, Action};
 

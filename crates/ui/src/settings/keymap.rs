@@ -130,7 +130,7 @@ pub struct Action {
 }
 
 /// Actions the window does itself or on the selection, with their labels.
-const WINDOW_ACTIONS: [(&str, &str, &str); 108] = [
+const WINDOW_ACTIONS: [(&str, &str, &str); 109] = [
     ("selection.color", "Open the selected tracks' color window", "Tracks"),
     ("file.new", "New project or open one", "File"),
     ("file.open", "Open a project", "File"),
@@ -153,6 +153,7 @@ const WINDOW_ACTIONS: [(&str, &str, &str); 108] = [
     ("view.quickAdd", "Search devices, plug-ins and samples and add one (quick add)", "View"),
     ("view.sampleMap", "Show or hide the sample map in the main area", "View"),
     ("view.sampleMapWindow", "Open the sample map in a window of its own, or put it back", "View"),
+    ("view.presetWindow", "Open the presets in a window of their own, or put them back", "View"),
     ("view.zoomIn", "Make the whole window larger", "View"),
     ("view.zoomOut", "Make the whole window smaller", "View"),
     ("view.zoomReset", "Make the whole window its normal size", "View"),
@@ -280,7 +281,7 @@ const IN_PIANO_ROLL_NAMESPACES: [&str; 6] = ["pianoRoll.", "file.", "edit.", "pr
 
 /// The other actions that run while the piano roll has the keyboard: the edit keys and the mute
 /// key, which act on its notes there, playback, and the window's views and panes.
-const IN_PIANO_ROLL: [&str; 26] = [
+const IN_PIANO_ROLL: [&str; 27] = [
     "selection.copy",
     "selection.cut",
     "selection.paste",
@@ -304,6 +305,7 @@ const IN_PIANO_ROLL: [&str; 26] = [
     "view.quickAdd",
     "view.sampleMap",
     "view.sampleMapWindow",
+    "view.presetWindow",
     "view.zoomIn",
     "view.zoomOut",
     "view.zoomReset",
@@ -570,7 +572,7 @@ const PRESET_KEY: &str = "preset";
 /// The duplicate key of Draw-first, and the browser's key otherwise.
 const CTRL_B: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::B);
 
-const DEFAULTS: [(&str, &[&str]); 108] = [
+const DEFAULTS: [(&str, &[&str]); 109] = [
     ("selection.color", &["F2"]),
     ("file.new", &["Ctrl+N"]),
     ("track.addAudio", &["Ctrl+T"]),
@@ -594,6 +596,7 @@ const DEFAULTS: [(&str, &[&str]); 108] = [
     ("view.quickAdd", &["Ctrl+P"]),
     ("view.sampleMap", &["Ctrl+Alt+Shift+M"]),
     ("view.sampleMapWindow", &["Ctrl+Alt+M"]),
+    ("view.presetWindow", &["Ctrl+Alt+P"]),
     ("settings.open", &["Ctrl+Comma"]),
     ("view.zoomIn", &["Ctrl+Plus", "Ctrl+Equals"]),
     ("view.zoomOut", &["Ctrl+Minus"]),

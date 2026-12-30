@@ -247,6 +247,7 @@ pub(super) const FIELDS: &[Field] = &[
     number!("map_dot_size", map_dot_size, u32, clamp MAP_DOT_SIZES),
     number!("map_label_size", map_label_size, u32, only |s: &u32| MAP_LABEL_SIZES.contains(s)),
     switch!("map_window", map_window),
+    switch!("preset_window", preset_window),
     Field {
         key: "saved_colors",
         write: |s| {
@@ -294,6 +295,19 @@ pub(super) const FIELDS: &[Field] = &[
                 return true;
             }
             parse_window_rect(v).map(|rect| s.map_window_rect = Some(rect)).is_some()
+        },
+    },
+    Field {
+        key: "preset_window_rect",
+        write: |s| {
+            s.preset_window_rect.map_or_else(|| "none".to_string(), |[x, y, w, h]| format!("{x}, {y}, {w}, {h}"))
+        },
+        read: |s, v| {
+            if v == "none" {
+                s.preset_window_rect = None;
+                return true;
+            }
+            parse_window_rect(v).map(|rect| s.preset_window_rect = Some(rect)).is_some()
         },
     },
     Field {

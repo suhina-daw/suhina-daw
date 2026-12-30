@@ -129,7 +129,7 @@ pub use audio::{AudioSystem, InputChoice, LiveOutput, OutputChoice, OutputInfo, 
 pub use automation_range::{SHAPES as AUTOMATION_SHAPES, shape_points as automation_shape};
 pub use blank::{blank_project, blank_project_with};
 pub use clip_audio::{clip_tempo_candidates, transient_seconds};
-pub use collections::{Collection, CollectionPreset, ListedCollection, MAX_COLLECTION_PRESETS};
+pub use collections::{Collection, CollectionPreset, ListedCollection, MAX_COLLECTION_PRESETS, imported_presets};
 pub use commands::{
     After, Agents, CommandKind, CommandSpec, Effect, Param, ParamType, PathKind, Policy, Recent, Run, Target, commands,
     parse_quantization,

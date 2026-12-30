@@ -7,6 +7,7 @@
 //! never waits for the disk. `browser_view` draws it.
 
 pub mod browser_view;
+pub(crate) mod preset_view;
 pub mod sample_map;
 mod sample_map_crowd;
 pub mod sample_map_panel;
@@ -382,6 +383,10 @@ pub struct BrowserState {
     /// `Presets/<device id>/` (docs/decisions/0036-library-and-shipped-content.md › 5) and the
     /// browser lists them beside the stock ones.
     library: Option<PathBuf>,
+    /// The collections among the presets, and an export's faults ([`preset_view`]).
+    pub(crate) presets: preset_view::PresetRows,
+    /// The key of a row to select and scroll to once it is listed.
+    pub(crate) reveal: Option<String>,
     /// Open nodes: folders by path, headings and vendors by name.
     pub open: HashSet<String>,
     pub selected: Vec<BrowserItem>,
@@ -527,6 +532,8 @@ impl Default for BrowserState {
             category: Category::All,
             place: None,
             library: None,
+            presets: Default::default(),
+            reveal: None,
             open: HashSet::new(),
             selected: Vec::new(),
             anchor: None,
@@ -794,7 +801,8 @@ impl BrowserState {
             plugins_view.name(),
             self.plugin_sort
         );
-        let key = format!("{scope}\u{1}{revision}\u{1}{tag_revision}\u{1}{}", self.generation);
+        let presets = projects.preset_revision();
+        let key = format!("{scope}\u{1}{revision}\u{1}{tag_revision}\u{1}{}\u{1}{presets}", self.generation);
         if self.rows_key.as_deref() == Some(key.as_str()) {
             self.take_search_answer(false);
             return Ok(());
@@ -913,6 +921,9 @@ impl BrowserState {
                     self.device_rows("group:effects", "Effects", Role::Effect, &user, &mut rows);
                     self.device_rows("group:midi-effects", "MIDI Effects", Role::MidiEffect, &user, &mut rows);
                 }
+                if category == Category::Presets {
+                    self.collection_rows(projects, &mut rows);
+                }
                 if matches!(category, Category::All | Category::Presets) {
                     self.preset_rows(
                         "group:my-presets",
@@ -921,6 +932,7 @@ impl BrowserState {
                         &|id, node, rows| user_rows_of(id, node, 2, &user, rows),
                         &mut rows,
                     );
+                    self.imported_rows(&mut rows);
                     self.preset_rows(
                         "group:stock-presets",
                         "Stock presets",

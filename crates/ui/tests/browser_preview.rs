@@ -68,6 +68,7 @@ fn a_clicked_sample_previews() {
                 selected_track: None,
                 search_key: String::new(),
                 other_results: None,
+                presets: Default::default(),
             };
             let out = browser_view::show(ui, area, &mut s.browser, cx);
             if let Some(status) = out.status {

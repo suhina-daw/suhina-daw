@@ -159,6 +159,34 @@ impl Session {
         }
     }
 
+    /// Whether the preset `source`, for the device `id`, can be tried on `track` and would be heard
+    /// there: an instrument or a MIDI effect plays on a MIDI track only, a frozen track plays its
+    /// file, and a device that holds the preset already sounds the same.
+    pub fn can_try(&self, track: TrackId, device: Option<&[usize]>, id: &str, source: &PresetSource) -> bool {
+        use suhina_device_api::Role;
+        let plays_notes = id == crate::presets::DRUM_KIT
+            || suhina_device_registry::info(id).is_some_and(|info| info.role != Role::Effect);
+        let fits = self.project.track(track).is_none_or(|t| !t.frozen && (t.content.notes || !plays_notes));
+        fits && self.trial_changes(track, device, id, source)
+    }
+
+    /// Where the library item `item` is, and the device its preset is for; `None` for an item that
+    /// is no preset of a built-in device or a drum kit.
+    pub fn preset_item(&self, item: &suhina_library::Item) -> Option<(PresetSource, String)> {
+        match item {
+            suhina_library::Item::Stock(key) => {
+                let device = suhina_device_registry::stock_preset(key)?.preset.device;
+                Some((PresetSource::Stock(key.clone()), device.to_owned()))
+            }
+            suhina_library::Item::File(path) => {
+                let name = path.file_name()?.to_str()?;
+                let device = name.strip_suffix(".preset.suhina")?.rsplit_once('.')?.1.to_owned();
+                Some((PresetSource::of_file(self.library_base(), path), device))
+            }
+            _ => None,
+        }
+    }
+
     /// Whether trying the preset on `track` would change anything: `false` when the device it
     /// would play in holds it unchanged already.
     pub fn trial_changes(&self, track: TrackId, device: Option<&[usize]>, id: &str, source: &PresetSource) -> bool {

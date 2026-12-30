@@ -1077,8 +1077,10 @@ fn pick(request: &suhina_ui::interaction::pick::PickRequest, frame: &eframe::Fra
     }
     if request.field.folder() {
         dialog.pick_folder()
-    } else if request.field == suhina_ui::interaction::pick::PickField::ExportFile {
-        // The export writes a file that need not exist yet: a save dialog, not an open one.
+    } else if request.field.writes() {
+        if let Some(name) = &request.name {
+            dialog = dialog.set_file_name(name);
+        }
         dialog.add_filter(request.field.filter_label(), request.field.extensions()).save_file()
     } else {
         dialog.add_filter(request.field.filter_label(), request.field.extensions()).pick_file()

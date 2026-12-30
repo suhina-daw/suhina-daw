@@ -136,3 +136,147 @@ fn a_changed_stock_preset_is_only_saved_as_new_and_a_tried_one_is_shown() {
     assert!(h.query_by_label_contains("Update preset").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Projects with a library of their own shown in the browser, the presets `One`, `Two` and `Three`
+/// saved from the Utility on Drums, and the preset view open on them.
+fn view(name: &str) -> (PathBuf, Harness<'static, App>) {
+    let (dir, mut h) = library(name);
+    for (preset, gain) in [("One", 1.0), ("Two", 2.0), ("Three", 3.0)] {
+        set_gain(&mut h, gain);
+        let track = drums(&h);
+        h.state_mut().run(&Action::new("device.savePreset", json!({ "track": track, "device": 0, "name": preset })));
+        h.run();
+    }
+    h.state_mut().set_library_base(dir.clone());
+    h.state_mut().set_browser_open(true);
+    h.run_steps(10);
+    click(&mut h, "Show Presets");
+    for heading in ["Browser My presets", "Browser Utility"] {
+        if h.query_by_label("Browser One").is_none() {
+            click(&mut h, heading);
+        }
+    }
+    (dir, h)
+}
+
+fn gain_heard(h: &Harness<'static, App>) -> f64 {
+    let session = h.state().session().unwrap();
+    let track = suhina_engine::model::TrackId(drums(h));
+    let devices = session
+        .devices_with_trial(track)
+        .unwrap_or_else(|| session.project().channel_of_track(track).unwrap().devices.clone());
+    devices[0].params.iter().rev().find(|p| p.id == "gain").unwrap().value
+}
+
+fn pick(h: &mut Harness<'static, App>, label: &str, modifiers: Modifiers) {
+    h.get_by_label(label).click_modifiers(modifiers);
+    h.run();
+}
+
+fn details(dir: &std::path::Path, name: &str) -> suhina_device_registry::PresetDetails {
+    suhina_session::preset_file_details(&preset(dir, name)).unwrap()
+}
+
+#[test]
+fn a_preset_is_tried_from_the_list_and_the_old_sound_comes_back() {
+    let (dir, mut h) = view("view-try");
+    click(&mut h, "Browser Three");
+    assert!(h.query_by_label("Try on Drums").is_none(), "the device holds Three already");
+    click(&mut h, "Browser One");
+    click(&mut h, "Try on Drums");
+    assert_eq!(gain_heard(&h), 1.0, "{:?}", h.state().status());
+    // The arrow keys move through the presets; Three is the next in the list.
+    h.key_press(Key::ArrowDown);
+    h.run();
+    assert_eq!(gain_heard(&h), 3.0);
+    click(&mut h, "Try on Drums");
+    assert_eq!(gain_heard(&h), 3.0, "the old sound");
+    click(&mut h, "Browser Two");
+    click(&mut h, "Try on Drums");
+    assert_eq!(gain_heard(&h), 2.0);
+    click(&mut h, "Keep the preset on the track");
+    assert!(h.state().session().unwrap().tried_preset().is_none());
+    assert_eq!(gain_heard(&h), 2.0);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!(gain_heard(&h), 3.0, "one step back");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn several_presets_are_edited_together_and_undo_goes_back_in_turn() {
+    let (dir, mut h) = view("view-many");
+    pick(&mut h, "Browser One", Modifiers::NONE);
+    pick(&mut h, "Browser Two", Modifiers::COMMAND);
+    click(&mut h, "Artist");
+    type_name(&mut h, "Kivi");
+    assert_eq!((&*details(&dir, "One").artist, &*details(&dir, "Two").artist), ("Kivi", "Kivi"));
+    assert_eq!(details(&dir, "Three").artist, "");
+    click(&mut h, "Add tag");
+    type_name(&mut h, "warm");
+    assert_eq!(details(&dir, "Two").tags, ["warm"]);
+    pick(&mut h, "Browser Three", Modifiers::COMMAND);
+    click(&mut h, "Tag warm, on 2 of 3: give it to all");
+    assert_eq!(details(&dir, "Three").tags, ["warm"]);
+
+    // An edit of the project after them is taken back first.
+    set_gain(&mut h, 9.0);
+    let undo = |h: &mut Harness<'static, App>| {
+        h.state_mut().run(&Action::new("edit.undo", json!({})));
+        h.run();
+    };
+    undo(&mut h);
+    assert_eq!((gain_heard(&h), &*details(&dir, "Three").tags), (3.0, &["warm".to_owned()][..]));
+    undo(&mut h);
+    assert!(details(&dir, "Three").tags.is_empty(), "{:?}", h.state().status());
+    undo(&mut h);
+    undo(&mut h);
+    assert_eq!(details(&dir, "One"), Default::default());
+    h.state_mut().run(&Action::new("edit.redo", json!({})));
+    h.run();
+    assert_eq!(details(&dir, "One").artist, "Kivi");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_collection_is_made_named_and_told_why_it_cannot_be_exported() {
+    let (dir, mut h) = view("view-collection");
+    pick(&mut h, "Browser One", Modifiers::NONE);
+    pick(&mut h, "Browser Two", Modifiers::COMMAND);
+    click(&mut h, "New collection with the 2 selected presets");
+    click(&mut h, "Name");
+    type_name(&mut h, "Night Drive");
+    assert!(h.query_by_label("Browser Night Drive").is_some(), "{:?}", h.state().status());
+    assert!(h.query_by_label("Description").is_some(), "the renamed collection stays selected");
+    click(&mut h, "Export the collection as one file");
+    assert!(h.query_by_label_contains("Cannot export: One: Author").is_some(), "{:?}", h.state().status());
+    assert!(h.state_mut().take_pick_request().is_none(), "nothing is written while something is wrong");
+
+    for name in ["One", "Two"] {
+        let key = preset(&dir, name).display().to_string();
+        let params = json!({ "preset": key, "author": "me", "tags": ["a"] });
+        h.state_mut().projects_mut().execute("device.setPresetDetails", &params).unwrap();
+    }
+    h.run();
+    click(&mut h, "Export the collection as one file");
+    let status = format!("{:?}", h.state().status());
+    let asked = h.state_mut().take_pick_request().expect(&status);
+    assert_eq!(asked.name.as_deref(), Some("Night Drive.collection.zip"));
+    h.state_mut().set_picked(asked.field, dir.join("Night Drive.zip"));
+    assert!(dir.join("Night Drive.collection.zip").exists(), "{:?}", h.state().status());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_view_moves_to_a_window_and_back_with_its_selection() {
+    let (dir, mut h) = view("view-window");
+    click(&mut h, "Browser Two");
+    click(&mut h, "Show the presets in a window of their own");
+    assert!(h.query_by_label("Put the presets back beside the project").is_some());
+    assert!(h.state().settings().preset_window);
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::ALT, Key::P);
+    h.run();
+    assert!(h.query_by_label("Put the presets back beside the project").is_none());
+    assert_eq!(h.state().browser.selected.first().map(|item| &*item.name), Some("Two"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
