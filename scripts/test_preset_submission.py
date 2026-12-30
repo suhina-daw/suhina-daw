@@ -44,6 +44,15 @@ class FakeGitHub:
         self.trees, self.commits, self.branches, self.pulls, self.writes = {}, {}, {}, [], []
         self.fail = None
 
+    def files_at(self, commit):
+        """The files of the commit the script made, or of a branch, whose name stands for its tip."""
+        return self.trees["tree"] if commit == "commit" else self.branches[commit]
+
+    @staticmethod
+    def blob(file):
+        content = file["content"].encode()
+        return hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()
+
     def pages(self, path):
         assert path == "issues/7/comments", path
         return self.comments
@@ -61,7 +70,7 @@ class FakeGitHub:
         if path.startswith("git/ref/heads/"):
             if path[14:] not in self.branches:
                 raise ps.ApiError(404, "Not Found")
-            return {}
+            return {"object": {"sha": path[14:]}}
         if path == f"git/commits/{BASE}":
             return {"tree": {"sha": "basetree"}}
         if path == "git/trees":
@@ -79,9 +88,11 @@ class FakeGitHub:
             self.branches[name] = self.trees[self.commits[body["sha"]]["tree"]]
             return {}
         if path.startswith("compare/"):
-            files = self.branches[path.split("...")[1]]
-            return {"files": [{"filename": f["path"], "status": f.get("status", "added"), "sha": hashlib.sha1(
-                f"blob {len(f['content'].encode())}\0{f['content']}".encode()).hexdigest()} for f in files]}
+            return {"files": [{"filename": f["path"], "status": f.get("status", "added"), "sha": self.blob(f)}
+                              for f in self.files_at(path.split("...")[1])]}
+        if path.startswith("git/trees/") and path.endswith("?recursive=1"):
+            return {"tree": [{"path": f["path"], "mode": f.get("mode", "100644"), "type": f.get("type", "blob"),
+                              "sha": self.blob(f)} for f in self.files_at(path[10:-12]) if not f.get("left_out")]}
         if path == "pulls":
             self.pulls.append({**body, "number": 8, "html_url": "https://example.test/8"})
             return self.pulls[-1]
@@ -123,7 +134,7 @@ class Submission(unittest.TestCase):
         self.assertTrue(self.collect(hub))
         self.publish(hub)
         self.assertEqual(hub.branches, {"feature/preset-submission-7": [
-            {"path": path, "mode": "100644", "type": "blob", "content": content + "\n"} for path, content in
+            {"path": path, "mode": "100644", "type": "blob", "content": content} for path, content in
             zip(["presets/eq/Soft Room.eq.preset.suhina", "presets/fm-synth/Pad 2.fm-synth.preset.suhina"], contents)]})
         [pull] = hub.pulls
         self.assertEqual((pull["head"], pull["base"]), ("feature/preset-submission-7", "next"))
@@ -156,6 +167,7 @@ class Submission(unittest.TestCase):
         [(path, content)] = ps.read_files(self.folder).items()
         good = {"path": path, "content": content.decode()}
         for files in ([], [{**good, "content": "{}"}], [{**good, "status": "modified"}],
+                      [{**good, "mode": "100755"}], [{**good, "mode": "120000"}], [{**good, "left_out": True}],
                       [good, {"path": "build.rs", "content": ""}]):
             hub = FakeGitHub([])
             hub.branches["feature/preset-submission-7"] = files
@@ -193,7 +205,17 @@ class Submission(unittest.TestCase):
                 self.assertIn("preset 1:", self.refusal({**comment(""), "body": body}))
         self.assertTrue(self.collect(FakeGitHub([{**comment(""), "body": good.replace("\n", "\r\n") + "\r\n"}])))
         [content] = ps.read_files(self.folder).values()
-        self.assertEqual(content.decode(), preset() + "\n")
+        self.assertEqual(content.decode(), preset())
+
+    def test_a_file_keeps_its_bytes(self):
+        # 60,000 bytes is the checker's limit, so not one may be added.
+        for number, end in enumerate(("", "\n", "\n\n")):
+            content = preset().ljust(60000 - len(end)) + end
+            hub, self.folder = FakeGitHub([comment(content)]), self.root / str(number)
+            self.collect(hub)
+            self.publish(hub)
+            [file] = hub.branches["feature/preset-submission-7"]
+            self.assertEqual((len(file["content"]), file["content"]), (60000, content))
 
     def test_a_path_never_leaves_its_device_folder(self):
         for device in ("", "..", "../eq", "eq/..", "/eq", "EQ", "eq\n", "e q", "-eq", "$(id)", "a" * 65, None, 3, ["eq"]):

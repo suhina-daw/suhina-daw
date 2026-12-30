@@ -162,7 +162,8 @@ def read_submission(body, comments, taken):
             found = COMMENT.fullmatch(comment["body"].replace("\r\n", "\n"))
             if not found:
                 raise Refused("the comment is not a file name and one json block")
-            content = found[1].encode("utf-8") + b"\n"
+            # The line break before the closing fence belongs to the block, not to the file.
+            content = found[1].encode("utf-8")
             if len(content) > MAX_BYTES:
                 raise Refused(f"larger than {MAX_BYTES // 1024} KiB")
             path, key = preset_path(found[1])
@@ -273,7 +274,7 @@ def publish(api, repo, issue, files, base_sha, base_branch):
     count = f"{len(files)} preset{'s' if len(files) > 1 else ''}"
     title = f"Presets: add {count} from the web form (#{issue})"
     try:
-        api.call(f"git/ref/heads/{branch}")
+        tip = api.call(f"git/ref/heads/{branch}")["object"]["sha"]
     except ApiError as error:
         if error.status != 404:
             raise
@@ -284,12 +285,17 @@ def publish(api, repo, issue, files, base_sha, base_branch):
         commit = api.call("git/commits", {"message": title, "tree": tree["sha"], "parents": [base_sha]})
         # Creating a branch fails when it exists, so another run's files are never replaced.
         api.call("git/refs", {"ref": f"refs/heads/{branch}", "sha": commit["sha"]})
+        tip = commit["sha"]
     # Also a branch an earlier run left without a pull request: it must hold the files checked now.
-    compared = api.call(f"compare/{base_sha}...{branch}")
+    compared = api.call(f"compare/{base_sha}...{tip}")
     there = {file["filename"]: (file["status"], file["sha"]) for file in compared["files"]}
-    wanted = {path: ("added", hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest())
-              for path, content in files.items()}
-    if there != wanted:
+    blobs = {path: hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest() for path, content in files.items()}
+    # The comparison does not tell a file from a link or a program with the same content; the tree does.
+    # GitHub leaves entries out of a very large tree, and one that is not there is not accepted.
+    tree = api.call(f"git/trees/{tip}?recursive=1")["tree"]
+    entries = {entry["path"]: (entry["mode"], entry["type"], entry["sha"]) for entry in tree}
+    if (there != {path: ("added", blob) for path, blob in blobs.items()}
+            or any(entries.get(path) != ("100644", "blob", blob) for path, blob in blobs.items())):
         raise SystemExit(f"The branch {branch} holds something else than the checked files. "
                          "A maintainer has to look at it; nothing was changed.")
     pull = api.call("pulls", {"title": title, "head": branch, "base": base_branch,
