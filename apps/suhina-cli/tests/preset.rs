@@ -1,0 +1,98 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `suhina-cli preset check`: its exit codes, its lines, and every stock preset passing it. Each
+//! kind of faulty file has its test beside the check (`crates/device-registry`).
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The exit code and standard output of `preset check` on `args`.
+fn check(args: &[&Path]) -> (Option<i32>, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_suhina-cli"))
+        .args(["preset", "check"])
+        .args(args)
+        .output()
+        .unwrap_or_else(|e| panic!("could not run suhina-cli: {e}"));
+    (output.status.code(), String::from_utf8(output.stdout).unwrap())
+}
+
+fn stock() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets")
+}
+
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("suhina-cli-preset-{name}-{}", std::process::id()));
+    let _fresh = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("eq/deeper")).unwrap();
+    dir
+}
+
+/// CI runs the command over `presets/` here, on every system.
+#[test]
+fn every_stock_preset_passes() {
+    assert_eq!(check(&[Path::new("--no-file-limit"), &stock()]), (Some(0), String::new()));
+}
+
+#[test]
+fn a_faulty_file_is_told_on_a_line_and_fails() {
+    let dir = folder("faulty");
+    let good = std::fs::read_to_string(stock().join("eq/Telephone.eq.preset.suhina")).unwrap();
+    let (fine, bad) = (dir.join("eq/Fine.eq.preset.suhina"), dir.join("eq/deeper/Bad.eq.preset.suhina"));
+    std::fs::write(&fine, &good).unwrap();
+    std::fs::write(dir.join("README.md"), "not a preset").unwrap();
+    assert_eq!(check(&[&dir]), (Some(0), String::new()), "a README is passed over");
+
+    std::fs::write(&bad, good.replacen("\"effect\"", "\"instrument\"", 1)).unwrap();
+    let said = format!("{}: role: is not \"effect\", which EQ is\n", bad.display());
+    assert_eq!(check(&[&dir]), (Some(1), said.clone()));
+    assert_eq!(check(&[&fine, &bad]), (Some(1), said));
+    assert_eq!(check(&[&fine]), (Some(0), String::new()));
+
+    std::fs::write(&bad, "x".repeat(1_000_000)).unwrap();
+    assert_eq!(check(&[&bad]), (Some(1), format!("{}: file: is over 60000 bytes\n", bad.display())));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn more_files_than_one_submission_holds_are_refused() {
+    let dir = folder("many");
+    let good = std::fs::read_to_string(stock().join("eq/Telephone.eq.preset.suhina")).unwrap();
+    for n in 0..20 {
+        std::fs::write(dir.join(format!("eq/{n:02}.eq.preset.suhina")), &good).unwrap();
+    }
+    assert_eq!(check(&[&dir]), (Some(0), String::new()));
+    std::fs::write(dir.join("eq/20.eq.preset.suhina"), &good).unwrap();
+    let (code, said) = check(&[&dir]);
+    assert_eq!(code, Some(1));
+    assert!(said.contains("20.eq.preset.suhina: file: is one too many: at most 20"), "{said}");
+    assert_eq!(check(&[Path::new("--no-file-limit"), &dir]), (Some(0), String::new()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn used_wrong_it_exits_with_2_and_says_nothing_of_a_file() {
+    let dir = folder("empty");
+    for args in [vec![], vec![Path::new("--all")], vec![dir.as_path()], vec![Path::new("no-such-file")]] {
+        assert_eq!(check(&args), (Some(2), String::new()), "{args:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A link could lead out of what was sent, and a file's name can hold what its text cannot.
+#[cfg(unix)]
+#[test]
+fn a_link_is_refused_and_a_files_name_is_safe_to_print() {
+    let dir = folder("names");
+    std::os::unix::fs::symlink(stock().join("eq/Telephone.eq.preset.suhina"), dir.join("Link.eq.preset.suhina"))
+        .unwrap();
+    std::fs::write(dir.join("a\n::error::\u{1b}[2J.eq.preset.suhina"), "{}").unwrap();
+    let (code, said) = check(&[&dir]);
+    assert_eq!(code, Some(1));
+    assert_eq!(said.lines().count(), 2, "{said:?}");
+    assert!(said.contains("Link.eq.preset.suhina: file: is a link"), "{said:?}");
+    assert!(said.contains("a\\u{a}::error::\\u{1b}[2J.eq.preset.suhina: format: "), "{said:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

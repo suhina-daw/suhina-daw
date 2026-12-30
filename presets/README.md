@@ -23,7 +23,8 @@ you agree to release it under CC0.
    lies in its device's folder and is named after the preset, every parameter is given and in its
    range, and the preset is heard and stays under full scale. It names the file and the field when
    something is wrong. A wrong file name, or two that are the same but for case and punctuation,
-   already fail the build.
+   already fail the build. `suhina-cli preset check <file>` checks one file by the same rules
+   ([preset rules](../docs/spec/preset-rules.md)), without its place, its file's name and its sound.
 4. Open a pull request with the
    [preset template](https://github.com/suhina-daw/suhina-daw/compare/next...next?template=preset.md)
    (choose your branch on that page).

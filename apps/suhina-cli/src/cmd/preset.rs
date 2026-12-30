@@ -1,0 +1,140 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `suhina-cli preset check`: whether preset files can be shared (`docs/spec/preset-rules.md`).
+//! The files may come from anyone, so nothing here follows a link or reads past the size limit,
+//! and nothing a file or its name holds is printed as it is.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use suhina_device_registry::{MAX_SHARED_PRESET_BYTES, MAX_SHARED_PRESETS, check_shared_preset, printable};
+
+const USAGE: &str = "usage: suhina-cli preset check [--no-file-limit] <file or folder>...";
+/// The ending of the files a folder is searched for.
+const ENDING: &str = ".preset.suhina";
+
+/// `preset check`: 0 when every file passes, 1 when one has a fault, 2 when used wrong.
+pub(crate) fn preset(args: &[String]) -> ExitCode {
+    match check(args) {
+        Ok((files, faults)) if faults.is_empty() => {
+            eprintln!("{files} preset {} can be shared", if files == 1 { "file" } else { "files" });
+            ExitCode::SUCCESS
+        }
+        Ok((_, faults)) => {
+            for fault in faults {
+                println!("{fault}");
+            }
+            ExitCode::FAILURE
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// How many files were checked and a line for each fault, or how the command was used wrong.
+fn check(args: &[String]) -> Result<(usize, Vec<String>), String> {
+    let Some(("check", rest)) = args.split_first().map(|(name, rest)| (name.as_str(), rest)) else {
+        return Err(USAGE.into());
+    };
+    let mut limit = Some(MAX_SHARED_PRESETS);
+    let mut found = Found::default();
+    let mut given = Vec::new();
+    for arg in rest {
+        match arg.as_str() {
+            "--no-file-limit" => limit = None,
+            option if option.starts_with('-') => return Err(format!("unknown option {}\n{USAGE}", printable(option))),
+            path => given.push(Path::new(path)),
+        }
+    }
+    if given.is_empty() {
+        return Err(USAGE.into());
+    }
+    for path in given {
+        let shown = printable(&path.to_string_lossy());
+        let before = found.files.len() + found.faults.len();
+        if path.is_dir() {
+            found.search(path, limit);
+            if found.files.len() + found.faults.len() == before {
+                return Err(format!("{shown}: no {ENDING} file in this folder"));
+            }
+        } else if path.is_file() {
+            found.files.push(path.to_path_buf());
+        } else {
+            return Err(format!("{shown}: no such file or folder"));
+        }
+    }
+    let Found { files, mut faults } = found;
+    if let Some(limit) = limit
+        && let Some(over) = files.get(limit)
+    {
+        faults.push(line(over, "file", &format!("is one too many: at most {limit} presets are shared at once")));
+        return Ok((files.len(), faults));
+    }
+    for path in &files {
+        match read(path) {
+            Ok(data) => {
+                faults.extend(check_shared_preset(&data).iter().map(|fault| line(path, fault.field, &fault.reason)))
+            }
+            Err(e) => faults.push(line(path, "file", &e.to_string())),
+        }
+    }
+    Ok((files.len(), faults))
+}
+
+/// The preset files of the folders given, and what stands in the way of checking one.
+#[derive(Default)]
+struct Found {
+    files: Vec<PathBuf>,
+    faults: Vec<String>,
+}
+
+impl Found {
+    /// Adds the preset files in `folder` and the folders in it, in the order of their names. Files
+    /// that are not presets, such as a README, are passed over. Stops past `limit`.
+    fn search(&mut self, folder: &Path, limit: Option<usize>) {
+        let mut folders = vec![folder.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            let entries = std::fs::read_dir(&folder).and_then(|entries| entries.collect::<Result<Vec<_>, _>>());
+            let mut entries = match entries {
+                Ok(entries) => entries,
+                Err(e) => {
+                    self.faults.push(line(&folder, "file", &e.to_string()));
+                    continue;
+                }
+            };
+            entries.sort_by_key(std::fs::DirEntry::file_name);
+            let mut inside = Vec::new();
+            for entry in entries {
+                let path = entry.path();
+                // The entry's own kind: a link is neither a file nor a folder here.
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => inside.push(path),
+                    _ if !entry.file_name().to_string_lossy().ends_with(ENDING) => {}
+                    Ok(kind) if kind.is_file() => self.files.push(path),
+                    Ok(_) => self.faults.push(line(&path, "file", "is a link, not a preset file")),
+                    Err(e) => self.faults.push(line(&path, "file", &e.to_string())),
+                }
+                if limit.is_some_and(|limit| self.files.len() > limit) {
+                    return;
+                }
+            }
+            folders.extend(inside.into_iter().rev());
+        }
+    }
+}
+
+/// One fault, on one line.
+fn line(path: &Path, field: &str, reason: &str) -> String {
+    format!("{}: {field}: {}", printable(&path.to_string_lossy()), printable(reason))
+}
+
+/// The file's bytes, at most one more than a shared preset may have.
+fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    std::fs::File::open(path)?.take(MAX_SHARED_PRESET_BYTES as u64 + 1).read_to_end(&mut data)?;
+    Ok(data)
+}

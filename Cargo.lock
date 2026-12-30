@@ -6524,6 +6524,7 @@ dependencies = [
  "allocation-counter",
  "hound",
  "nam-rs",
+ "serde",
  "serde_json",
  "suhina-device-api",
  "suhina-device-auto-pan",
