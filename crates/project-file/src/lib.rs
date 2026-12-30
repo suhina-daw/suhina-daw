@@ -34,7 +34,7 @@ use suhina_model::{
     TempoPoint, TempoSource, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, Vst2Inputs, WarpMarker,
     automation, max_clip_gain, valid_bpm,
 };
-use suhina_model::{ENVELOPE_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail, WarpSettings};
+use suhina_model::{ENVELOPE_RANGE, FORMANTS_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail, WarpSettings};
 use suhina_model::{
     ExpressionKind, ExpressionPoint, MAX_CONTENT_EXPRESSION_POINTS, MAX_CURVE_POINTS, NoteExpression, Shared,
 };
@@ -49,7 +49,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 34;
+pub const VERSION: u64 = 35;
 /// The same encoded size limit applies to opening, saving and backing up a project.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -1152,16 +1152,19 @@ fn clip_audio_value(a: &ClipAudio) -> Value {
         // code with one outside it still saves to a file that reads back.
         let w = a.warp.held();
         if w != WarpSettings::default() {
-            map.insert(
-                "warp_settings".into(),
-                json!({
-                    "slice": w.slice.name(),
-                    "tail": w.tail.name(),
-                    "envelope": number(w.envelope),
-                    "grain": number(w.grain),
-                    "scatter": number(w.scatter),
-                }),
-            );
+            let mut settings = json!({
+                "slice": w.slice.name(),
+                "tail": w.tail.name(),
+                "envelope": number(w.envelope),
+                "grain": number(w.grain),
+                "scatter": number(w.scatter),
+            });
+            if w.formants != WarpSettings::default().formants
+                && let Some(map) = settings.as_object_mut()
+            {
+                map.insert("formants".into(), json!(number(w.formants)));
+            }
+            map.insert("warp_settings".into(), settings);
         }
     }
     out
@@ -1203,6 +1206,7 @@ fn read_warp_settings(a: &Map<String, Value>, at: &str) -> Result<WarpSettings, 
         envelope: ranged("envelope", ENVELOPE_RANGE, default.envelope)?,
         grain: ranged("grain", GRAIN_RANGE, default.grain)?,
         scatter: ranged("scatter", SCATTER_RANGE, default.scatter)?,
+        formants: ranged("formants", FORMANTS_RANGE, default.formants)?,
     })
 }
 
@@ -1938,6 +1942,15 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
     if version < 33 {
         for channel in &mut project.channels {
             suhina_model::string_devices_legacy_controls(&mut channel.devices);
+        }
+    }
+    // Older projects moved the formants with the pitch. Include takes, which have no clip IDs.
+    if version < 35 {
+        let lanes = project.arrangement.lanes.iter_mut().flat_map(|lane| &mut lane.clips);
+        let takes = project.arrangement.takes.iter_mut().flat_map(|take| &mut take.clips);
+        let slots = project.launcher.columns.iter_mut().flat_map(|c| &mut c.slots).filter_map(|s| s.clip.as_mut());
+        for clip in lanes.chain(takes).chain(slots) {
+            clip.audio.warp.formants = 0.0;
         }
     }
     Ok(project)

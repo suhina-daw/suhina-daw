@@ -233,6 +233,138 @@ fn markers_are_added_jumped_to_and_deleted_from_the_marker_row() {
     assert_eq!(markers(&harness)[0], (24.0, "Marker 1".to_string()));
 }
 
+/// A marker's right-click menu renames it: the name field takes a click and typing, and Enter
+/// applies the new name.
+#[test]
+fn a_marker_context_menu_renames_it() {
+    let mut harness = arrangement_app();
+    harness.state_mut().run(&Action::new("marker.add", json!({ "beat": 16.0, "name": "Verse" })));
+    harness.run();
+    assert!(harness.query_by_label("Marker Verse").is_some());
+    harness.get_by_label("Marker Verse").click_secondary();
+    harness.run();
+    harness.get_by_label("Rename marker Verse").click();
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    harness.get_by_label("Rename marker Verse").type_text("Chorus");
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label("Marker Chorus").is_some(), "the marker was renamed");
+    assert!(harness.query_by_label("Marker Verse").is_none(), "the old name is gone");
+}
+
+/// "Rename" in a marker's menu puts the caret in the name field with the old name picked, so
+/// typing replaces it and Enter applies it.
+#[test]
+fn the_rename_item_puts_the_caret_in_the_marker_name() {
+    let mut harness = arrangement_app();
+    harness.state_mut().run(&Action::new("marker.add", json!({ "beat": 16.0, "name": "Verse" })));
+    harness.run();
+    harness.get_by_label("Marker Verse").click_secondary();
+    harness.run();
+    harness.get_by_label("Rename").click();
+    harness.run();
+    harness.get_by_label("Rename marker Verse").type_text("Chorus");
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label("Marker Chorus").is_some(), "the marker was renamed");
+    assert!(harness.query_by_label("Marker Verse").is_none(), "the old name is gone");
+}
+
+fn marker_draft() -> Harness<'static, App> {
+    let mut h = arrangement_app();
+    h.state_mut().run(&Action::new("marker.add", json!({ "beat": 16.0, "name": "Verse" })));
+    h.run();
+    h.get_by_label("Marker Verse").click_secondary();
+    h.run();
+    h.get_by_label("Rename").click();
+    h.run();
+    h.get_by_label("Rename marker Verse").type_text("Chorus");
+    h.run();
+    h
+}
+
+#[test]
+fn marker_draft_follows_the_marker_when_an_earlier_one_is_added() {
+    let mut h = marker_draft();
+    h.state_mut().run(&Action::new("marker.add", json!({ "beat": 4.0, "name": "Intro" })));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    let markers = &h.state().session().unwrap().project().arrangement.markers;
+    assert_eq!((markers[0].name.as_str(), markers[1].name.as_str()), ("Intro", "Chorus"));
+}
+
+#[test]
+fn marker_menu_jump_and_delete_follow_a_marker_moved_past_another() {
+    let mut renderer = suhina_engine::Renderer::stopped(
+        &demo_project(),
+        &suhina_engine::AudioPool::new(),
+        48_000,
+        suhina_session::devices(),
+    )
+    .unwrap();
+    let mut h = arrangement_app_with_engine(&mut renderer);
+    for (beat, name) in [(16, "Verse"), (32, "Bridge")] {
+        h.state_mut().run(&Action::new("marker.add", json!({ "beat": beat, "name": name })));
+    }
+    h.run();
+    h.get_by_label("Marker Verse").click_secondary();
+    h.run();
+    h.state_mut().run(&Action::new("marker.move", json!({ "index": 0, "beat": 48 })));
+    h.run();
+    h.get_by_label("Jump to marker").click();
+    h.run();
+    render_a_block(&mut renderer);
+    assert_eq!(renderer.monitor().start_beat(), 48.0);
+    h.get_by_label("Marker Verse").click_secondary();
+    h.run();
+    h.state_mut().run(&Action::new("marker.move", json!({ "index": 1, "beat": 16 })));
+    h.run();
+    h.get_by_label("Delete marker").click();
+    h.run();
+    let markers = &h.state().session().unwrap().project().arrangement.markers;
+    assert_eq!(markers.len(), 1);
+    assert_eq!(markers[0].name, "Bridge");
+}
+
+#[test]
+fn deleting_the_marker_discards_its_open_draft() {
+    let mut h = marker_draft();
+    h.state_mut().run(&Action::new("marker.add", json!({ "beat": 32.0, "name": "Outro" })));
+    h.state_mut().run(&Action::new("marker.delete", json!({ "index": 0 })));
+    h.run();
+    assert!(h.query_by_label("Rename").is_none());
+    h.key_press(Key::Enter);
+    h.run();
+    let markers = &h.state().session().unwrap().project().arrangement.markers;
+    assert_eq!(markers.len(), 1);
+    assert_eq!(markers[0].name, "Outro");
+}
+
+#[test]
+fn escape_discards_a_marker_draft_and_rename_is_one_undo_step() {
+    let mut h = marker_draft();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Rename").is_none());
+    h.get_by_label("Marker Verse").click_secondary();
+    h.run();
+    h.get_by_label("Rename").click();
+    h.run();
+    h.get_by_label("Rename marker Verse").type_text("Bridge");
+    h.run();
+    h.get_by_label("Rename").click();
+    h.run();
+    assert!(h.query_by_label("Marker Bridge").is_some());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert!(h.query_by_label("Marker Verse").is_some());
+}
+
 /// The demo project in the Arrangement with a loop from beat 4 to beat 12, and a click on its
 /// brace at beat 8 (8 points a beat by default).
 fn arrangement_with_a_clicked_loop_brace() -> Harness<'static, App> {

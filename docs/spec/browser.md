@@ -321,8 +321,13 @@ A single sample dropped on a Sampler's waveform replaces that instrument's sourc
 system; the waveform takes no MIDI file and no several files at once. Dropped on the devices of
 a MIDI track that has none (the detail area showing its chain), a sample adds a Sampler that
 plays it; dropped on that track's lane, header or slot it is a clip, as on any track, and the
-empty MIDI track becomes an audio track for it (#945). A sample still being dropped when another
-project becomes active is cancelled.
+empty MIDI track becomes an audio track for it (#945). On a track header a file goes to that
+track at the play start marker in the Arrangement or to its first empty slot in the Launcher.
+A device dropped on a header still goes to the chain.
+
+Switching projects cancels a pending sample drop. If Suhina is still reading samples when
+another drop needs the decoder, it keeps the first drop and asks for the second one again.
+A completed drop is collected before the window handles the next one.
 
 **Several files** (and a MIDI file's several clips) go onto **one track**, one after another:
 in the Arrangement each starts where the one before ends; in the Launcher they go down the
@@ -348,9 +353,12 @@ sends the window no pointer moves during such a drag, the pointer is read from t
 | A Launcher slot (empty or not) | Clips into that slot and the ones below it; a clip already there is replaced. Scenes are added at the bottom when there are more clips than slots. |
 | The empty area | New tracks, see below. |
 
-**A track takes the files it can play:** samples go to an audio track, MIDI files to a note
-track. Files the dropped-on track cannot take go onto a new track of their kind inserted after
-it (one track for all of them, or one each with Ctrl).
+**A track takes the files it can play.** Samples go to an audio track and MIDI files to a
+note track. An empty track takes the first file's kind. On the header, lane or slot of a track
+already holding clips, a file of the other kind refuses the whole drop (#945). Both the browser
+and the file manager show a refusal instead of an outline, leave the project unchanged and
+give the same explanation on release. A Stems file creates its own group, so it can land
+after an occupied track of either kind. Adding with Enter follows the placement below.
 
 **The empty area** is the space right of the last track in the Launcher (above the scenes, or
 in the scene row dropped on) and the space under the last lane in the Arrangement (at the
@@ -409,10 +417,19 @@ results (`clip.addFiles`, one undo step; files that cannot be read are `skipped`
 hover the window, the target under the pointer is outlined and the label says what a drop does.
 
 Where the pointer is during the drag depends on the system: some report no pointer position
-while files are dragged over a window. Then nothing is outlined, and a drop goes where the
-pointer was when it was dropped; when that is not known either, the files go where Enter puts
-them (*Adding without dragging*). A drop outside the views (on the browser, the bars) says in
-the status bar where files can go. Without an open project nothing is added.
+while files are dragged over a window. On Windows the pointer is read from the screen both
+while the files hover and on the frame they are dropped, so the outline and the drop agree.
+A reported release position takes precedence. Without a screen position, only pointer events
+from this drag count. With no position there is no outline or beat marker. The status bar shows
+where Enter would put the files (*Adding without dragging*), and the drop uses that destination.
+A pointer move that comes only with the drop, as when the pointer reenters an X11 window,
+does not override that hint. An explicit release or a screen position still takes precedence.
+The hint accounts for new tracks after an occupied track of another kind. With a group
+selected, ordinary files go at the end of the regular tracks, outside the group. A Stems file
+creates a group inside the selected group or after the selected regular track. A return cannot
+take clips and the hint says so.
+A drop outside the views (on the browser, the bars) says in the status bar where files can go. Without
+an open project nothing is added.
 
 Folders, projects (`.suhina`, `.als`) and themes (`.json`, `.zip`) dropped on the window are
 not a drag into the project: a folder joins the browser (*Sidebar*), a project opens and a theme
@@ -787,4 +804,3 @@ the user chooses the browser's folders ([`mcp.md`](../mcp.md)). `library.copyTo`
 - Presets of plug-ins (CLAP preset discovery, VST3 presets).
 - Previewing in time with the project, and hot-swapping a device or sample by double-click.
 - Key detection by analysis.
-

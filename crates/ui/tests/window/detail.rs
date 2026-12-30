@@ -1204,6 +1204,30 @@ fn the_warp_part_shows_the_modes_settings_and_the_editors_buttons() {
     harness.run();
     assert!(harness.query_by_label("Grain: 60 ms").is_none(), "Rhythmic has its own settings");
     assert!(harness.query_by_label("Envelope: 100 %").is_some());
+    // High quality has one setting: Formants. It takes a typed number like the other fields.
+    harness.state_mut().run(&Action::new("clip.setAudio", json!({ "clip": id, "mode": "high-quality" })));
+    harness.run();
+    assert!(harness.query_by_label("Formants: 100 %").is_some());
+    assert!(harness.query_by_label("Envelope: 100 %").is_none(), "High quality has only Formants");
+    harness.get_by_label("Formants: 100 %").click();
+    harness.run();
+    harness.get_by_label("Formants: 100 %").type_text("50");
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    let formants = harness
+        .state()
+        .session()
+        .unwrap()
+        .project()
+        .all_clips()
+        .find(|clip| clip.id == suhina_engine::model::ClipId(id))
+        .unwrap()
+        .audio
+        .warp
+        .formants;
+    assert_eq!(formants, 50.0);
+    assert!(harness.query_by_label("Formants: 50 %").is_some());
     // Snap off from the panel: the editor's grid stops snapping.
     harness.get_by_label("Snap to grid: On").click();
     harness.run();
