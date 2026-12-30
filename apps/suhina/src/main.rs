@@ -668,10 +668,8 @@ impl Window {
             self.share_about();
         }
         if let Some(settings) = self.app.take_changed_settings() {
-            if let Err(e) = save_settings(&settings) {
-                self.app.set_status(Status::Error(e));
-            }
-            self.move_data_folder(ui.ctx(), settings.data_folder.trim());
+            let saved = save_settings(&settings);
+            self.settings_saved(ui.ctx(), saved, settings.data_folder.trim());
         }
         if let Some(keymap) = self.app.take_changed_keymap()
             && let Err(e) = save_file(KEYMAP_FILE, &keymap.to_json())
@@ -907,6 +905,18 @@ impl Window {
         // The system's menu bar shows Open recent without the File menu being opened.
         if cfg!(target_os = "macos") {
             self.app.want_project_lists();
+        }
+    }
+
+    /// After the settings were `saved`, moves the settings folder when they choose another one.
+    /// When they could not be saved the folder stays, so nothing moves without them.
+    fn settings_saved(&mut self, ctx: &eframe::egui::Context, saved: Result<(), String>, chosen: &str) {
+        match saved {
+            Ok(()) => self.move_data_folder(ctx, chosen),
+            Err(error) => {
+                self.app.revert_data_folder(self.data_folder.clone());
+                self.app.set_status(Status::Error(error));
+            }
         }
     }
 
@@ -1456,11 +1466,13 @@ fn save_file(name: &str, text: &str) -> Result<(), String> {
 
 /// Writes `text` to `path` whole or not at all: into a file beside it, then renamed over it, so a
 /// crash or a full disk while writing never leaves the settings half written (they would then be
-/// read as defaults). A link stays, and the file it names is written.
+/// read as defaults). A link stays, and the file it names is written; a link to a file that is not
+/// there is an error, since writing over it would replace the link.
 fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
-    let linked = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
-    let target = linked.then(|| std::fs::canonicalize(path).ok()).flatten();
-    suhina_fs::write_atomic(target.as_deref().unwrap_or(path), text)
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
+        return suhina_fs::write_atomic(&std::fs::canonicalize(path)?, text);
+    }
+    suhina_fs::write_atomic(path, text)
 }
 
 #[cfg(test)]

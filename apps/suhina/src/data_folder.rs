@@ -44,6 +44,8 @@ pub fn point(default: &Path, folder: Option<&Path>) -> Result<(), String> {
 
 /// Whether `path` is a folder itself, not a link to one: what a link names is never moved.
 pub fn is_folder(path: &Path) -> bool {
+    // With a separator at its end Unix follows a link, so the path is asked about without it.
+    let path: PathBuf = path.components().collect();
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 

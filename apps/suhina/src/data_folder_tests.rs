@@ -299,7 +299,14 @@ fn a_themes_folder_that_is_a_link_keeps_what_it_names() {
     put(&elsewhere, "notes.txt", "mine");
     link_folder(&elsewhere, &themes);
     assert!(themes.is_dir() && !is_folder(&themes));
-    assert!(move_data(&themes, &to, true, false, || Ok(())).unwrap_err().contains("is a link"));
+    // As it is, and as the setting keeps one written with a separator at its end, where Unix
+    // follows the link.
+    let mut typed = themes.clone().into_os_string();
+    typed.push(std::path::MAIN_SEPARATOR_STR);
+    for from in [&themes, &PathBuf::from(typed)] {
+        assert!(!is_folder(from), "{}", from.display());
+        assert!(move_data(from, &to, true, false, || Ok(())).unwrap_err().contains("is a link"));
+    }
     assert_eq!(text(elsewhere.join("night/theme.css")), ":root {}");
     assert_eq!(text(elsewhere.join("notes.txt")), "mine");
     assert!(themes.is_dir() && !to.exists());

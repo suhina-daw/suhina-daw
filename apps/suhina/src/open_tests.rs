@@ -107,6 +107,21 @@ fn what_the_new_settings_folder_had_is_kept_and_used() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// Settings that could not be saved do not move the settings folder: it stays in use, and the
+/// setting names it again.
+#[test]
+fn a_failed_save_leaves_the_settings_folder_where_it_is() {
+    let ctx = eframe::egui::Context::default();
+    let mut window = window(App::new());
+    window.data_folder = "in use".into();
+    window.app.set_settings(&ctx, Settings { data_folder: "chosen".into(), ..Settings::default() });
+    window.settings_saved(&ctx, Err("no room".into()), "chosen");
+    assert_eq!(window.data_folder, "in use");
+    assert_eq!(window.app.settings().data_folder, "in use");
+    assert!(!window.folder_moved);
+    assert!(matches!(window.app.status(), Status::Error(message) if message == "no room"));
+}
+
 /// Saving over a settings file that is a link writes the file it names and keeps the link, so a
 /// move of the settings folder still finds it.
 #[cfg(unix)]
@@ -117,8 +132,12 @@ fn a_linked_settings_file_is_written_through_its_link() {
     let from = folder.join("from");
     std::fs::create_dir_all(&from).unwrap();
     let (target, link) = (folder.join("mine.txt"), from.join(SETTINGS_FILE));
-    std::fs::write(&target, "theme = day\n").unwrap();
     std::os::unix::fs::symlink(&target, &link).unwrap();
+    // The file it names is not there: an error, and the link stays as it was.
+    assert!(write_whole(&link, "theme = night\n").is_err());
+    assert_eq!(std::fs::read_link(&link).unwrap(), target);
+    assert!(!target.exists() && !suhina_fs::beside(&link).exists());
+    std::fs::write(&target, "theme = day\n").unwrap();
     let is_link = || std::fs::symlink_metadata(&link).is_ok_and(|m| m.is_symlink());
     write_whole(&link, "theme = night\n").unwrap();
     assert!(is_link());

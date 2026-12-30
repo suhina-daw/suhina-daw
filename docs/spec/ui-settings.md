@@ -286,7 +286,8 @@ afterwards stays there, and the status bar says so. A folder in the place of one
 stops the move, and so do two lists of backups too large to be joined in one that can be read.
 Frozen tracks' files, which are rendered again when they are missing, move without
 a backup. Links stay where they are, neither backed up nor moved, and the question says so; saving
-the settings or keys through one writes the file it names. A
+the settings or keys through one writes the file it names, and is an error when that file is not
+there. Settings that cannot be saved do not move the folder. A
 *Themes folder* that names the themes in the old folder goes back to the default, since they moved.
 `--data-dir` and `SUHINA_DATA` win over it.
 
