@@ -206,6 +206,114 @@ fn a_devices_menu_saves_a_preset_under_the_typed_name() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A device added from a preset shows the preset's name in its header; the device added without
+/// one keeps its own name.
+#[test]
+fn a_device_header_shows_the_presets_name() {
+    let mut session = Session::new(suhina_session::blank_project());
+    session.execute("device.add", &json!({ "track": 1, "stock": "fm-synth/warm-fm-bass" })).unwrap();
+    session.execute("device.add", &json!({ "track": 2, "id": "fm-synth" })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Track 1 Warm FM Bass").click();
+    harness.run();
+    assert!(harness.query_by_label("Device Warm FM Bass").is_some(), "the preset's name is the header");
+    assert!(harness.query_by_label("Device FM Synth").is_none());
+    let panel = harness.get_by_label("Device Warm FM Bass").rect();
+    harness.hover_at(egui::pos2(panel.left() + 50.0, panel.top() + 10.0));
+    for _ in 0..8 {
+        harness.step();
+    }
+    harness.run();
+    assert!(
+        harness.query_by_label("Preset of FM Synth").is_some(),
+        "hovering the title says which device the preset is for"
+    );
+    harness.get_by_label("Track 2 FM Synth").click();
+    harness.run();
+    assert!(harness.query_by_label("Device FM Synth").is_some(), "a device without a preset keeps its name");
+    let panel = harness.get_by_label("Device FM Synth").rect();
+    harness.hover_at(egui::pos2(panel.left() + 50.0, panel.top() + 10.0));
+    for _ in 0..8 {
+        harness.step();
+    }
+    harness.run();
+    assert!(
+        harness.query_by_label_contains("Preset of").is_none(),
+        "a device added without a preset has no preset hover text"
+    );
+}
+
+/// A folded strip keeps its double-click hint under the preset hover line; a plain strip shows
+/// only the hint.
+#[test]
+fn a_folded_strip_keeps_its_hint_under_the_preset_hover_text() {
+    let mut session = Session::new(suhina_session::blank_project());
+    session.execute("device.add", &json!({ "track": 1, "stock": "fm-synth/warm-fm-bass" })).unwrap();
+    session.execute("device.setCollapsed", &json!({ "track": 1, "device": 0, "collapsed": true })).unwrap();
+    session.execute("device.add", &json!({ "track": 2, "id": "fm-synth" })).unwrap();
+    session.execute("device.setCollapsed", &json!({ "track": 2, "device": 0, "collapsed": true })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Track 1 Warm FM Bass").click();
+    harness.run();
+    let strip = harness.get_by_label("Device Warm FM Bass").rect();
+    harness.hover_at(strip.center());
+    for _ in 0..8 {
+        harness.step();
+    }
+    harness.run();
+    assert!(harness.query_by_label_contains("Preset of FM Synth").is_some());
+    assert!(harness.query_by_label_contains("double-click to open its panel again").is_some());
+    harness.get_by_label("Track 2 FM Synth").click();
+    harness.run();
+    let strip = harness.get_by_label("Device FM Synth").rect();
+    harness.hover_at(strip.center());
+    for _ in 0..8 {
+        harness.step();
+    }
+    harness.run();
+    assert!(harness.query_by_label_contains("double-click to open its panel again").is_some());
+    assert!(harness.query_by_label_contains("Preset of").is_none());
+}
+
+/// The device menu's name fields drop a draft from another device at the same place, so a
+/// preset that replaces it shows its own name in Rename and Save as preset….
+#[test]
+fn a_devices_menu_fields_follow_a_new_device_at_the_same_place() {
+    let mut session = Session::new(suhina_session::blank_project());
+    session.execute("device.add", &json!({ "track": 1, "stock": "fm-synth/warm-fm-bass" })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Track 1 Warm FM Bass").click();
+    harness.run();
+    harness.get_by_label("Device Warm FM Bass").click_secondary();
+    harness.run();
+    assert_eq!(harness.get_by_label("Rename Warm FM Bass").value().as_deref(), Some("Warm FM Bass"));
+    assert_eq!(harness.get_by_label("Preset name for Warm FM Bass").value().as_deref(), Some("Warm FM Bass"));
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Preset name for Warm FM Bass").is_none());
+    harness.state_mut().run(&Action::new("device.add", json!({ "track": 1, "stock": "fm-synth/struck-fm-keys" })));
+    harness.run();
+    harness.get_by_label("Device Struck FM Keys").click_secondary();
+    harness.run();
+    assert_eq!(harness.get_by_label("Rename Struck FM Keys").value().as_deref(), Some("Struck FM Keys"));
+    assert_eq!(harness.get_by_label("Preset name for Struck FM Keys").value().as_deref(), Some("Struck FM Keys"));
+    // What is typed into the open menu survives the frames while typing.
+    harness.get_by_label("Preset name for Struck FM Keys").click();
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    harness.get_by_label("Preset name for Struck FM Keys").type_text("My Keys");
+    harness.run();
+    harness.run();
+    assert_eq!(harness.get_by_label("Preset name for Struck FM Keys").value().as_deref(), Some("My Keys"));
+}
+
 #[test]
 fn clicking_a_second_device_moves_the_selection_so_delete_takes_it() {
     use suhina_engine::model::{Device, DeviceKind, DeviceParam, Extensions};

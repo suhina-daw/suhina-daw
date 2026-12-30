@@ -844,6 +844,19 @@ fn decode_parameter_map_state(data: &[u8]) -> Option<ParameterMapState> {
     }
 }
 
+/// Most UTF-8 bytes [`Device::set_preset_of`] stores for [`Device::PRESET_OF`].
+const MAX_PRESET_OF_BYTES: usize = 1024;
+
+/// `name`, trimmed, as bytes that fit [`MAX_PRESET_OF_BYTES`] without splitting a UTF-8 character.
+fn preset_of_bytes(name: &str) -> &[u8] {
+    let name = name.trim();
+    let mut end = name.len().min(MAX_PRESET_OF_BYTES);
+    while end > 0 && !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name.as_bytes().get(..end).unwrap_or_default()
+}
+
 impl Device {
     /// Whether an imported hosted device is known to generate notes' audio, even before
     /// an installed plugin is available. Used to keep missing instruments silent.
@@ -1102,6 +1115,37 @@ impl Device {
 
     /// The extension key (format `"suhina"`) that keeps a renamed plug-in's own name.
     pub const PLUGIN_NAME: &'static str = "pluginName";
+
+    /// The extension key (format `"suhina"`) that keeps the device's own name when it was added
+    /// from a preset, whose name it shows instead: the header's hover text reads "Preset of …".
+    pub const PRESET_OF: &'static str = "presetOf";
+
+    /// The device's own name when it was added from a preset ([`Device::PRESET_OF`]); `None` for
+    /// a device added without one.
+    pub fn preset_of(&self) -> Option<&str> {
+        let data = &self.extensions.0.iter().find(|e| e.format == "suhina" && e.key == Self::PRESET_OF)?.data;
+        (!data.is_empty() && data.len() <= MAX_PRESET_OF_BYTES).then(|| std::str::from_utf8(data).ok()).flatten()
+    }
+
+    /// Records the device's own name before a preset named it, trimmed and bounded to
+    /// [`MAX_PRESET_OF_BYTES`] UTF-8 bytes without splitting a character. An empty name clears
+    /// the marker.
+    pub fn set_preset_of(&mut self, name: &str) {
+        self.clear_preset_of();
+        let data = preset_of_bytes(name);
+        if !data.is_empty() {
+            self.extensions.0.push(Extension {
+                format: "suhina".into(),
+                key: Self::PRESET_OF.into(),
+                data: data.to_vec(),
+            });
+        }
+    }
+
+    /// Removes the preset-origin marker ([`Device::PRESET_OF`]).
+    pub fn clear_preset_of(&mut self) {
+        self.extensions.0.retain(|e| !(e.format == "suhina" && e.key == Self::PRESET_OF));
+    }
 
     /// The extension key (format `"suhina"`, no data) of a plug-in switched from clip host to
     /// insert (`device.setAra` off, ADR 0033 › Amendment: several ARA plug-ins on a track): its
