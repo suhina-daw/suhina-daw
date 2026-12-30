@@ -262,6 +262,8 @@ fn a_faulty_stock_preset_is_told_by_its_field() {
     };
     one(&|file| file["name"] = "Other".into(), "name: is \"Other\"");
     one(&|file| file["tags"] = serde_json::json!([]), "tags");
+    one(&|file| file["author"] = "".into(), "author");
+    one(&|file| file["description"] = "d".repeat(501).into(), "description");
     one(&|file| file["params"][id] = (first.max + 1.0).into(), id);
     one(&|file| drop(file["params"].as_object_mut().unwrap().remove(id)), &format!("{id} is missing"));
     one(&|file| file["params"]["nothing"] = 0.into(), "has no \"nothing\"");

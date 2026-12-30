@@ -185,6 +185,21 @@ fn a_preset_says_its_name_its_author_and_a_tag() {
     one(&changed(|file| file["name"] = format!("a{}", "\u{1f31e}".repeat(63)).into()), "name: ", "too long");
 }
 
+/// Lengths are counted in characters, not bytes, and a text of just the limit passes.
+#[test]
+fn a_text_over_its_limit_is_refused() {
+    let long = |count: usize| format!("a{}", "\u{e4}".repeat(count - 1));
+    for (field, limit) in [("name", 64), ("author", 64), ("artist", 64), ("description", 500)] {
+        assert_eq!(changed(|file| file[field] = long(limit).into()), Vec::<String>::new(), "{field}");
+        one(&changed(|file| file[field] = long(limit + 1).into()), field, "over the limit");
+    }
+    assert_eq!(changed(|file| file["tags"] = json!([long(32)])), Vec::<String>::new());
+    one(&changed(|file| file["tags"] = json!([long(33)])), "tags: ", "over the limit");
+    let tags = |count: usize| Value::from((0..count).map(|n| n.to_string()).collect::<Vec<_>>());
+    assert_eq!(changed(|file| file["tags"] = tags(8)), Vec::<String>::new());
+    one(&changed(|file| file["tags"] = tags(9)), "tags: ", "over the limit of 8");
+}
+
 #[test]
 fn a_path_or_a_web_address_in_a_text_is_refused_and_honest_text_is_not() {
     type Set = fn(&mut Value, &str);
@@ -301,6 +316,14 @@ fn the_websites_rules_are_the_devices_of_today() {
     );
 
     let read: Value = serde_json::from_str(&rules).unwrap();
+    assert_eq!(read["schema"], 1);
+    assert_eq!(read["presetVersions"], json!([1, 2, 3, 4]));
+    assert_eq!((&read["maxFileBytes"], &read["maxFiles"]), (&json!(60_000), &json!(20)));
+    assert_eq!(
+        read["text"],
+        json!({ "name": 64, "author": 64, "artist": 64, "description": 500, "tag": 32, "tags": 8 }),
+        "the website's form is built on these"
+    );
     let devices = read["devices"].as_array().unwrap();
     assert_eq!(devices.len(), DEVICES.len());
     for (device, info) in devices.iter().zip(DEVICES) {

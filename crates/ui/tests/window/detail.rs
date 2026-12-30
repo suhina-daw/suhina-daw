@@ -193,7 +193,7 @@ fn a_devices_menu_saves_a_preset_under_the_typed_name() {
     harness.run();
     harness.key_press(Key::Enter);
     harness.run();
-    let path = dir.join("Presets/utility/Home Squeeze.utility.preset.suhina");
+    let path = dir.join("Presets/utility/User/Home Squeeze.utility.preset.suhina");
     assert!(path.exists(), "the preset saved into the library, but the status bar says {:?}", harness.state().status());
     let read = suhina_device_registry::preset(&std::fs::read(&path).unwrap(), 1).unwrap();
     assert_eq!(read.name, "Home Squeeze");
@@ -1454,7 +1454,7 @@ fn a_drum_kit_shows_a_pad_grid_and_a_click_picks_its_chain() {
     harness.key_press(Key::Enter);
     harness.run();
     assert!(
-        dir.join("Presets/drum-kit/Kit A.drum-kit.preset.suhina").exists(),
+        dir.join("Presets/drum-kit/User/Kit A.drum-kit.preset.suhina").exists(),
         "the kit preset saved into the library, but the status bar says {:?}",
         harness.state().status()
     );

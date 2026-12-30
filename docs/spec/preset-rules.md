@@ -60,7 +60,8 @@ number (`\u{202e}`).
   have a letter from a to z or a digit, which its key is made of.
 
 Lengths are counted in Unicode characters. The hidden characters are listed by number in
-`HIDDEN_RANGES`, the same list as the website's, because each program's own Unicode tables differ.
+`HIDDEN_RANGES`, the same list as the website's, because each program's own Unicode tables differ. It
+holds every character that saving a preset takes out of its texts, and more, such as private-use ones.
 
 The check does not look at a file's own name or its place, and does not render it. The build and
 the stock presets' test do that for the files in `presets/`.

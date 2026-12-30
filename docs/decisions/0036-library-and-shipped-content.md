@@ -1,10 +1,10 @@
 ---
 description: The library under Documents/Suhina - the factory pack built into the executable and unpacked beside the user's own files, library-relative paths in projects, device.savePreset, and what content may ship with Suhina
-read_when: library, Documents Suhina, Suhina pack, factory pack, starter pack, Presets folder, Sounds folder, NAM models folder, Cabinets folder, library-relative path, savePreset, save as preset, shipped content, licence, CC0, GPL, Guitarix, Freesound, pelennor, unpack, pack files, packs folder
+read_when: library, Documents Suhina, Suhina pack, factory pack, starter pack, Presets folder, preset folders Suhina and User, move old presets, Sounds folder, NAM models folder, Cabinets folder, library-relative path, savePreset, save as preset, shipped content, licence, CC0, GPL, Guitarix, Freesound, pelennor, unpack, pack files, packs folder
 type: decision
 status: accepted
 built: partly
-last_verified: 2026-12-21
+last_verified: 2026-12-30
 ---
 
 # 0036: The library and the shipped content
@@ -40,7 +40,9 @@ and store absolute paths in projects.
    Documents/Suhina/
    ├── Projects/
    ├── Templates/
-   ├── Presets/<device>/            ← presets the user saves, one folder per device
+   ├── Presets/<device>/            ← one folder per device
+   │   ├── Suhina/                  ← the presets that ship with Suhina
+   │   └── User/                    ← presets the user saves
    ├── Scripts/MIDI/                ← surface-program scripts
    └── Sounds/
        └── NAM/
@@ -59,7 +61,8 @@ and store absolute paths in projects.
    with the user's own packs beside it. Scripts/MIDI holds surface programs' scripts: a shipped
    one and the user's own beside it (a surface program is a MIDI controller's script).
 
-   *Amended 2026-11-21, see Amendment: the library carries Scripts/MIDI/.*
+   *Amended 2026-11-21, see Amendment: the library carries Scripts/MIDI/, and 2026-12-30, see
+   Amendment: the preset folders Suhina and User.*
 
 3. **A small starter pack rides inside the executable and unpacks beside the user's own
    files.** A few handfuls of files — our own trained models, our own synthetic cabinet IRs,
@@ -88,7 +91,7 @@ and store absolute paths in projects.
    plain file. `device.setNamFile` stays the command that chooses a file, keys and paths both.
 
 5. **`device.savePreset`** saves one device's values — and, with the preset's file it selects,
-   one file reference — into the library: `Presets/<device>/<name>.<device id>.preset.suhina`,
+   one file reference — into the library: `Presets/<device>/User/<name>.<device id>.preset.suhina`,
    the format of [ADR 0014](0014-stock-presets.md) with its optional `file` field. The device
    panel has **Save as preset…** on it; a stock preset's `file` names a factory file, and a
    user preset's may name the user's own file. [ADR 0014](0014-stock-presets.md) › Amendment:
@@ -133,6 +136,35 @@ script kinds beside it later. What runs is still the extensions store's copy
 Running one); the folder is the readable source. The shipped script is Suhina's own content:
 written from the controller's public documentation alone, CC0-1.0, its provenance README and
 licence text riding beside it (decisions 1 and 6).
+
+## Amendment: the preset folders Suhina and User (2026-12-30)
+
+Part of [#2031](https://github.com/suhina-daw/suhina-daw/issues/2031). A device's folder under
+`Presets/` holds two folders: **`Suhina`**, the presets that came with Suhina, and **`User`**, the
+person's own, where `device.savePreset` writes. Drum kit presets (`Presets/drum-kit/`) follow the
+same rule. The folder says only where a preset came from; who made it is said by its `author` and
+`artist` ([ADR 0014](0014-stock-presets.md) › Amendment: preset version 4). In the repository the
+stock presets stay in `presets/<device id>/`, with no such folders.
+
+- **The `Suhina` folder is a readable copy.** The app start writes each stock preset there when it
+  is missing. What the browser lists and `device.add {stock}` adds still comes from the
+  executable, by the same `stock:<device id>/<name>` key as before, so pins and recent items hold
+  and no preset is listed once from the app and once from the folder. `device.deletePreset` and
+  `device.setPresetDetails` refuse a file there.
+- **Presets saved before this move to `User`.** The app start moves each preset file that lies
+  directly in a known device's folder, together with its `<name>.assets/` folder. A name `User`
+  already holds is never written over: that preset stays where it is. So does one the filesystem
+  refuses to move, whole, with its assets. A preset left there is still listed, added, edited and
+  deleted as the person's own, a start-up warning names it, and the next start tries again.
+- **Its pin, recent entries and color tags follow it.** They are kept in `browser.json` by the
+  file's path. After the files have moved, every record that names a preset's old place, where no
+  file is now and `User` holds one of that name, is changed to the new place, in one write. A start
+  that ended between the two is put right by the next one.
+- **A project still finds a collected Instrument source.** A device added from a collected preset
+  names its audio inside the preset's `.assets` folder. Where that file is gone, the same path with
+  `User` in it is tried, under the same rules for what a project may read.
+- **Room for packs.** A folder per pack from other people may come beside the two. Until then
+  other folders in a device's folder are left alone and not listed.
 
 ## Consequences
 

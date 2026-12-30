@@ -154,7 +154,7 @@ fn select(harness: &mut Harness<'static, App>, track: &str) {
 fn a_user_presets_quick_add_row_deletes_it_and_stock_presets_offer_none() {
     let (mut harness, settings) = window("delete-preset");
     let library_base = temp("delete-preset-library");
-    let presets = library_base.join("Presets/fm-synth");
+    let presets = library_base.join("Presets/fm-synth/User");
     std::fs::create_dir_all(&presets).unwrap();
     let preset = presets.join("Home Squeeze.fm-synth.preset.suhina");
     std::fs::write(

@@ -797,6 +797,13 @@ impl Window {
         // The browser's library: browser.json and the folder indexes beside the settings (ADR 0012).
         let mut library = suhina_library::Library::new(data_dir());
         warnings.extend(library.take_warnings());
+        // Presets saved before the User folders move into them, with what browser.json keeps for
+        // each, before the library reads its folders. Said first: it is about the person's own
+        // files. The presets that ship with Suhina are copied beside them (ADR 0036 › Amendment:
+        // the preset folders Suhina and User).
+        let presets = documents_base();
+        warnings.splice(0..0, suhina_session::move_old_presets(&presets, &mut library));
+        suhina_session::unpack_stock_presets(&presets);
         if let Err(e) = library.start() {
             warnings.push(e);
         }

@@ -1217,8 +1217,8 @@ fn a_drum_kit_preset_lists_under_the_drum_kit() {
     let _ = std::fs::remove_dir_all(&library_base);
 }
 
-/// The library's own presets (`device.savePreset` wrote them) list beside the stock ones under
-/// their device, and a row of theirs adds its preset file onto a track (`docs/decisions/
+/// The library's own presets (`device.savePreset` wrote them) list under *My presets*, apart from
+/// the stock ones, and a row of theirs adds its preset file onto a track (`docs/decisions/
 /// 0036-library-and-shipped-content.md` › 5).
 #[test]
 fn the_librarys_presets_list_beside_the_stock_ones() {
@@ -1231,11 +1231,11 @@ fn the_librarys_presets_list_beside_the_stock_ones() {
     // The saved preset: one the device panel wrote, in the library's Presets folder, with the
     // file it names inside ([ADR 0036] › the starter pack's preset's file).
     let library_base = temp("user-presets-library");
-    let preset = library_base.join("Presets/fm-synth/Home Squeeze.fm-synth.preset.suhina");
+    let preset = library_base.join("Presets/fm-synth/User/Home Squeeze.fm-synth.preset.suhina");
     std::fs::create_dir_all(preset.parent().unwrap()).unwrap();
     std::fs::write(
         &preset,
-        r#"{ "format": "suhina-preset", "version": 1, "device": "fm-synth", "role": "instrument", "name": "Home Squeeze", "params": { "volume": -3.0 } }"#,
+        r#"{ "format": "suhina-preset", "version": 1, "device": "fm-synth", "role": "instrument", "name": "Home Squeeze", "author": "Aino", "artist": "Night Bus", "description": "For late nights", "tags": ["soft", "low end"], "params": { "volume": -3.0 } }"#,
     )
     .unwrap();
     app.set_library_base(library_base.clone());
@@ -1249,13 +1249,27 @@ fn the_librarys_presets_list_beside_the_stock_ones() {
         .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
     theme::install(&harness.ctx);
     harness.run();
-    // FM Synth under Stock presets carries both lists now: open the heading, then the device's.
+    // Each kind has a heading of its own, and the device's row under Instruments carries both.
     harness.get_by_label(&row("Stock presets")).click();
     harness.run();
     harness.get_by_label(&row("FM Synth")).click();
     harness.run();
     assert!(harness.query_by_label(&row("Warm FM Bass")).is_some(), "the stock ones");
-    assert!(harness.query_by_label(&row("Home Squeeze")).is_some(), "the user's own along them");
+    assert!(harness.query_by_label(&row("Home Squeeze")).is_none(), "the user's own are no stock presets");
+    harness.get_by_label(&row("Stock presets")).click();
+    harness.run();
+    harness.get_by_label(&row("My presets")).click();
+    harness.run();
+    harness.get_by_label(&row("FM Synth")).click();
+    harness.run();
+    assert!(harness.query_by_label(&row("Warm FM Bass")).is_none());
+    assert!(harness.query_by_label(&row("Home Squeeze")).is_some(), "the user's own under their heading");
+    // Selected, it says who made it, what it is for and its tags.
+    harness.get_by_label(&row("Home Squeeze")).click();
+    harness.run();
+    for said in ["Made: by Night Bus", "Description: For late nights", "Preset tags: soft, low end"] {
+        assert!(harness.query_by_label(said).is_some(), "{said}");
+    }
     // A user preset's row adds like any preset file's: onto Bass at the preset's values.
     let value_on_bass = |app: &App, id: &str| {
         app.session().and_then(|s| {
@@ -1285,7 +1299,7 @@ fn a_user_presets_row_deletes_it_asking_first_and_stock_presets_have_no_delete()
     pack(&folder);
     let mut harness = window_at_size(&settings, &folder, TALL, true);
     let library_base = temp("delete-preset-library");
-    let folder_path = library_base.join("Presets/fm-synth");
+    let folder_path = library_base.join("Presets/fm-synth/User");
     std::fs::create_dir_all(&folder_path).unwrap();
     let preset = folder_path.join("Home Squeeze.fm-synth.preset.suhina");
     std::fs::write(
@@ -1296,9 +1310,11 @@ fn a_user_presets_row_deletes_it_asking_first_and_stock_presets_have_no_delete()
     harness.state_mut().set_library_base(library_base.clone());
     harness.state_mut().projects_mut().test_set_preset_trash(fake_preset_trash);
     harness.run();
-    harness.get_by_label(&row("Stock presets")).click();
+    // The device's row under Instruments lists both kinds.
+    harness.get_by_label(&row("Instruments")).click();
     harness.run();
-    harness.get_by_label(&row("FM Synth")).click();
+    let chevron = chevron_of(&harness, &row("FM Synth"));
+    click_at(&mut harness, chevron);
     harness.run();
     assert!(harness.query_by_label(&row("Warm FM Bass")).is_some());
     assert!(harness.query_by_label(&row("Home Squeeze")).is_some());
