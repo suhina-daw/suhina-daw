@@ -224,10 +224,16 @@ fn confine_autosave(workspace: &Workspace, params: &Value, source: Option<&Path>
 fn confine_reverse(workspace: &Workspace, source: Option<&Path>) -> Result<(), String> {
     let source = source.ok_or("over MCP only a project with a file below the write root can have audio reversed")?;
     let folder = source.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    check_generated_folder(workspace, &folder.join(suhina_session::REVERSED_FOLDER))
+}
+
+/// Both the project folder and an existing child must be writable. In particular,
+/// an existing directory link must not take an implicit write outside the grant.
+pub(crate) fn check_generated_folder(workspace: &Workspace, output: &Path) -> Result<(), String> {
+    let folder = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     workspace.writable_folder(folder)?;
-    let reversed = folder.join(suhina_session::REVERSED_FOLDER);
-    if std::fs::symlink_metadata(&reversed).is_ok() {
-        workspace.writable_folder(&reversed)?;
+    if std::fs::symlink_metadata(output).is_ok() {
+        workspace.writable_folder(output)?;
     }
     Ok(())
 }

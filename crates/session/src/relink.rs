@@ -73,6 +73,12 @@ pub(crate) fn missing_files(session: &mut Session, _: &Value) -> Result<Value, C
 /// `project.relinkFiles`: every audio region naming one of `files` plays the file at the same
 /// place in `to` instead. One undo step (an edit).
 pub(crate) fn relink_files(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    relink(session, params, false)
+}
+
+/// A file copied during collection still has the same samples. An explicit relink
+/// can point to an unrelated recording and invalidates notes measured on the old one.
+fn relink(session: &mut Session, params: &Value, collecting: bool) -> Result<Value, CommandError> {
     let files = texts(params, "files")?;
     let to = texts(params, "to")?;
     if files.len() != to.len() {
@@ -100,6 +106,10 @@ pub(crate) fn relink_files(session: &mut Session, params: &Value) -> Result<Valu
         let mut whole = suhina_media::sampler_devices(session.project()).into_iter().any(names);
         let mut named = whole;
         for content in &session.project().contents {
+            if collecting && crate::NoteEdits::of(content).is_some_and(|notes| notes.source == *file) {
+                named = true;
+                whole = true;
+            }
             for lane in &content.lanes {
                 if let LaneData::Audio(region) = &lane.data
                     && (region.file == *file || region.absolute_file.as_deref() == Some(file.as_str()))
@@ -147,14 +157,26 @@ pub(crate) fn relink_files(session: &mut Session, params: &Value) -> Result<Valu
             }
         }
         for content in &mut session.project.contents {
+            let mut changed = false;
             for lane in &mut content.lanes {
                 if let LaneData::Audio(region) = &mut lane.data
                     && (region.file == *file || region.absolute_file.as_deref() == Some(file.as_str()))
                 {
                     region.file = key.clone();
                     region.absolute_file = Some(key.clone());
+                    changed = true;
                     regions += 1;
                 }
+            }
+            if collecting {
+                if let Some(notes) = crate::NoteEdits::of(content).filter(|notes| notes.source == *file) {
+                    notes.collected(content, &key)?;
+                    if !changed {
+                        regions += 1;
+                    }
+                }
+            } else if changed {
+                crate::note_edits::clear(content);
             }
         }
         relinked.push(json!({ "file": file, "to": key, "regions": regions }));
@@ -184,6 +206,12 @@ pub(crate) fn collect(session: &mut Session, params: &Value) -> Result<Value, Co
     let own = folder.canonicalize().map_err(|e| format!("{}: {e}", folder.display()))?;
     let into = COLLECTED.iter().fold(folder.clone(), |p, part| p.join(part));
     let (mut files, mut to) = (Vec::new(), Vec::new());
+    // A project reopened on its rendered audio has not decoded the originals yet.
+    let originals: Vec<_> =
+        crate::note_edits::placed_contents(&session.project).filter_map(crate::NoteEdits::of).collect();
+    for notes in originals {
+        crate::note_edits::source_audio(session, &notes.source, notes.source_absolute.as_deref())?;
+    }
     for (key, path) in session.loaded_audio() {
         let Ok(real) = path.canonicalize() else { continue };
         if real.starts_with(&own) || !real.is_file() {
@@ -262,7 +290,7 @@ pub(crate) fn collect(session: &mut Session, params: &Value) -> Result<Value, Co
     let collected = if files.is_empty() {
         Value::Array(Vec::new())
     } else {
-        relink_files(session, &json!({ "files": files, "to": to }))?["relinked"].clone()
+        relink(session, &json!({ "files": files, "to": to }), true)?["relinked"].clone()
     };
     Ok(json!({ "collected": collected, "devices": copied, "folder": into.display().to_string() }))
 }
@@ -301,7 +329,7 @@ pub(crate) fn collect_imported(session: &mut Session, folder: &Path) -> Result<(
     if files.is_empty() {
         return Ok(());
     }
-    relink_files(session, &json!({ "files": files, "to": copies }))?;
+    relink(session, &json!({ "files": files, "to": copies }), true)?;
     Ok(())
 }
 

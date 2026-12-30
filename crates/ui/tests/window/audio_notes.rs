@@ -151,6 +151,7 @@ fn drag_from_to(harness: &mut Harness<'static, App>, from: egui::Pos2, to: egui:
 /// Find notes searches the clip's file, and the notes it finds are put on the clip and shown.
 #[test]
 fn find_notes_puts_the_found_notes_on_the_clip() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-find");
     let mut harness = opened_notes(&dir, &[57]);
     assert!(harness.query_by_label("Chord notes").is_some(), "the rows are on show");
@@ -176,6 +177,7 @@ fn find_notes_puts_the_found_notes_on_the_clip() {
 /// forgets the notes; each is one undo step.
 #[test]
 fn a_dragged_note_is_moved_and_a_double_clicked_one_silenced() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-move");
     let mut harness = opened_notes(&dir, &[60, 64, 67]);
     take_notes(&mut harness, &[60, 64, 67]);
@@ -214,6 +216,7 @@ fn a_dragged_note_is_moved_and_a_double_clicked_one_silenced() {
 #[test]
 #[allow(clippy::unwrap_used)]
 fn a_note_clicked_or_dragged_is_heard() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-heard");
     let mut session = saved(&dir, &chord(&[60, 64, 67]));
     let project = session.project().clone();
@@ -264,6 +267,7 @@ fn a_note_clicked_or_dragged_is_heard() {
 /// lie from its strike on.
 #[test]
 fn a_loops_strikes_are_shown_as_chords_of_their_own() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-loop");
     let mut harness = opened(saved(&dir, &two_chords()));
     harness.get_by_label("Find notes").click();
@@ -293,6 +297,7 @@ fn a_loops_strikes_are_shown_as_chords_of_their_own() {
 /// makes it as long as it was found again.
 #[test]
 fn a_notes_end_dragged_makes_it_shorter() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-end");
     let mut harness = opened_notes(&dir, &[60, 64, 67]);
     take_notes(&mut harness, &[60, 64, 67]);
@@ -336,6 +341,7 @@ fn a_notes_end_dragged_makes_it_shorter() {
 /// step, and its menu makes it as long as it was found again.
 #[test]
 fn a_notes_end_dragged_makes_it_longer() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-longer");
     let mut harness = opened(saved(&dir, &damped_chord()));
     take_notes(&mut harness, &[57, 60, 64]);
@@ -380,6 +386,7 @@ fn a_notes_end_dragged_makes_it_longer() {
 /// it.
 #[test]
 fn a_double_click_on_an_empty_row_adds_a_note() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-add");
     let mut harness = opened_notes(&dir, &[60, 64, 67]);
     take_notes(&mut harness, &[60, 64, 67]);
@@ -435,6 +442,7 @@ fn a_double_click_on_an_empty_row_adds_a_note() {
 /// row; a drag of one of them moves them all as one step, and so do Delete and the menu.
 #[test]
 fn several_notes_are_picked_and_changed_together() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-pick");
     let mut harness = opened_notes(&dir, &[60, 64, 67]);
     take_notes(&mut harness, &[60, 64, 67]);
@@ -522,6 +530,7 @@ fn several_notes_are_picked_and_changed_together() {
 /// found note on that row's key; an added note's menu removes it.
 #[test]
 fn the_rows_menu_adds_a_note_and_finds_one() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-rows-menu");
     let mut harness = opened_notes(&dir, &[60, 64, 67]);
     take_notes(&mut harness, &[60, 64, 67]);
@@ -579,6 +588,7 @@ fn the_rows_menu_adds_a_note_and_finds_one() {
 #[test]
 #[allow(clippy::unwrap_used)]
 fn the_notes_tab_shows_the_play_start_and_the_playhead() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-playhead");
     let mut session = saved(&dir, &chord(&[57]));
     let mut renderer =
@@ -619,6 +629,7 @@ fn the_notes_tab_shows_the_play_start_and_the_playhead() {
 /// once the clip has notes.
 #[test]
 fn a_clip_without_notes_has_find_notes_under_its_hint() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-empty");
     let mut harness = opened_notes(&dir, &[57]);
     assert!(
@@ -643,6 +654,7 @@ fn a_clip_without_notes_has_find_notes_under_its_hint() {
 #[test]
 #[allow(clippy::unwrap_used)]
 fn a_selection_too_short_to_search_says_so() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-short");
     let mut harness = opened_notes(&dir, &[57]);
     // Alt held: the selection's ends lie where the pointer is, ten points apart.
@@ -671,6 +683,7 @@ fn a_selection_too_short_to_search_says_so() {
 #[test]
 #[allow(clippy::unwrap_used)]
 fn a_refused_search_says_where_its_reason_is() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-refused");
     let mut harness = opened_notes(&dir, &[57]);
     // The file is gone from the disk and from the session's audio: there is nothing to search.
@@ -687,14 +700,15 @@ fn a_refused_search_says_where_its_reason_is() {
 #[test]
 #[allow(clippy::unwrap_used)]
 fn a_search_stopped_by_changed_audio_says_so() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-changed");
     let mut harness = opened_notes(&dir, &[57]);
     let mut params = clip_address(&harness);
     (params["start"], params["end"]) = (json!(0.0), json!(SECONDS));
     harness.state_mut().run(&Action::new("clip.findNotes", params));
-    // The same samples decoded anew, before a frame looks at the search: it is stopped whether
-    // its worker has finished or not.
+    // Even a ready proposal must expire when the file is decoded anew.
     let session = harness.state_mut().projects_mut().session_mut(None).unwrap();
+    session.sync_note_search();
     let mut pool = session.audio().clone();
     for data in pool.files.values_mut() {
         *data = std::sync::Arc::new(suhina_engine::AudioData::clone(data));
@@ -711,6 +725,7 @@ fn a_search_stopped_by_changed_audio_says_so() {
 #[test]
 #[ignore = "needs a GPU adapter; run with --ignored"]
 fn render_the_notes_tab() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-render");
     let mut harness = opened(saved(&dir, &two_chords()));
     harness.get_by_label("Find notes").click();
@@ -754,6 +769,7 @@ fn render_the_notes_tab() {
 /// it holds a note past their edge, and a key of the key column picks the notes on it.
 #[test]
 fn the_rows_scroll_and_keep_still_under_a_drag() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-rows");
     let mut harness = opened_notes(&dir, &[60, 64, 67]);
     take_notes(&mut harness, &[60, 64, 67]);
@@ -829,6 +845,7 @@ fn paste(harness: &mut Harness<'static, App>) {
 /// add notes. None of them acts on the clip behind the editor.
 #[test]
 fn the_edit_keys_act_on_the_picked_notes() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-keys");
     let mut harness = opened_notes(&dir, &[60, 64, 67]);
     take_notes(&mut harness, &[60, 64, 67]);
@@ -993,6 +1010,7 @@ fn the_edit_keys_act_on_the_picked_notes() {
 /// there, made from its notes nearest in pitch.
 #[test]
 fn copied_notes_are_pasted_at_the_time_selection() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-paste");
     let mut harness = opened(saved(&dir, &two_chords()));
     harness.get_by_label("Find notes").click();
@@ -1030,6 +1048,7 @@ fn copied_notes_are_pasted_at_the_time_selection() {
 /// picked, and the rows' menu pastes where it was opened.
 #[test]
 fn the_menus_copy_a_note_and_paste_it_where_they_were_opened() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-menu-clipboard");
     let mut harness = opened_notes(&dir, &[60, 64, 67]);
     take_notes(&mut harness, &[60, 64, 67]);
@@ -1093,6 +1112,7 @@ fn the_menus_copy_a_note_and_paste_it_where_they_were_opened() {
 /// and the clipboard buttons do what their keys do.
 #[test]
 fn the_header_has_the_piano_rolls_tools_and_clipboard_buttons() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = crate::temp_dir::TempDir::new("ui-notes-tools");
     let mut harness = opened_notes(&dir, &[60, 64, 67]);
     take_notes(&mut harness, &[60, 64, 67]);
@@ -1175,4 +1195,23 @@ fn the_header_has_the_piano_rolls_tools_and_clipboard_buttons() {
     harness.run();
     press(&mut harness, "Duplicate", "selection.duplicate");
     assert_eq!(added(&harness), [(67, 0.0), (67, 0.0)]);
+}
+
+#[test]
+fn replacing_a_selected_added_note_does_not_select_its_successor() {
+    let _analysis = suhina_test_support::analysis_guard();
+    let dir = crate::temp_dir::TempDir::new("ui-notes-replace");
+    let mut harness = opened_notes(&dir, &[60, 64, 67]);
+    take_notes(&mut harness, &[60, 64, 67]);
+    let center = harness.get_by_label("Chord note G3").rect().center();
+    drag_from_to(&mut harness, center, center);
+    clipboard(&mut harness, egui::Event::Copy);
+    paste(&mut harness);
+    assert_eq!(picked(&harness), [(0, Err(0))]);
+    let mut params = clip_address(&harness);
+    params["notes"] = json!([{"added":0,"remove":true},{"from":60,"semitones":2}]);
+    harness.state_mut().run(&Action::new("clip.setNotes", params));
+    harness.run();
+    assert_eq!(notes(&harness).unwrap_or_else(|| panic!("missing notes")).chords[0].added[0].from, 60);
+    assert!(picked(&harness).is_empty());
 }

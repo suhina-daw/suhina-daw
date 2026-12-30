@@ -78,6 +78,7 @@ fn edit_while_held(project: &Project, audio: &AudioPool, adopt: bool) -> Vec<f32
 
 #[test]
 fn sample_proposals_are_explicit_atomic_cancellable_and_tied_to_the_current_source() {
+    let _analysis = suhina_test_support::analysis_guard();
     let folder = super::temp_dir::TempDir::new("instrument-analysis");
     let path = folder.join("authored-a3.wav");
     let samples: Vec<_> =

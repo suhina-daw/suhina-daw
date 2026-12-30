@@ -129,6 +129,7 @@ fn audio_clip_from(project: &Project, track: TrackId, clip: &Clip) -> Option<Aud
     let ts = project.transport.time_signature;
     let bar_beats =
         if ts.denominator == 0 { 4.0 } else { f64::from(ts.numerator.max(1)) * 4.0 / f64::from(ts.denominator) };
+    let reversed = suhina_session::is_reversed(project, content.id);
     Some(AudioClip {
         address: json!({ "track": track.0 }),
         id: clip.id,
@@ -140,7 +141,11 @@ fn audio_clip_from(project: &Project, track: TrackId, clip: &Clip) -> Option<Aud
         bar_beats,
         name: content.name.clone(),
         others: Vec::new(),
-        notes: ClipNotes { content: Some(content.id), edits: suhina_session::NoteEdits::of(content) },
+        notes: ClipNotes {
+            content: Some(content.id),
+            edits: if reversed { None } else { suhina_session::NoteEdits::of(content) },
+            reversed,
+        },
     })
 }
 

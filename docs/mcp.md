@@ -746,7 +746,11 @@ is new, inside an existing folder of the root) or, without one, the folder of th
 file; a blank `folder` is refused, and so is a `Samples` or `Samples/Collected` in it that leads
 outside. `clip.reverse` writes its audio into `Reversed` beside the project's file, so that folder
 is below the write root, as is a `Reversed` that is already there; a project with no file is
-refused. Which parameters are places on disk is their type (`ParamType::Path`, with what the command
+refused. A command that renders edited notes needs the same grant for the project's folder
+and its `Note edits` folder, including an existing directory link. This applies to single
+commands and batch steps. A search or a take that only stores the notes needs no write grant.
+
+Which parameters are places on disk is their type (`ParamType::Path`, with what the command
 does with it: reads a file, files or a folder, writes one, a library item or place), and
 `confine()` checks every one by that type; the files commands write have each their own rule. A
 test gives every `Path` parameter a path outside the roots and fails when `confine()` lets it

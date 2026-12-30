@@ -124,8 +124,10 @@ note's partials.
       chord that moment lies in and is silent in the chords after it. Made longer, it is
       slowed in the last chord it rings in (step 9).
 
-At most 20 seconds from a strike are measured, mono or stereo; both channels of a stereo file
-are edited alike. The chords of a clip are edited one after the other, each in its own stretch,
+Each edit covers the measured range from its strike for up to 20 seconds. The pitch fit may
+start later or use only eight seconds. Its shorter span never shifts or trims the edit. The
+level and duration use the mean power of the channels, so a note heard only on the right
+can ring through the next strike. The chords of a clip are edited one after the other, each in its own stretch,
 a note that rings on in every chord it rings in; what a note made longer or an added note sounds
 past its chord's end is added over the chords after it.
 
@@ -146,8 +148,15 @@ All take the clip's address as the other `clip.*` commands do.
 | `clip.hearNote { chord?, key, semitones?, gain? }` | Plays the note found on `key` alone through the preview, for at most 1.5 seconds: where it is now, or `semitones` (−24 to 24) from where it was found, at `gain` (0 to 4; 1 when left out). What a move there would be heard as. It changes nothing and is no undo step; like any preview it needs an audio output. |
 | `clip.clearNotes { chord? }` | Forgets the clip's notes and plays its file as it was; with `chord`, forgets that chord alone. One undo step. |
 
-A search ends as cancelled when the clip's content or its audio is gone. A clip that plays one
-stream of a file with several is refused, as is a clip without audio.
+Note searches share the two analysis workers with sample instruments. A canceled search keeps
+its slot until the worker exits. Replacing the decoded source invalidates even a ready result.
+If the search reaches a limit, its message says where it stopped. The next strike after chord
+32 ends that chord and later material stays outside the replacement range.
+
+A clip without audio or with one stream of a multistream file is refused. Turn off Reverse
+before searching, editing or clearing. Reversing twice restores the edited recording and its
+notes. Relinking the playing file to a replacement clears the old notes. Collecting copies
+the original recording too and keeps the edits usable.
 
 ## What is kept
 
@@ -160,15 +169,22 @@ stream of a file with several is refused, as is a clip without audio.
   kept of that, and which notes ring into a chord is worked out from the chords as they are
   written; and for each note added to the chord the key of
   the note it is made from, its semitones from it, its gain, when it starts and its length, when
-  it has one. Clips that play the same content share the notes. A project file holds it from
+  it has one. Linked copies share the notes. An ordinary duplicate or a split placement keeps
+  its own changes from its first edit, including taking or clearing notes. A counter records
+  changes to the set of notes so the editor can discard a selection whose index now names a
+  different note. A project file holds it from
   version 35 ([format](suhina-format.md) › Versions). Data that does not read whole (another
   version, no chord or more than 32, chords that overlap or are out of order, more than 16 notes
   or 16 added notes in one, a key twice, an added note made from a key the chord has no note on,
   a value out of range, more than 256 KiB) is treated as no notes.
-- **The edited sound** is a 32-bit float stereo WAV file in the folder `Note edits` next to the
+- **The edited sound** is a 32-bit float WAV with the original channel count, in `Note edits` next to the
   project file, named after the clip's content (`<name> notes.wav`), and the content's audio region names that file.
   With no note edited the region names the file the notes were found in. Every edit writes a new
-  file, so undo finds the one before it. A project that is not saved yet has no folder to write
+  file after validation and the frozen-track check. Only active renders stay decoded. Undo and
+  redo load older renders from disk as needed. If a render is missing, the current sound and
+  the history step stay in place. Save As writes active decoded renders to the new project's
+  own `Note edits` folder. Use Collect and save to bring external originals along as well.
+  A project that is not saved yet has no folder to write
   to: the notes are found and taken, and the first edit asks for the project to be saved.
 - **While the project is open**, the session keeps what each single change to a note adds to
   the sound (step 7: the changes of two notes add up). A step that changes one note works out
@@ -204,8 +220,10 @@ The Notes tab of the audio editor shows the notes and edits them
 - A note an octave or a fifth from another shares many partials with it, and moving or silencing
   it leaves more of it behind, or takes more of the other, than for a third.
 - The strike's noise is not part of any note: it stays where it was, at the pitch it had.
-- Finding the notes without `keys` is a guess: a low note is sometimes missed and an octave above
-  a note is sometimes found with it.
+- A search without `keys` needs evidence of at least three partials, including the fundamental.
+  It can miss a lone sine tone or assign upper notes to a lower note's harmonic series. A user
+  can supply the keys to correct the list. That still leaves the problem of sharing overlapping
+  partials when editing the sound.
 - A found note's start cannot be changed.
 - A note let go early is faded, not damped: what the room and the other strings took of it
   before rings on.
@@ -218,8 +236,8 @@ The Notes tab of the audio editor shows the notes and edits them
   strike it still begins with the found note's attack.
 - After a project is opened again, the first edit of a note measures its chord again inside the
   command, and every chord the note rings in.
-- The path of the file the notes were found in is not rewritten when the project is saved to
-  another folder: the edited file still plays, and a further edit needs the file where it was.
+- Save As rewrites the original recording's relative path. The original must still be available
+  for further edits. Collect and save copies it into the project.
 - The files in `Note edits` that no clip plays any more are not removed.
 
 ## Sources

@@ -746,7 +746,11 @@ fn run_step(
     if let Some(why) = history_disk_refusal(projects, target, id) {
         return Err(why);
     }
-    let mut value = projects.execute_in(target, id, &params).map_err(String::from)?;
+    let mut value = projects
+        .execute_in_with_note_check(target, id, &params, &|folder| {
+            crate::confine::check_generated_folder(&workspace, folder)
+        })
+        .map_err(String::from)?;
     if let Some(audio_output) = play_active(projects, id, output)
         && let Some(object) = value.as_object_mut()
     {
@@ -971,6 +975,61 @@ mod refused_tests {
 #[cfg(test)]
 mod attached_files_tests {
     use super::*;
+
+    #[test]
+    fn implicit_note_writes_need_the_project_folder_and_its_destination() {
+        let dir = std::env::temp_dir().join(format!("suhina-note-grant-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let song = dir.join("song");
+        let other = dir.join("elsewhere");
+        std::fs::create_dir_all(&song).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../session/tests/data/struck-chord.wav");
+        let mut session = suhina_session::Session::new(suhina_session::blank_project());
+        session.execute("clip.addFiles", &json!({"paths":[file],"track":3,"start":0})).unwrap();
+        session.save(&song.join("song.suhina"), false).unwrap();
+        session.execute("clip.findNotes", &json!({"track":3,"index":0,"start":0,"end":2,"keys":[57,60,64]})).unwrap();
+        session.sync_note_search();
+        let mut projects = Projects::new();
+        let id = projects.add(session, None).unwrap();
+        let fixed = |root| Files::Fixed(Arc::new(Workspace::new(Some(&song), root).unwrap()));
+        let denied = fixed(Some(&other));
+        let clip = json!({"track":3,"index":0});
+        run_step(&mut projects, &denied, Some(id), false, "clip.takeNotes", Some(clip.clone())).unwrap();
+        let before = projects.get(id).unwrap().project().clone();
+        let edit = |projects: &mut Projects, files: &Files| {
+            run_step(
+                projects,
+                files,
+                Some(id),
+                false,
+                "clip.setNote",
+                Some(json!({"track":3,"index":0,"key":64,"gain":0})),
+            )
+        };
+        let no_writes = Files::Fixed(Arc::new(Workspace::attached(Some(&song), &[]).with_write_folders(false, &[])));
+        let folder = song.join("Note edits");
+        for files in [&denied, &fixed(None), &no_writes] {
+            assert!(edit(&mut projects, files).is_err());
+            assert!(!folder.exists());
+            let session = projects.get(id).unwrap();
+            assert_eq!(session.project(), &before);
+            assert_eq!(session.audio().files.len(), 1);
+        }
+        let allowed = fixed(Some(&song));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&other, &folder).unwrap();
+            assert!(edit(&mut projects, &allowed).is_err());
+            assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
+            std::fs::remove_file(&folder).unwrap();
+        }
+        edit(&mut projects, &allowed).unwrap();
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        projects.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(projects.get(id).unwrap().project(), &before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn an_attached_agent_writes_in_the_projects_folder_and_reads_the_library_too() {

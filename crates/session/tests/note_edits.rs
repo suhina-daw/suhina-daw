@@ -115,6 +115,7 @@ fn render_of(session: &Session, strings: &[(u8, f64, f64)]) -> Vec<f32> {
 
 #[test]
 fn a_chords_note_is_found_taken_moved_and_played() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = TempDir::new("note-edits-move");
     let mut session = session_with(&dir, &chord_file(&dir, "chord.wav", &[60, 64, 67]), true);
     let source = file(&session);
@@ -200,6 +201,7 @@ fn a_chords_note_is_found_taken_moved_and_played() {
 
 #[test]
 fn found_notes_are_saved_and_edited_again_in_the_opened_project() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = TempDir::new("note-edits-save");
     let mut session = session_with(&dir, &chord_file(&dir, "chord.wav", &[57, 60, 64]), true);
     let source = file(&session);
@@ -217,13 +219,16 @@ fn found_notes_are_saved_and_edited_again_in_the_opened_project() {
     assert!(missed.is_empty(), "{missed:?}");
     opened.set_audio(audio);
     assert!(!opened.audio().files.contains_key(&source));
-    assert_eq!(notes(&opened).unwrap(), saved);
+    let reopened = notes(&opened).unwrap();
+    assert_eq!(reopened.chords, saved.chords);
+    assert_eq!(reopened.source, "chord.wav");
+    assert_eq!(reopened.source_absolute.as_deref(), Some(source.as_str()));
     assert!(opened.note_search_view().is_none());
     let major = render_of(&opened, &[(57, 0.0, 1.0), (60, 1.0, 1.0), (64, 0.0, 1.0)]);
     assert!(sdr(&major, &render(&opened)) > MOVED_DB, "{} dB", sdr(&major, &render(&opened)));
 
     run(&mut opened, "clip.setNote", with(json!({ "key": 60, "semitones": 0 }))).unwrap();
-    assert_eq!(file(&opened), source);
+    assert_eq!(file(&opened), reopened.source);
     let minor = render_of(&opened, &[(57, 0.0, 1.0), (60, 0.0, 1.0), (64, 0.0, 1.0)]);
     assert!(sdr(&minor, &render(&opened)) > 60.0, "the file as it was: {} dB", sdr(&minor, &render(&opened)));
     run(&mut opened, "clip.setNote", with(json!({ "key": 60, "gain": 0 }))).unwrap();
@@ -233,6 +238,7 @@ fn found_notes_are_saved_and_edited_again_in_the_opened_project() {
 
 #[test]
 fn notes_are_found_without_being_told_the_keys() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = TempDir::new("note-edits-found");
     let mut session = session_with(&dir, &chord_file(&dir, "string.wav", &[57]), true);
     run(&mut session, "clip.findNotes", with(json!({ "start": 0.0, "end": SECONDS }))).unwrap();
@@ -246,6 +252,7 @@ fn notes_are_found_without_being_told_the_keys() {
 
 #[test]
 fn a_cancelled_search_and_a_clip_that_is_gone_take_nothing() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = TempDir::new("note-edits-cancel");
     let mut session = session_with(&dir, &chord_file(&dir, "chord.wav", &[60, 67]), true);
     let untouched = session.project().clone();
@@ -275,6 +282,7 @@ fn a_cancelled_search_and_a_clip_that_is_gone_take_nothing() {
 
 #[test]
 fn what_cannot_be_found_or_edited_is_refused_and_changes_nothing() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = TempDir::new("note-edits-refused");
     // The project is not saved: notes are found and taken, and no edit has a folder to go to.
     let mut session = session_with(&dir, &chord_file(&dir, "chord.wav", &[60, 67]), false);
@@ -344,6 +352,7 @@ fn what_cannot_be_found_or_edited_is_refused_and_changes_nothing() {
 
 #[test]
 fn notes_that_do_not_read_whole_are_no_notes() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = TempDir::new("note-edits-malformed");
     let session = session_with(&dir, &chord_file(&dir, "chord.wav", &[60, 67]), false);
     let note = |key: Value| json!([key, 261.6, 0.0003, 0.2, 1.5, 0.0, 1.0, null]);
@@ -556,6 +565,7 @@ fn render_as(session: &Session, samples: &[f32]) -> Vec<f32> {
 
 #[test]
 fn a_loops_strikes_are_chords_of_their_own() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = TempDir::new("note-edits-loop");
     let path = dir.join("loop.wav");
     write_wav(&path, RATE, 1, WavFormat::Float32, &three_chords(None));
@@ -657,6 +667,7 @@ fn closer(expected: &[f32], tried: &[f32], before: &[f32], (from, to): (f64, f64
 
 #[test]
 fn a_note_rings_on_under_the_chords_struck_after_it() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = TempDir::new("note-edits-rings");
     let mut session = loop_session(&dir);
     let before = render(&session);
@@ -747,6 +758,7 @@ fn quick_chords(silent: Option<(usize, u8)>) -> Vec<f32> {
 
 #[test]
 fn chords_struck_quickly_have_notes_that_sound() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = TempDir::new("note-edits-quick");
     let path = dir.join("quick.wav");
     write_wav(&path, RATE, 1, WavFormat::Float32, &quick_chords(None));
@@ -779,6 +791,7 @@ fn chords_struck_quickly_have_notes_that_sound() {
 
 #[test]
 fn a_note_made_shorter_is_let_go_early() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = TempDir::new("note-edits-length");
     let mut session = session_with(&dir, &chord_file(&dir, "chord.wav", &[57, 60, 64]), true);
     let source = file(&session);
@@ -860,6 +873,7 @@ fn difference(a: &[f32], b: &[f32]) -> Vec<f32> {
 
 #[test]
 fn a_note_made_longer_sounds_on_where_it_was_silent() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = TempDir::new("note-edits-longer");
     let mut session = session_with(&dir, &damped_chord_file(&dir), true);
     let source = file(&session);
@@ -898,13 +912,16 @@ fn a_note_made_longer_sounds_on_where_it_was_silent() {
     assert_eq!(notes(&session).unwrap().chords[0].notes[1].length, Some(1.2));
     session.save(&dir.join("song.suhina"), false).unwrap();
     let (opened, _) = Session::open(&dir.join("song.suhina")).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(notes(&opened), notes(&session));
+    let mut expected = notes(&session).unwrap();
+    expected.source = "damped.wav".into();
+    assert_eq!(notes(&opened), Some(expected));
     run(&mut session, "clip.setNote", with(json!({ "key": 60, "length": found.seconds }))).unwrap();
     assert_eq!((notes(&session).unwrap().chords[0].notes[1].length, file(&session)), (None, source));
 }
 
 #[test]
 fn a_note_is_added_changed_and_removed() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = TempDir::new("note-edits-added");
     let mut session = session_with(&dir, &chord_file(&dir, "chord.wav", &[57, 60, 64]), true);
     let source = file(&session);
@@ -949,7 +966,9 @@ fn a_note_is_added_changed_and_removed() {
     // Saved and opened again, it is still there.
     session.save(&dir.join("song.suhina"), false).unwrap();
     let (opened, _) = Session::open(&dir.join("song.suhina")).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(notes(&opened), notes(&session));
+    let mut expected = notes(&session).unwrap();
+    expected.source = "chord.wav".into();
+    assert_eq!(notes(&opened), Some(expected));
 
     // Several notes changed as one step: a found one muted, one moved, a second note added
     // before and the first removed. One undo takes all of it back.
@@ -983,6 +1002,7 @@ fn a_note_is_added_changed_and_removed() {
 
 #[test]
 fn notes_are_added_with_others_changed_as_one_step() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = TempDir::new("note-edits-added-many");
     let mut session = session_with(&dir, &chord_file(&dir, "chord.wav", &[57, 60, 64]), true);
     find(&mut session, &[57, 60, 64]);
@@ -1051,6 +1071,7 @@ fn notes_are_added_with_others_changed_as_one_step() {
 
 #[test]
 fn a_note_is_heard_through_the_preview_and_changes_nothing() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = TempDir::new("note-edits-heard");
     let path = chord_file(&dir, "chord.wav", &[57, 60, 64]);
     let mut session = session_with(&dir, &path, true);
@@ -1096,6 +1117,7 @@ fn a_note_is_heard_through_the_preview_and_changes_nothing() {
 
 #[test]
 fn notes_changed_one_after_the_other_sound_as_changed_together() {
+    let _analysis = suhina_test_support::analysis_guard();
     let keys = [57, 60, 64];
     let made = |together: bool| {
         let dir = TempDir::new(if together { "note-edits-together" } else { "note-edits-in-turn" });
@@ -1122,6 +1144,7 @@ fn notes_changed_one_after_the_other_sound_as_changed_together() {
 
 #[test]
 fn added_notes_and_group_changes_that_make_no_sense_are_refused() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = TempDir::new("note-edits-added-refused");
     let mut session = session_with(&dir, &chord_file(&dir, "chord.wav", &[60, 67]), true);
     for (id, params) in [
@@ -1197,6 +1220,7 @@ fn added_notes_and_group_changes_that_make_no_sense_are_refused() {
 
 #[test]
 fn added_notes_stay_through_a_search_while_their_note_is_found() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = TempDir::new("note-edits-added-search");
     let mut session = session_with(&dir, &chord_file(&dir, "chord.wav", &[57, 60, 64]), true);
     find(&mut session, &[57, 60, 64]);
@@ -1219,6 +1243,7 @@ fn added_notes_stay_through_a_search_while_their_note_is_found() {
 /// `SUHINA_BLESS=1` writes it anew.
 #[test]
 fn the_chord_file_to_try_it_with_has_its_three_notes_found() {
+    let _analysis = suhina_test_support::analysis_guard();
     const LENGTH: f64 = 3.0;
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/struck-chord.wav");
     if suhina_test_support::blessing() {
@@ -1240,6 +1265,7 @@ fn the_chord_file_to_try_it_with_has_its_three_notes_found() {
 /// between them damped at half a second. `SUHINA_BLESS=1` writes it anew.
 #[test]
 fn the_damped_file_to_try_it_with_has_a_note_to_make_longer() {
+    let _analysis = suhina_test_support::analysis_guard();
     let dir = TempDir::new("note-edits-damped-to-try");
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/damped-chord.wav");
     if suhina_test_support::blessing() {
@@ -1265,6 +1291,7 @@ fn the_damped_file_to_try_it_with_has_a_note_to_make_longer() {
 /// anew.
 #[test]
 fn the_loop_file_to_try_it_with_has_its_three_chords_found() {
+    let _analysis = suhina_test_support::analysis_guard();
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/struck-loop.wav");
     if suhina_test_support::blessing() {
         write_wav(&path, RATE, 1, WavFormat::Int16, &three_chords(None));
@@ -1279,4 +1306,150 @@ fn the_loop_file_to_try_it_with_has_its_three_chords_found() {
     run(&mut session, "clip.takeNotes", clip()).unwrap();
     run(&mut session, "clip.setNote", with(json!({ "chord": 1, "key": 59, "length": 0.4 }))).unwrap();
     assert_eq!(notes(&session).unwrap().notes().count(), 9);
+}
+
+fn taken(dir: &Path) -> Session {
+    let mut session = session_with(dir, &chord_file(dir, "chord.wav", &[60, 64]), true);
+    find(&mut session, &[60, 64]);
+    run(&mut session, "clip.takeNotes", clip()).unwrap();
+    session
+}
+
+#[test]
+fn edits_and_clears_are_shared_only_by_linked_copies() {
+    let _analysis = suhina_test_support::analysis_guard();
+    let dir = TempDir::new("note-edits-copies");
+    let id = |session: &Session, i: usize| {
+        session.project().arrangement.lanes.iter().find(|l| l.track == Some(suhina_model::TrackId(3))).unwrap().clips[i]
+            .content
+    };
+    for mode in ["ordinary", "linked", "split"] {
+        let linked = mode == "linked";
+        let sub = dir.join(mode);
+        std::fs::create_dir(&sub).unwrap();
+        let mut session = taken(&sub);
+        if mode == "split" {
+            run(&mut session, "clip.split", with(json!({"at": 1.0}))).unwrap();
+        } else {
+            run(&mut session, "clip.duplicate", json!({"clips": [clip()], "linked": linked})).unwrap();
+        }
+        let shared = session.project().clone();
+        run(&mut session, "clip.setNote", with(json!({"index":1, "key":64, "gain":0}))).unwrap();
+        assert_eq!(id(&session, 0) == id(&session, 1), linked);
+        let gain = |i| session.note_edits(id(&session, i)).unwrap().chords[0].notes[1].gain;
+        assert_eq!(gain(1), 0.0);
+        assert_eq!(gain(0), if linked { 0.0 } else { 1.0 });
+        run(&mut session, "edit.undo", json!({})).unwrap();
+        assert_eq!(session.project(), &shared);
+        run(&mut session, "clip.clearNotes", with(json!({"index":1}))).unwrap();
+        assert!(session.note_edits(id(&session, 1)).is_none());
+        assert_eq!(session.note_edits(id(&session, 0)).is_none(), linked);
+    }
+}
+
+#[test]
+fn old_renders_leave_memory_and_undo_reloads_them_without_losing_a_step() {
+    let _analysis = suhina_test_support::analysis_guard();
+    let dir = TempDir::new("note-edits-history");
+    let mut session = taken(&dir);
+    let mut paths = Vec::new();
+    for shift in 1..=4 {
+        run(&mut session, "clip.setNote", with(json!({"key":64,"semitones":shift}))).unwrap();
+        let path = file(&session);
+        assert_eq!(session.audio().files[&path].channels, 1);
+        assert_eq!(session.audio().files.len(), 2);
+        paths.push(path);
+    }
+    let before = render(&session);
+    let moved = dir.join("moved.wav");
+    std::fs::rename(&paths[2], &moved).unwrap();
+    assert!(session.execute("edit.undo", &json!({})).is_err());
+    assert_eq!(file(&session), paths[3]);
+    std::fs::rename(&moved, &paths[2]).unwrap();
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(file(&session), paths[2]);
+    assert!(session.audio().files.contains_key(&paths[2]));
+    assert_eq!(session.audio().files.len(), 2);
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(render(&session), before);
+    assert_eq!(session.audio().files.len(), 2);
+}
+
+#[test]
+fn frozen_and_reversed_clips_cannot_publish_edits_or_restore_the_forward_file() {
+    let _analysis = suhina_test_support::analysis_guard();
+    let dir = TempDir::new("note-edits-locks");
+    let mut session = taken(&dir);
+    let edit = with(json!({"key":64,"gain":0}));
+    run(&mut session, "track.freeze", json!({"track":3})).unwrap();
+    let count = session.audio().files.len();
+    assert!(session.execute("clip.setNote", &edit).is_err());
+    assert_eq!(session.audio().files.len(), count);
+    assert!(!dir.join("Note edits").exists());
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    run(&mut session, "clip.setNote", edit.clone()).unwrap();
+    let forward = render(&session);
+    let path = file(&session);
+    run(&mut session, "clip.reverse", clip()).unwrap();
+    assert!(!session.audio().files.contains_key(&path));
+    let reversed = session.project().clone();
+    assert!(session.execute("clip.clearNotes", &clip()).is_err());
+    assert!(session.execute("clip.setNote", &with(json!({"key":64,"gain":1}))).is_err());
+    assert_eq!(session.project(), &reversed);
+    run(&mut session, "clip.reverse", clip()).unwrap();
+    assert_eq!(render(&session), forward);
+    assert!(session.audio().files.contains_key(&path));
+    run(&mut session, "clip.clearNotes", clip()).unwrap();
+    // Reverse retains earlier, unplaced contents. Check the actual clip.
+    let placed = session.project().all_clips().next().unwrap();
+    assert!(session.note_edits(placed.content).is_none());
+    assert!(!session.audio().files.contains_key(&path));
+}
+
+#[test]
+fn saving_elsewhere_collecting_and_relinking_keep_the_right_recording() {
+    let _analysis = suhina_test_support::analysis_guard();
+    let dir = TempDir::new("note-edits-move-folder");
+    let original = dir.join("original");
+    let copy = dir.join("copy");
+    std::fs::create_dir(&original).unwrap();
+    std::fs::create_dir(&copy).unwrap();
+    let mut session = taken(&original);
+    run(&mut session, "clip.setNote", with(json!({"key":64,"gain":0}))).unwrap();
+    let before = render(&session);
+    let from = file(&session);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&original, copy.join("Note edits")).unwrap();
+        assert!(session.save(&copy.join("copy.suhina"), false).is_err());
+        assert_eq!(file(&session), from);
+        std::fs::remove_file(copy.join("Note edits")).unwrap();
+    }
+    session.save(&copy.join("copy.suhina"), false).unwrap();
+    let to = file(&session);
+    assert_eq!(Path::new(&to).parent(), Some(copy.join("Note edits").as_path()));
+    assert_eq!(std::fs::read(from).unwrap(), std::fs::read(&to).unwrap());
+    assert_eq!(render(&session), before);
+    assert!(session.loaded_audio_paths().contains(&original.join("chord.wav")));
+    run(&mut session, "project.collect", json!({})).unwrap();
+    let collected = copy.join("Samples/Collected/chord.wav");
+    assert_eq!(std::fs::read(&collected).unwrap(), std::fs::read(original.join("chord.wav")).unwrap());
+    assert_eq!(Path::new(&notes(&session).unwrap().source), collected);
+    session.save(&copy.join("copy.suhina"), false).unwrap();
+    std::fs::rename(&original, dir.join("moved")).unwrap();
+    let (mut opened, warnings) = Session::open(&copy.join("copy.suhina")).unwrap();
+    assert!(warnings.is_empty());
+    let (pool, missed) = suhina_media::load_project_audio(opened.project(), &copy);
+    assert!(missed.is_empty());
+    opened.set_audio(pool);
+    assert_eq!(render(&opened), before);
+    run(&mut opened, "clip.setNote", with(json!({"key":60,"semitones":1}))).unwrap();
+    let replacement = chord_file(&copy, "other.wav", &[55]);
+    let playing = file(&opened);
+    run(&mut opened, "project.relinkFiles", json!({"files":[playing],"to":[replacement]})).unwrap();
+    assert!(notes(&opened).is_none());
+    assert!(opened.execute("clip.setNote", &with(json!({"key":60,"gain":0}))).is_err());
+    assert_eq!(Path::new(&file(&opened)), replacement);
+    run(&mut opened, "edit.undo", json!({})).unwrap();
+    assert!(notes(&opened).is_some());
 }

@@ -15,8 +15,9 @@
 //! A search without keys splits its range at the strikes in it, and each stretch from a strike
 //! to the next is a chord of its own, measured and edited apart from the others.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
@@ -187,6 +188,8 @@ impl Chord {
 /// The chords found in an audio clip's file, in the order they are struck, with their edits.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NoteEdits {
+    /// Changes when a search or a structural edit can give a note index a new meaning.
+    pub membership: u64,
     /// The pool key of the file the notes were found in, and its absolute path if it had one.
     pub source: String,
     pub source_absolute: Option<String>,
@@ -262,6 +265,7 @@ impl NoteEdits {
             chords.push(Chord { start, end, notes, added });
         }
         Some(Self {
+            membership: value.get("membership").and_then(Value::as_u64).unwrap_or_default(),
             source: value.get("source")?.as_str()?.to_owned(),
             source_absolute: value.get("absolute").and_then(Value::as_str).map(str::to_owned),
             chords,
@@ -291,6 +295,7 @@ impl NoteEdits {
             .collect();
         let value = json!({
             "version": VERSION,
+            "membership": self.membership,
             "source": self.source,
             "absolute": self.source_absolute,
             "chords": chords,
@@ -304,6 +309,16 @@ impl NoteEdits {
 
     fn json(&self) -> Value {
         json!({ "source": self.source, "chords": self.chords.iter().map(Chord::json).collect::<Vec<_>>() })
+    }
+
+    /// A collected copy is the same recording. Keep the edits and change only their source.
+    pub(crate) fn collected(mut self, content: &mut ClipContent, key: &str) -> Result<(), CommandError> {
+        self.source = key.to_owned();
+        self.source_absolute = Some(key.to_owned());
+        let data = self.encoded()?;
+        clear(content);
+        content.extensions.0.push(Extension { format: "suhina".into(), key: EXTENSION.into(), data });
+        Ok(())
     }
 
     /// Every note of every chord.
@@ -379,7 +394,7 @@ fn edit_in(note: &AudioNote, since: f64, here: f64, through: bool) -> Option<Edi
     (edit.semitones != 0.0 || edit.gain != 1.0 || edit.length.is_some()).then_some(edit)
 }
 
-fn clear(content: &mut ClipContent) {
+pub(crate) fn clear(content: &mut ClipContent) {
     content.extensions.0.retain(|e| !(e.format == "suhina" && e.key == EXTENSION));
 }
 
@@ -408,6 +423,11 @@ pub struct NoteSearchView {
 pub(crate) struct Search {
     job: Option<Job>,
     found: Option<Found>,
+    /// A command can still fail validation (for example on a frozen track). Keep its
+    /// output in memory until the edit has passed the project and caller checks.
+    pub(crate) pending: Option<(PathBuf, AudioData)>,
+    /// Only files we created may be evicted and loaded again on undo or paste.
+    renders: HashSet<String>,
     /// The audio the measured chords were measured in, and the chords: what an edit is made with.
     measured: Option<(Arc<AudioData>, Vec<Measured>)>,
     /// What single changes to notes of those chords do to the sound, latest last: a change made
@@ -488,6 +508,8 @@ struct Job {
     id: u64,
     content: ContentId,
     source: String,
+    /// Avoid parsing the notes again on every frame of the same rendered clip.
+    checked_file: String,
     pcm: Arc<AudioData>,
     cancel: Arc<AtomicBool>,
     progress: Arc<[AtomicUsize; 2]>,
@@ -553,7 +575,7 @@ fn fitted(
     known: Option<Arc<Report>>,
     progress: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Result<Arc<Report>, String> {
-    match known.filter(|report| report.range == *frames) {
+    match known {
         Some(report) => Ok(report),
         None => modal::fit(&pcm.samples, pcm.sample_rate, pcm.channels, frames.clone(), REFERENCE_KEY, &mut *progress)
             .map(Arc::new)
@@ -563,14 +585,19 @@ fn fitted(
 
 /// The notes the chord `report` is the fit of is split into: those of `notes`, else those
 /// struck where it starts.
-fn struck(pcm: &AudioData, report: &Report, notes: Option<Notes>) -> Result<Vec<SourceNote>, String> {
+fn struck(
+    pcm: &AudioData,
+    report: &Report,
+    frames: &Range<usize>,
+    notes: Option<Notes>,
+) -> Result<Vec<SourceNote>, String> {
     let notes = match notes {
         Some(Notes::Keys(keys)) => chord_edit::notes_from_keys(report, &keys),
         Some(Notes::Fitted(notes)) => notes,
         None => {
             // The notes struck where the chord starts; in a stretch nothing is struck in (a
             // selection inside a ringing chord), the notes the fit tells apart.
-            let struck = chord_edit::struck_notes(&pcm.samples, pcm.sample_rate, pcm.channels, report.range.clone())
+            let struck = chord_edit::struck_notes(&pcm.samples, pcm.sample_rate, pcm.channels, frames.clone())
                 .map_err(|e| e.to_string())?;
             let found = if struck.is_empty() { report.source_notes.clone() } else { struck };
             found.into_iter().take(MAX_NOTES).collect()
@@ -584,7 +611,13 @@ fn struck(pcm: &AudioData, report: &Report, notes: Option<Notes>) -> Result<Vec<
 
 /// The chord `report` is the fit of measured with its `notes` and the notes that ring on into
 /// it; how long each of those sounds on is told to the result afterwards.
-fn analyzed(pcm: &AudioData, report: &Report, notes: &[SourceNote], rung: &[Rung]) -> Result<Analysis, String> {
+fn analyzed(
+    pcm: &AudioData,
+    report: &Report,
+    frames: &Range<usize>,
+    notes: &[SourceNote],
+    rung: &[Rung],
+) -> Result<Analysis, String> {
     let ringing: Vec<chord_edit::Ringing> = rung
         .iter()
         .map(|rung| chord_edit::Ringing {
@@ -592,7 +625,7 @@ fn analyzed(pcm: &AudioData, report: &Report, notes: &[SourceNote], rung: &[Rung
             since: rung.since,
         })
         .collect();
-    chord_edit::analyze_with(&pcm.samples, pcm.sample_rate, pcm.channels, report, notes, &ringing)
+    chord_edit::analyze_range(&pcm.samples, pcm.sample_rate, pcm.channels, report, frames.clone(), notes, &ringing)
         .map_err(|e| e.to_string())
 }
 
@@ -616,7 +649,7 @@ enum Notes {
 /// the end of the range. Strikes are told apart when they are at least [`STRIKE_GAP`] from each
 /// other; a chord is measured for at most [`MAX_SECONDS`], and at most [`MAX_CHORDS`] are told
 /// apart.
-fn chords_in(pcm: &AudioData, asked: Range<usize>) -> Vec<Range<usize>> {
+fn chords_in(pcm: &AudioData, asked: &mut Range<usize>) -> Vec<Range<usize>> {
     let rate = f64::from(pcm.sample_rate);
     let first = chord_edit::strike(&pcm.samples, pcm.sample_rate, pcm.channels, asked.clone());
     let (gap, lead) = ((STRIKE_GAP * rate) as usize, pcm.sample_rate as usize / 500);
@@ -627,7 +660,13 @@ fn chords_in(pcm: &AudioData, asked: Range<usize>) -> Vec<Range<usize>> {
     for strike in later {
         let at = strike.saturating_sub(lead);
         let last = bounds.last().copied().unwrap_or(first);
-        if bounds.len() < MAX_CHORDS && at >= last + gap.max(least) && at + least <= asked.end {
+        if at >= last + gap.max(least) && at + least <= asked.end {
+            // Strike 33 ends chord 32. Never edit it as part of the preceding chord
+            // or replace existing notes in the unsearched remainder.
+            if bounds.len() == MAX_CHORDS {
+                asked.end = at;
+                break;
+            }
             bounds.push(at);
         }
     }
@@ -681,15 +720,39 @@ impl Session {
     /// Takes a finished search's result, and ends one whose clip or audio is gone.
     pub fn refresh_note_search(&mut self) {
         let Some(job) = &mut self.note_search.job else { return };
-        if job.phase != SearchPhase::Running {
+        // Ready proposals survive deleting and undoing a clip, but never a replacement
+        // of the decoded source or a relink of the same content to a different file.
+        if matches!(job.phase, SearchPhase::Running | SearchPhase::Ready) {
+            let current = self.audio.pool.files.get(&job.source).is_some_and(|audio| Arc::ptr_eq(audio, &job.pcm));
+            let same = match self.project.content(job.content) {
+                None => job.phase == SearchPhase::Ready,
+                Some(content) => crate::audio_timing::region(&self.project, job.content).is_some_and(|region| {
+                    let file = region.pool_key();
+                    if file == job.checked_file {
+                        return true;
+                    }
+                    if file == job.source || NoteEdits::of(content).is_some_and(|edits| edits.source == job.source) {
+                        job.checked_file = file.into_owned();
+                        return true;
+                    }
+                    false
+                }),
+            };
+            if !current || !same {
+                job.cancel.store(true, Ordering::Release);
+                job.phase = SearchPhase::Cancelled;
+                job.message = Some("the clip or its audio changed".into());
+                self.note_search.found = None;
+            }
+        }
+        // A cancelled worker still owns its slot until it signals completion.
+        if job.phase == SearchPhase::Cancelled {
+            if !matches!(job.receiver.as_ref().map(mpsc::Receiver::try_recv), Some(Err(mpsc::TryRecvError::Empty))) {
+                job.receiver = None;
+            }
             return;
         }
-        let current = self.audio.pool.files.get(&job.source).is_some_and(|audio| Arc::ptr_eq(audio, &job.pcm));
-        if !current || self.project.content(job.content).is_none() {
-            job.cancel.store(true, Ordering::Release);
-            job.receiver = None;
-            job.phase = SearchPhase::Cancelled;
-            job.message = Some("the clip or its audio changed".into());
+        if job.phase != SearchPhase::Running {
             return;
         }
         match job.receiver.as_ref().map(mpsc::Receiver::try_recv) {
@@ -734,7 +797,6 @@ impl Session {
     /// no frame to come back on.
     pub fn sync_note_search(&mut self) {
         if let Some(job) = &mut self.note_search.job
-            && job.phase == SearchPhase::Running
             && let Some(receiver) = job.receiver.take()
         {
             let (send, kept) = mpsc::sync_channel(1);
@@ -754,7 +816,11 @@ impl Session {
 
 /// The audio of the file notes were found in: from the pool, else read now (a project opened
 /// again plays the edited file, so nothing has loaded the one behind it).
-fn source_audio(session: &mut Session, source: &str, absolute: Option<&str>) -> Result<Arc<AudioData>, CommandError> {
+pub(crate) fn source_audio(
+    session: &mut Session,
+    source: &str,
+    absolute: Option<&str>,
+) -> Result<Arc<AudioData>, CommandError> {
     if let Some(pcm) = session.audio.pool.files.get(source) {
         return Ok(pcm.clone());
     }
@@ -771,6 +837,9 @@ fn source_audio(session: &mut Session, source: &str, absolute: Option<&str>) -> 
 
 fn content_of(session: &Session, params: &Value) -> Result<ContentId, CommandError> {
     let (_, content, _) = crate::notes::locate(&session.project, params)?;
+    if crate::reverse::is_reversed(&session.project, content) {
+        return Err("turn off Reverse before editing the notes of this clip".into());
+    }
     match crate::audio_timing::region(&session.project, content) {
         Some(region) if region.stream.is_none() => Ok(content),
         Some(_) => Err("notes are not found in one stream of a file with several".into()),
@@ -782,7 +851,7 @@ fn content_of(session: &Session, params: &Value) -> Result<ContentId, CommandErr
 /// or with `keys` for those notes in the one chord the range holds.
 pub(crate) fn find(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     session.refresh_note_search();
-    if session.note_search.job.as_ref().is_some_and(|job| job.phase == SearchPhase::Running) {
+    if session.note_search.job.as_ref().is_some_and(|job| job.receiver.is_some()) {
         return Err("the previous note search is still running".into());
     }
     let content = content_of(session, params)?;
@@ -799,6 +868,7 @@ pub(crate) fn find(session: &mut Session, params: &Value) -> Result<Value, Comma
             .map(|region| (region.pool_key().into_owned(), region.absolute_file.clone()))
             .ok_or("the clip is missing")?,
     };
+    let permit = crate::instrument_analysis::Permit::acquire()?;
     let pcm = source_audio(session, &source, absolute.as_deref())?;
     let rate = f64::from(pcm.sample_rate);
     let seconds = pcm.frames() as f64 / rate;
@@ -809,14 +879,22 @@ pub(crate) fn find(session: &mut Session, params: &Value) -> Result<Value, Comma
         .into());
     }
     // One chord is measured for so long, and so much is split into chords.
+    let requested = end;
     let end = end.min(start + if keys.is_some() { MAX_SECONDS } else { MAX_RANGE_SECONDS });
-    let asked = (start * rate).round() as usize..((end * rate).round() as usize).min(pcm.frames());
+    let mut asked = (start * rate).round() as usize..((end * rate).round() as usize).min(pcm.frames());
     let pieces = match &keys {
         Some(_) => {
             let struck = chord_edit::strike(&pcm.samples, pcm.sample_rate, pcm.channels, asked.clone());
             std::iter::once(struck..asked.end).collect()
         }
-        None => chords_in(&pcm, asked.clone()),
+        None => chords_in(&pcm, &mut asked),
+    };
+    let limit = if asked.end < (end * rate).round() as usize {
+        Some(format!("Stopped at {MAX_CHORDS} chords ({:.2} s)", asked.end as f64 / rate))
+    } else if end < requested {
+        Some(format!("Searched only the first {:.0} seconds", end - start))
+    } else {
+        None
     };
     // The fit of the same range is kept: a search with other keys only shares it out again.
     let pieces: Vec<(Range<usize>, Option<Arc<Report>>)> = pieces
@@ -853,136 +931,133 @@ pub(crate) fn find(session: &mut Session, params: &Value) -> Result<Value, Comma
     let (send, receiver) = mpsc::sync_channel(1);
     let (worker_cancel, worker_progress) = (cancel.clone(), progress.clone());
     let (worker_pcm, worker_source) = (pcm.clone(), source.clone());
-    // Dropping the handle detaches the worker: nothing joins it, the channel says it is done.
+    let measure = move || -> Result<Found, String> {
+        let whole = pieces.len().max(1) * PROGRESS_STEPS;
+        let pcm = worker_pcm;
+        let rate = f64::from(pcm.sample_rate);
+        // The clip's chords as far as they are known, in the order they are struck: those
+        // before the range, then each chord found.
+        let mut chords = before;
+        let first = chords.len();
+        // The notes struck in this search: how far each fell by the end of the last chord it
+        // was followed through, in dB.
+        let mut fallen: HashMap<(usize, u8), f64> = HashMap::new();
+        let mut measured: Vec<(Range<usize>, Arc<Report>, Analysis)> = Vec::new();
+        let mut failed: Option<String> = None;
+        let cancelled = || worker_cancel.load(Ordering::Acquire);
+        for (index, (frames, known)) in pieces.into_iter().enumerate() {
+            let mut progress = |done: usize, total: usize| -> bool {
+                if let Some(part) = (done.min(total) * PROGRESS_STEPS).checked_div(total) {
+                    worker_progress[1].store(whole, Ordering::Release);
+                    worker_progress[0].store(index * PROGRESS_STEPS + part, Ordering::Release);
+                }
+                !worker_cancel.load(Ordering::Acquire)
+            };
+            let at = chords.len();
+            let mut measure = || -> Result<(Arc<Report>, Analysis), String> {
+                let report = fitted(&pcm, &frames, known.clone(), &mut progress)?;
+                let notes = struck(&pcm, &report, &frames, keys.clone().map(Notes::Keys))?;
+                if cancelled() {
+                    return Err(CANCELLED.into());
+                }
+                // The chord as far as it is known: its notes say what does not ring into it.
+                let note = |n: &SourceNote| AudioNote {
+                    key: n.key,
+                    f0_hz: n.f0_hz,
+                    inharmonicity: n.inharmonicity,
+                    level: 0.0,
+                    seconds: 0.0,
+                    semitones: 0.0,
+                    gain: 1.0,
+                    length: None,
+                };
+                let (start, end) = (frames.start as f64 / rate, frames.end as f64 / rate);
+                chords.push(Chord { start, end, notes: notes.iter().map(note).collect(), added: Vec::new() });
+                let rung = rings_into(&chords, at);
+                let analysis = analyzed(&pcm, &report, &frames, &notes, &rung)?;
+                follow(&mut chords, at, &analysis, &rung, &mut fallen, true)?;
+                Ok((report, analysis))
+            };
+            match measure() {
+                Ok((report, analysis)) => measured.push((frames, report, analysis)),
+                // A stretch without notes is left out; the search goes on with the next.
+                Err(message) => {
+                    chords.truncate(at);
+                    failed = failed.or(Some(message));
+                }
+            }
+            if cancelled() {
+                return Err(CANCELLED.into());
+            }
+        }
+        // The chords the clip keeps after the range, for as long as a note found rings on
+        // into them: measured as they are, with that note among theirs.
+        let found = chords.len();
+        for (chord, known) in after {
+            let at = chords.len();
+            let frames = chord.frames(pcm.sample_rate);
+            let own: Vec<SourceNote> = chord
+                .notes
+                .iter()
+                .map(|n| SourceNote { key: n.key, f0_hz: n.f0_hz, inharmonicity: n.inharmonicity })
+                .collect();
+            chords.push(chord);
+            let rung = rings_into(&chords, at);
+            let measure = || -> Result<(Arc<Report>, Analysis), String> {
+                if !rung.iter().any(|rung| fallen.contains_key(&(rung.chord, rung.note.key))) {
+                    return Err(String::new());
+                }
+                let report = fitted(&pcm, &frames, known, &mut |_, _| !cancelled())?;
+                let analysis = analyzed(&pcm, &report, &frames, &own, &rung)?;
+                follow(&mut chords, at, &analysis, &rung, &mut fallen, false)?;
+                Ok((report, analysis))
+            };
+            match measure() {
+                Ok((report, analysis)) => measured.push((frames, report, analysis)),
+                Err(_) => {
+                    chords.truncate(at);
+                    break;
+                }
+            }
+            if cancelled() {
+                return Err(CANCELLED.into());
+            }
+        }
+        worker_progress[1].store(whole, Ordering::Release);
+        worker_progress[0].store(whole, Ordering::Release);
+        // Every chord measured is told how long the notes that ring into it sound on, now
+        // that it is known how far each rings.
+        let mut told_chords = Vec::with_capacity(measured.len());
+        for (index, (frames, report, analysis)) in (first..).zip(measured) {
+            let rung = rings_into(&chords, index);
+            let analysis = told(analysis, &rung)?;
+            told_chords.push((index, Measured { frames, report, analysis: Arc::new(analysis) }));
+        }
+        let notes = |index: usize| chords.get(index).map_or_else(Vec::new, |chord| chord.notes.clone());
+        let (mut new, mut later) = (Vec::new(), Vec::new());
+        for (index, chord) in told_chords {
+            match index < found {
+                true => new.push((chord, notes(index))),
+                false => later.push(chord),
+            }
+        }
+        match new.is_empty() {
+            true => Err(failed.unwrap_or_else(|| "no notes were found in the range".into())),
+            false => Ok(Found { content, source: worker_source, pcm, asked: replaced, chords: new, after: later }),
+        }
+    };
     let worker = std::thread::Builder::new()
         .name("note-search".into())
         .spawn(move || {
-            let whole = pieces.len().max(1) * PROGRESS_STEPS;
-            let pcm = worker_pcm;
-            let rate = f64::from(pcm.sample_rate);
-            // The clip's chords as far as they are known, in the order they are struck: those
-            // before the range, then each chord found.
-            let mut chords = before;
-            let first = chords.len();
-            // The notes struck in this search: how far each fell by the end of the last chord it
-            // was followed through, in dB.
-            let mut fallen: HashMap<(usize, u8), f64> = HashMap::new();
-            let mut measured: Vec<(Range<usize>, Arc<Report>, Analysis)> = Vec::new();
-            let mut failed: Option<String> = None;
-            let cancelled = || worker_cancel.load(Ordering::Acquire);
-            for (index, (frames, known)) in pieces.into_iter().enumerate() {
-                let mut progress = |done: usize, total: usize| -> bool {
-                    if let Some(part) = (done.min(total) * PROGRESS_STEPS).checked_div(total) {
-                        worker_progress[1].store(whole, Ordering::Release);
-                        worker_progress[0].store(index * PROGRESS_STEPS + part, Ordering::Release);
-                    }
-                    !worker_cancel.load(Ordering::Acquire)
-                };
-                let at = chords.len();
-                let mut measure = || -> Result<(Arc<Report>, Analysis), String> {
-                    let report = fitted(&pcm, &frames, known.clone(), &mut progress)?;
-                    let notes = struck(&pcm, &report, keys.clone().map(Notes::Keys))?;
-                    if cancelled() {
-                        return Err(CANCELLED.into());
-                    }
-                    // The chord as far as it is known: its notes say what does not ring into it.
-                    let note = |n: &SourceNote| AudioNote {
-                        key: n.key,
-                        f0_hz: n.f0_hz,
-                        inharmonicity: n.inharmonicity,
-                        level: 0.0,
-                        seconds: 0.0,
-                        semitones: 0.0,
-                        gain: 1.0,
-                        length: None,
-                    };
-                    let (start, end) = (frames.start as f64 / rate, frames.end as f64 / rate);
-                    chords.push(Chord { start, end, notes: notes.iter().map(note).collect(), added: Vec::new() });
-                    let rung = rings_into(&chords, at);
-                    let analysis = analyzed(&pcm, &report, &notes, &rung)?;
-                    follow(&mut chords, at, &analysis, &rung, &mut fallen, true)?;
-                    Ok((report, analysis))
-                };
-                match measure() {
-                    Ok((report, analysis)) => measured.push((frames, report, analysis)),
-                    // A stretch without notes is left out; the search goes on with the next.
-                    Err(message) => {
-                        chords.truncate(at);
-                        failed = failed.or(Some(message));
-                    }
-                }
-                if cancelled() {
-                    let _ = send.send(Err(CANCELLED.into()));
-                    return;
-                }
-            }
-            // The chords the clip keeps after the range, for as long as a note found rings on
-            // into them: measured as they are, with that note among theirs.
-            let found = chords.len();
-            for (chord, known) in after {
-                let at = chords.len();
-                let frames = chord.frames(pcm.sample_rate);
-                let own: Vec<SourceNote> = chord
-                    .notes
-                    .iter()
-                    .map(|n| SourceNote { key: n.key, f0_hz: n.f0_hz, inharmonicity: n.inharmonicity })
-                    .collect();
-                chords.push(chord);
-                let rung = rings_into(&chords, at);
-                let measure = || -> Result<(Arc<Report>, Analysis), String> {
-                    if !rung.iter().any(|rung| fallen.contains_key(&(rung.chord, rung.note.key))) {
-                        return Err(String::new());
-                    }
-                    let report = fitted(&pcm, &frames, known, &mut |_, _| !cancelled())?;
-                    let analysis = analyzed(&pcm, &report, &own, &rung)?;
-                    follow(&mut chords, at, &analysis, &rung, &mut fallen, false)?;
-                    Ok((report, analysis))
-                };
-                match measure() {
-                    Ok((report, analysis)) => measured.push((frames, report, analysis)),
-                    Err(_) => {
-                        chords.truncate(at);
-                        break;
-                    }
-                }
-                if cancelled() {
-                    let _ = send.send(Err(CANCELLED.into()));
-                    return;
-                }
-            }
-            worker_progress[1].store(whole, Ordering::Release);
-            worker_progress[0].store(whole, Ordering::Release);
-            // Every chord measured is told how long the notes that ring into it sound on, now
-            // that it is known how far each rings.
-            let mut told_chords = Vec::with_capacity(measured.len());
-            for (index, (frames, report, analysis)) in (first..).zip(measured) {
-                let rung = rings_into(&chords, index);
-                match told(analysis, &rung) {
-                    Ok(analysis) => {
-                        told_chords.push((index, Measured { frames, report, analysis: Arc::new(analysis) }))
-                    }
-                    Err(message) => {
-                        let _ = send.send(Err(message));
-                        return;
-                    }
-                }
-            }
-            let notes = |index: usize| chords.get(index).map_or_else(Vec::new, |chord| chord.notes.clone());
-            let (mut new, mut later) = (Vec::new(), Vec::new());
-            for (index, chord) in told_chords {
-                match index < found {
-                    true => new.push((chord, notes(index))),
-                    false => later.push(chord),
-                }
-            }
-            let _ = send.send(match new.is_empty() {
-                true => Err(failed.unwrap_or_else(|| "no notes were found in the range".into())),
-                false => Ok(Found { content, source: worker_source, pcm, asked: replaced, chords: new, after: later }),
-            });
+            let result = measure();
+            drop(permit);
+            let _ = send.send(result);
         })
         .map_err(|error| format!("could not start the note search: {error}"))?;
     drop(worker);
+    session.note_search.found = None;
     session.note_search.job = Some(Job {
+        checked_file: source.clone(),
         id,
         content,
         source,
@@ -991,7 +1066,7 @@ pub(crate) fn find(session: &mut Session, params: &Value) -> Result<Value, Comma
         progress,
         receiver: Some(receiver),
         phase: SearchPhase::Running,
-        message: None,
+        message: limit,
     });
     Ok(json!({ "job": id.to_string(), "status": "running" }))
 }
@@ -1043,8 +1118,9 @@ pub(crate) fn cancel(session: &mut Session, _: &Value) -> Result<Value, CommandE
     match &mut session.note_search.job {
         Some(job) if matches!(job.phase, SearchPhase::Running | SearchPhase::Ready) => {
             job.cancel.store(true, Ordering::Release);
-            job.receiver = None;
+            session.note_search.found = None;
             job.phase = SearchPhase::Cancelled;
+            job.message = None;
             Ok(json!({ "cancelled": true }))
         }
         _ => Ok(json!({ "cancelled": false })),
@@ -1073,6 +1149,7 @@ pub(crate) fn take(session: &mut Session, params: &Value) -> Result<Value, Comma
         Some(edits) => edits.source_absolute.clone(),
         None => crate::audio_timing::region(&session.project, content).and_then(|r| r.absolute_file.clone()),
     };
+    let membership = had.as_ref().map_or(1, |e| e.membership.wrapping_add(1));
     let before = had.map_or_else(Vec::new, |edits| edits.chords);
     let (from, to) = seconds(&found.asked);
     let mut chords: Vec<Chord> =
@@ -1102,8 +1179,8 @@ pub(crate) fn take(session: &mut Session, params: &Value) -> Result<Value, Comma
     if chords.len() > MAX_CHORDS {
         return Err(format!("a clip has at most {MAX_CHORDS} chords: search a shorter range").into());
     }
-    let edits = NoteEdits { source: found.source.clone(), source_absolute, chords };
-    apply(session, content, &edits)
+    let edits = NoteEdits { membership, source: found.source.clone(), source_absolute, chords };
+    apply(session, params, content, &edits)
 }
 
 /// The chord a command names: `chord` counts from 0 in the order they are struck, and is the
@@ -1244,6 +1321,9 @@ fn make(edits: &mut NoteEdits, changes: &[Change]) -> Result<Vec<(usize, usize)>
         let chord = edits.chords.get_mut(change.chord).ok_or("the chord is missing")?;
         made.push((change.chord, add_to(chord, from, [change.semitones, change.gain, change.length, change.at])?));
     }
+    if !made.is_empty() || changes.iter().any(|change| change.remove) {
+        edits.membership = edits.membership.wrapping_add(1);
+    }
     Ok(made)
 }
 
@@ -1277,7 +1357,7 @@ pub(crate) fn set(session: &mut Session, params: &Value) -> Result<Value, Comman
     let mut edits = found_notes(session, content)?;
     let change = change(&Args::new(params), &edits)?;
     make(&mut edits, &[change])?;
-    apply(session, content, &edits)
+    apply(session, params, content, &edits)
 }
 
 /// `clip.setNotes`: several notes changed, taken away or added as one step, and one new file.
@@ -1299,7 +1379,7 @@ pub(crate) fn set_many(session: &mut Session, params: &Value) -> Result<Value, C
         changes.push(change(&Args::new(item), &edits)?);
     }
     let made = make(&mut edits, &changes)?;
-    let mut result = apply(session, content, &edits)?;
+    let mut result = apply(session, params, content, &edits)?;
     let made: Vec<Value> = made.iter().map(|(chord, added)| json!({ "chord": chord, "added": added })).collect();
     result["added"] = json!(made);
     Ok(result)
@@ -1315,7 +1395,8 @@ pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, Comman
     let settings = settings(&args)?;
     let chord = edits.chords.get_mut(index).ok_or("the chord is missing")?;
     let added = add_to(chord, from, settings)?;
-    let mut result = apply(session, content, &edits)?;
+    edits.membership = edits.membership.wrapping_add(1);
+    let mut result = apply(session, params, content, &edits)?;
     (result["chord"], result["added"]) = (json!(index), json!(added));
     Ok(result)
 }
@@ -1334,7 +1415,7 @@ pub(crate) fn remove(session: &mut Session, params: &Value) -> Result<Value, Com
     let change =
         Change { chord, which: Which::Added(index), semitones: None, gain: None, length: None, at: None, remove: true };
     make(&mut edits, &[change])?;
-    apply(session, content, &edits)
+    apply(session, params, content, &edits)
 }
 
 /// How much of a note `clip.hearNote` plays at most, in seconds.
@@ -1374,29 +1455,30 @@ pub(crate) fn clear_notes(session: &mut Session, params: &Value) -> Result<Value
     if args.has("chord") {
         let index = chord_index(&args, &edits)?;
         edits.chords.remove(index);
+        edits.membership = edits.membership.wrapping_add(1);
         if !edits.chords.is_empty() {
-            return apply(session, content, &edits);
+            return apply(session, params, content, &edits);
         }
     }
     edits.chords.clear();
-    let region = render(session, content, &edits)?;
-    let content = session.project.contents.iter_mut().find(|c| c.id == content).ok_or("the clip is missing")?;
-    clear(content);
-    point(content, region.clone());
-    Ok(json!({ "file": region.file }))
+    apply(session, params, content, &edits)
 }
 
-/// Writes `edits` on the content and points its audio at the sound they make.
-fn apply(session: &mut Session, id: ContentId, edits: &NoteEdits) -> Result<Value, CommandError> {
-    let data = edits.encoded()?;
+fn apply(session: &mut Session, params: &Value, id: ContentId, edits: &NoteEdits) -> Result<Value, CommandError> {
+    let empty = edits.chords.is_empty();
+    let data = (!empty).then(|| edits.encoded()).transpose()?;
     let region = render(session, id, edits)?;
-    let content = session.project.contents.iter_mut().find(|c| c.id == id).ok_or("the clip is missing")?;
-    clear(content);
-    content.extensions.0.push(Extension { format: "suhina".into(), key: EXTENSION.into(), data });
-    point(content, region.clone());
-    let mut result = edits.json();
-    result["file"] = json!(region.file);
-    Ok(result)
+    crate::notes::copy_on_write(&mut session.project, params, |p| {
+        let content = p.contents.iter_mut().find(|c| c.id == id).ok_or("the clip is missing")?;
+        clear(content);
+        if let Some(data) = data {
+            content.extensions.0.push(Extension { format: "suhina".into(), key: EXTENSION.into(), data });
+        }
+        let mut result = if empty { json!({}) } else { edits.json() };
+        result["file"] = json!(region.file);
+        point(content, region);
+        Ok(result)
+    })
 }
 
 fn point(content: &mut ClipContent, region: AudioRegion) {
@@ -1456,7 +1538,10 @@ fn render(session: &mut Session, content: ContentId, edits: &NoteEdits) -> Resul
     // Each chord's changes are made in its own stretch of the file, one after the other: a
     // note that rings on is changed in every chord it reaches; a note made longer, and an added
     // one, may sound on into the next.
-    let mut sound = pcm.samples.clone();
+    suhina_media::write::check_clip_wav(pcm.sample_rate, pcm.channels, pcm.frames())?;
+    let mut sound = Vec::new();
+    sound.try_reserve_exact(pcm.samples.len()).map_err(|_| "not enough memory to edit the recording")?;
+    sound.extend_from_slice(&pcm.samples);
     let channels = usize::from(pcm.channels.max(1));
     for (index, list) in edited {
         let analysis = analysis(session, edits, index, &pcm)?;
@@ -1469,22 +1554,16 @@ fn render(session: &mut Session, content: ContentId, edits: &NoteEdits) -> Resul
             }
         }
     }
-    // The writer takes stereo.
-    let samples: Vec<f32> = match pcm.channels {
-        2 => sound,
-        _ => sound.iter().flat_map(|x| [*x, *x]).collect(),
-    };
-    std::fs::create_dir_all(&folder).map_err(|e| format!("could not make {}: {e}", folder.display()))?;
     let name = session.project.content(content).map_or_else(String::new, |c| c.name.clone());
     let path = crate::editing::free_path(&folder, &format!("{} notes", crate::editing::sanitized(&name)))?;
-    crate::editing::write_wav(&path, pcm.sample_rate, &samples)?;
     let key = crate::files::absolute(&path).display().to_string();
-    session.add_audio(key.clone(), AudioData { sample_rate: pcm.sample_rate, channels: 2, samples });
+    session.note_search.pending =
+        Some((path, AudioData { sample_rate: pcm.sample_rate, channels: pcm.channels, samples: sound }));
     Ok(AudioRegion {
         file: key.clone(),
         absolute_file: Some(key),
         sample_rate: Some(pcm.sample_rate),
-        channels: Some(2),
+        channels: Some(pcm.channels),
         duration_seconds: Some(seconds),
         stream: None,
     })
@@ -1511,8 +1590,216 @@ fn analysis(
     let notes =
         chord.notes.iter().map(|n| SourceNote { key: n.key, f0_hz: n.f0_hz, inharmonicity: n.inharmonicity }).collect();
     let report = fitted(pcm, &frames, known, &mut |_, _| true)?;
-    let notes = struck(pcm, &report, Some(Notes::Fitted(notes)))?;
-    let analysis = Arc::new(told(analyzed(pcm, &report, &notes, &rung)?, &rung)?);
+    let notes = struck(pcm, &report, &frames, Some(Notes::Fitted(notes)))?;
+    let analysis = Arc::new(told(analyzed(pcm, &report, &frames, &notes, &rung)?, &rung)?);
     session.note_search.keep(pcm, Measured { frames, report, analysis: analysis.clone() });
     Ok(analysis)
+}
+
+/// A generated render is a normal WAV. Keep its file for history, but only keep the
+/// decoded samples while a clip or sampler actually uses them. Never evict imported audio.
+impl Session {
+    pub(crate) fn finish_note_render(
+        &mut self,
+        check: &dyn Fn(&Path) -> Result<(), String>,
+    ) -> Result<(), CommandError> {
+        if let Some((path, audio)) = self.note_search.pending.take() {
+            let folder = path.parent().ok_or("the edited file has no folder")?;
+            check(folder)?;
+            std::fs::create_dir_all(folder).map_err(|e| format!("could not make {}: {e}", folder.display()))?;
+            suhina_media::write::write_clip_wav(&path, &audio).map_err(|e| e.to_string())?;
+            let key = crate::files::absolute(&path).display().to_string();
+            self.note_search.renders.insert(key.clone());
+            self.add_audio(key, audio);
+        }
+        Ok(())
+    }
+
+    /// A locally generated render may live outside the original audio folder after
+    /// Save As. Only resolve files registered by this session, inside their own project.
+    pub(crate) fn note_render_path(&self, file: &str) -> Option<PathBuf> {
+        if !self.note_search.renders.contains(file) {
+            return None;
+        }
+        let root = Path::new(file).parent()?.parent()?;
+        suhina_media::locate(file, None, root, &Default::default())
+    }
+
+    /// Check the target before swapping history. A missing render must not replace a
+    /// working project with a silent one. Pasting an earlier clip can need a reload too.
+    pub(crate) fn note_audio_for(
+        &self,
+        project: &suhina_model::Project,
+    ) -> Result<Vec<(String, AudioData)>, CommandError> {
+        let mut loaded = Vec::new();
+        if self.note_search.renders.is_empty() {
+            return Ok(loaded);
+        }
+        for file in render_keys(project, &self.note_search.renders) {
+            if self.audio.pool.files.contains_key(file) {
+                continue;
+            }
+            let path = self.note_render_path(file).ok_or_else(|| format!("the edited audio file {file} is missing"))?;
+            let audio = suhina_media::decode_file(&path).map_err(|e| format!("could not reload {file}: {e}"))?;
+            loaded.push((file.to_owned(), audio));
+        }
+        Ok(loaded)
+    }
+
+    pub(crate) fn sync_note_audio(&mut self, loaded: Vec<(String, AudioData)>) {
+        if self.note_search.renders.is_empty() {
+            return;
+        }
+        let keep = render_keys(&self.project, &self.note_search.renders);
+        let release: Vec<_> = self
+            .audio
+            .pool
+            .files
+            .keys()
+            .filter(|key| self.note_search.renders.contains(*key) && !keep.contains(key.as_str()))
+            .cloned()
+            .collect();
+        for key in release {
+            self.drop_audio(&key);
+            self.audio.changed = true;
+        }
+        for (key, data) in loaded {
+            self.add_audio(key, data);
+        }
+    }
+}
+
+/// Reverse and delete can leave unplaced contents in the project. They must not
+/// keep old recordings decoded or make Collect require a file nobody plays.
+pub(crate) fn placed_contents(project: &suhina_model::Project) -> impl Iterator<Item = &ClipContent> {
+    let takes = project.arrangement.takes.iter().flat_map(|lane| &lane.clips);
+    let placed: HashSet<_> = project.all_clips().chain(takes).map(|clip| clip.content).collect();
+    project.contents.iter().filter(move |content| placed.contains(&content.id))
+}
+
+fn render_keys<'a>(project: &'a suhina_model::Project, generated: &HashSet<String>) -> HashSet<&'a str> {
+    let clips = placed_contents(project).flat_map(|c| &c.lanes).filter_map(|lane| match &lane.data {
+        LaneData::Audio(region) => Some(region.file.as_str()),
+        LaneData::Notes(_) => None,
+    });
+    let samplers = suhina_media::sampler_devices(project).into_iter().filter_map(|device| device.sample_file());
+    clips.chain(samplers).filter(|key| generated.contains(*key)).collect()
+}
+
+/// Active note renders made by Save As. Only decoded recordings are eligible: a save must
+/// never open a file just because the project names it. Drop the new files on a failed save.
+#[derive(Default)]
+pub(crate) struct RenderCopies(HashMap<String, (PathBuf, Arc<AudioData>)>);
+
+impl Drop for RenderCopies {
+    fn drop(&mut self) {
+        for (path, _) in self.0.values() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+impl RenderCopies {
+    pub(crate) fn prepare(session: &Session, to: &Path) -> Result<Self, CommandError> {
+        let mut copies = Self::default();
+        let to = crate::files::absolute(to);
+        let folder = to.join(FOLDER);
+        for content in placed_contents(&session.project) {
+            let Some(notes) = NoteEdits::of(content) else { continue };
+            let Some(region) = crate::audio_timing::region(&session.project, content.id) else { continue };
+            let file = &region.file;
+            if file == &notes.source || copies.0.contains_key(file) {
+                continue;
+            }
+            let Some(audio) = session.audio.pool.files.get(file) else { continue };
+            let Some(path) = session.loaded_path(file, region.absolute_file.as_deref()) else { continue };
+            let Some(parent) = path.parent() else { continue };
+            if parent == folder || parent.file_name().and_then(|n| n.to_str()) != Some(FOLDER) {
+                continue;
+            }
+            // The project destination is granted, a directory link out of it is not.
+            std::fs::create_dir_all(&folder).map_err(|e| format!("could not make {}: {e}", folder.display()))?;
+            if !std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir() && !m.is_symlink())
+                || folder.canonicalize().ok().and_then(|p| p.parent().map(Path::to_owned)) != to.canonicalize().ok()
+            {
+                return Err("the Note edits folder must be inside the new project folder".into());
+            }
+            let name = path.file_stem().and_then(|n| n.to_str()).unwrap_or("Clip notes");
+            let copy = crate::editing::free_path(&folder, &crate::editing::sanitized(name))?;
+            suhina_media::write::write_clip_wav(&copy, audio).map_err(|e| e.to_string())?;
+            copies.0.insert(file.clone(), (copy, audio.clone()));
+        }
+        Ok(copies)
+    }
+
+    pub(crate) fn point(&self, project: &mut suhina_model::Project) {
+        if self.0.is_empty() {
+            return;
+        }
+        for content in &mut project.contents {
+            for lane in &mut content.lanes {
+                if let LaneData::Audio(region) = &mut lane.data
+                    && let Some((path, _)) = self.0.get(&region.file)
+                {
+                    region.file = path.display().to_string();
+                    region.absolute_file = Some(region.file.clone());
+                }
+            }
+        }
+    }
+
+    pub(crate) fn commit(mut self, session: &mut Session) {
+        if self.0.is_empty() {
+            return;
+        }
+        self.point(&mut session.project);
+        for (_, (path, audio)) in self.0.drain() {
+            let key = path.display().to_string();
+            session.note_search.renders.insert(key.clone());
+            session.audio.origins.insert(key.clone(), path);
+            session.audio.pool.files.insert(key, audio);
+        }
+        session.audio.changed = true;
+        session.sync_note_audio(Vec::new());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_take_keeps_its_content_placed_until_the_last_clip_is_gone() {
+        let mut project = crate::demo_project();
+        let clip = project.all_clips().next().unwrap().clone();
+        let id = clip.content;
+        project.launcher.columns.clear();
+        project.arrangement.lanes.clear();
+        assert_eq!(placed_contents(&project).count(), 0);
+        project.arrangement.takes.push(suhina_model::TakeLane {
+            track: project.tracks[0].id,
+            name: "Take".into(),
+            color: None,
+            clips: vec![clip],
+        });
+        assert_eq!(placed_contents(&project).map(|c| c.id).collect::<Vec<_>>(), [id]);
+    }
+
+    #[test]
+    fn strike_after_the_limit_ends_the_last_chord_and_the_replacement_range() {
+        let step = 4000;
+        let mut samples = vec![0.0; step * (MAX_CHORDS + 2)];
+        // A 25 ms burst at 1 kHz. Each 5 ms analysis window needs changing samples.
+        for strike in samples.chunks_exact_mut(step) {
+            for (i, sample) in strike[..400].iter_mut().enumerate() {
+                *sample = 0.5 * (std::f32::consts::TAU * i as f32 / 16.0).sin();
+            }
+        }
+        let mut range = 0..samples.len();
+        let pcm = AudioData { sample_rate: 16000, channels: 1, samples };
+        let pieces = chords_in(&pcm, &mut range);
+        assert_eq!(pieces.len(), MAX_CHORDS);
+        assert_eq!(pieces.last().map(|p| p.end), Some(range.end));
+        assert!(range.end.abs_diff(step * MAX_CHORDS) < 400, "{range:?}");
+    }
 }

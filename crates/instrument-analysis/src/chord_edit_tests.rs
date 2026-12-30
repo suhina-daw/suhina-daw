@@ -627,6 +627,7 @@ fn a_chord_that_only_rings_has_no_strikes() {
     #[allow(clippy::reversed_empty_ranges)]
     for range in [0..0, 500..100, chord.len()..chord.len() + 9, 0..usize::MAX, usize::MAX - 1..usize::MAX] {
         assert!(strikes(&chord, RATE, 1, range.clone(), gap).is_empty(), "{range:?}");
+        assert!(strikes(&chord, RATE, 2, range.clone(), gap).is_empty(), "{range:?}");
     }
     assert!(strikes(&chord, RATE, 0, 0..chord.len(), gap).is_empty());
     assert!(strikes(&chord, 0, 1, 0..chord.len(), 0).is_empty());
@@ -833,4 +834,33 @@ fn a_chord_too_short_to_fit_is_measured_from_its_spectrum() {
         let (muted, left) = (sdr(&ideal[..inside], &muted[..inside]), sdr(&ideal[..inside], &mix[..inside]));
         assert!(muted >= left + 2.0, "{seconds} s: {muted:.1} dB muted, {left:.1} dB left as it was");
     }
+}
+
+#[test]
+fn a_pitch_estimate_from_part_of_a_chord_does_not_trim_the_edit() {
+    let string = to_f32(&chord(&[60]));
+    let pcm = string.repeat(5);
+    let mut report = fit(&pcm, RATE, 1, 0..pcm.len(), 60, |_, _| true).unwrap();
+    let notes = notes_from_keys(&report, &[60]);
+    report.range = RATE as usize / 4..8 * RATE as usize;
+    let end = pcm.len() - 128;
+    let analysis = analyze_range(&pcm, RATE, 1, &report, 0..end, &notes, &[]).unwrap();
+    let muted = analysis.apply(&pcm, &[Edit { key: 60, semitones: 0.0, gain: 0.0, length: None }]).unwrap();
+    assert_ne!(muted[..report.range.start], pcm[..report.range.start]);
+    assert_ne!(muted[report.range.end..end], pcm[report.range.end..end]);
+    assert_eq!(muted[end..], pcm[end..]);
+}
+
+#[test]
+fn swapping_left_and_right_preserves_a_notes_duration_and_level() {
+    let mono = to_f32(&chord(&[60]));
+    let measure = |right: bool| {
+        let pcm: Vec<_> = mono.iter().flat_map(|&x| if right { [0.0, x] } else { [x, 0.0] }).collect();
+        let report = fit(&pcm, RATE, 2, 0..mono.len(), 60, |_, _| true).unwrap();
+        analyze(&pcm, RATE, 2, &report, &notes_from_keys(&report, &[60])).unwrap().notes()[0]
+    };
+    let left = measure(false);
+    let right = measure(true);
+    assert!(right.seconds > 0.5 && right.level > 0.0);
+    assert_eq!((right.seconds, right.level), (left.seconds, left.level));
 }

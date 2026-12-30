@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use serde_json::{Value, json};
-use suhina_engine::model::ContentId;
+use suhina_engine::model::{ClipId, ContentId};
 use suhina_session::{AudioChord, NoteEdits, NoteSearchView, SearchPhase};
 
 use super::{
@@ -81,6 +81,7 @@ pub struct ClipNotes {
     /// The content the clip plays, which a note search names.
     pub content: Option<ContentId>,
     pub edits: Option<NoteEdits>,
+    pub reversed: bool,
 }
 
 /// What the Notes tab keeps between frames.
@@ -98,9 +99,8 @@ pub struct NotesState {
     /// The notes picked, and the content whose notes they are.
     selected: BTreeSet<Pick>,
     selected_on: Option<ContentId>,
-    /// How many notes each chord had, found and added, when the notes were picked: when that
-    /// changes, an added note's index may name another note, and nothing is picked any more.
-    shape: Vec<(usize, usize)>,
+    /// A remove and an add in the same step can reuse an index without changing counts.
+    membership: Option<u64>,
     /// The notes this view asked to have added, which are picked once they are there.
     adding: Option<(Vec<Pick>, u8)>,
     /// A selecting rectangle being dragged: where it began (its height counted from the top of
@@ -182,6 +182,22 @@ struct Seen {
 }
 
 impl NotesState {
+    /// Clear wins even on the frame where a new search result arrives. Dispatch
+    /// either the take or the clear, so undo never sees an intermediate take.
+    fn apply_search(&mut self, actions: &mut Vec<Action>, address: &Value, clip: ClipId, running: bool, clear: bool) {
+        if clear {
+            if self.waiting.is_some_and(|waiting| waiting.clip == clip) {
+                self.waiting = None;
+            }
+            if self.taken.take().is_some() || running {
+                actions.push(Action::new("clip.cancelNoteSearch", json!({})));
+            }
+            actions.push(Action::new("clip.clearNotes", address.clone()));
+        } else if self.taken.is_some() {
+            actions.push(Action::new("clip.takeNotes", address.clone()));
+        }
+    }
+
     /// The notes picked, for tests: each its chord, and a found note's key or an added note's
     /// index.
     pub fn selected(&self) -> Vec<(usize, Result<u8, usize>)> {
@@ -215,7 +231,11 @@ impl NotesState {
 
     /// The notes of `clip` that are picked, as the project has them.
     fn picked(&self, clip: &AudioClip) -> Vec<Bar> {
-        let edits = clip.notes.edits.as_ref().filter(|_| self.selected_on == clip.notes.content);
+        let edits = clip
+            .notes
+            .edits
+            .as_ref()
+            .filter(|e| self.selected_on == clip.notes.content && self.membership == Some(e.membership));
         let all = edits.map_or_else(Vec::new, bars);
         all.into_iter().filter(|bar| self.selected.contains(&bar.pick)).collect()
     }
@@ -466,7 +486,7 @@ impl NotesState {
     fn step_selection(&mut self, clip: &AudioClip, edits: &NoteEdits, next: bool) {
         let mut all = bars(edits);
         all.sort_by(|a, b| (a.start + a.at).total_cmp(&(b.start + b.at)).then(a.pitch().total_cmp(&b.pitch())));
-        let same = self.selected_on == clip.notes.content;
+        let same = self.selected_on == clip.notes.content && self.membership == Some(edits.membership);
         let picked = |bar: &Bar| same && self.selected.contains(&bar.pick);
         let to = match next {
             true => all.iter().rposition(picked).map_or(0, |at| at + 1),
@@ -475,7 +495,7 @@ impl NotesState {
         let Some(bar) = all.get(to) else { return };
         self.selected = std::iter::once(bar.pick).collect();
         self.selected_on = clip.notes.content;
-        self.shape = shape(edits);
+        self.membership = Some(edits.membership);
         self.reveal = true;
     }
 
@@ -519,7 +539,7 @@ impl NotesState {
         let Some(edits) = &clip.notes.edits else { return };
         self.selected = bars(edits).iter().map(|bar| bar.pick).collect();
         self.selected_on = clip.notes.content;
-        self.shape = shape(edits);
+        self.membership = Some(edits.membership);
     }
 }
 
@@ -584,12 +604,6 @@ enum Which {
 /// A note of the clip: its chord, counted from 0, and which of the chord's notes.
 type Pick = (usize, Which);
 
-/// How many notes each chord has, found and added.
-fn shape(edits: &NoteEdits) -> Vec<(usize, usize)> {
-    edits.chords.iter().map(|chord| (chord.notes.len(), chord.added.len())).collect()
-}
-
-/// One note as the tab lays it out: a found one, or one added to its chord.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Bar {
     pick: Pick,
@@ -767,7 +781,8 @@ impl Drag {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Waiting {
-    /// The content the search was asked for.
+    /// The placement that requested this search, even if another clip shares its content.
+    clip: ClipId,
     content: Option<ContentId>,
     /// The search on show when this one was asked for: not the one waited for.
     after: Option<u64>,
@@ -952,6 +967,17 @@ pub(super) fn show(
     let clip = f.clip;
     let address = &clip.address;
     let key = address.to_string();
+    if clip.notes.reversed {
+        widgets::text_in(
+            painter,
+            f.rows,
+            Align2::CENTER_CENTER,
+            "Turn off Reverse to edit notes",
+            theme::ui_font(theme::TEXT_SMALL),
+            title_ink(),
+        );
+        return;
+    }
     let edits = clip.notes.edits.as_ref();
     let content = clip.notes.content;
     let search = f.search.filter(|s| Some(s.content) == content);
@@ -965,13 +991,11 @@ pub(super) fn show(
         state.notes.said = Some((content, NOT_TAKEN));
     }
     // Another clip came on show: what was waited for and said belongs to the one before.
-    state.notes.waiting = state.notes.waiting.filter(|waiting| waiting.content == content);
     state.notes.said = state.notes.said.filter(|said| said.0 == content);
     // A search this view asked for: taken when ready, forgotten when it failed or never began.
-    if let Some(waiting) = state.notes.waiting {
+    if let Some(waiting) = state.notes.waiting.filter(|w| w.content == content && w.clip == clip.id) {
         match search.filter(|s| Some(s.job) != waiting.after) {
             Some(s) if s.phase == SearchPhase::Ready => {
-                actions.push(Action::new("clip.takeNotes", address.clone()));
                 state.notes.waiting = None;
                 state.notes.taken = Some(s.job);
             }
@@ -997,15 +1021,15 @@ pub(super) fn show(
     // added note's index may name another note: nothing is picked then but a note this view
     // just asked to have added.
     let bars = edits.map_or_else(Vec::new, bars);
-    let now = edits.map_or_else(Vec::new, shape);
+    let now = edits.map(|e| e.membership);
     let mut selected = std::mem::take(&mut state.notes.selected);
     let waited = state.notes.adding.take();
-    if state.notes.selected_on != content || state.notes.shape != now {
+    if state.notes.selected_on != content || state.notes.membership != now {
         let same = state.notes.selected_on == content;
         let adding = waited.map_or_else(Vec::new, |(picks, _)| picks);
         selected = adding.into_iter().filter(|pick| same && bars.iter().any(|bar| bar.pick == *pick)).collect();
         state.notes.selected_on = content;
-        state.notes.shape = now;
+        state.notes.membership = now;
         state.notes.drag = None;
         state.notes.band = None;
     } else {
@@ -1200,7 +1224,7 @@ pub(super) fn show(
                 paste_here = Some(seconds_at(&clip.view, line).max(0.0)).filter(|at| at.is_finite());
             }
             (Some((_, _, true)), Some((range, keys))) => {
-                state.notes.waiting = Some(find(actions, address, (content, after), range, Some(keys)));
+                state.notes.waiting = Some(find(actions, address, (clip.id, content, after), range, Some(keys)));
                 state.notes.said = None;
             }
             _ => {}
@@ -1391,16 +1415,26 @@ pub(super) fn show(
             ui.ctx().set_cursor_icon(icon);
         }
         // The menu's choices change the note it was opened on, or all that are picked with it.
-        let group: Vec<Bar> = match selected.contains(&pick) {
-            true => bars.iter().filter(|other| selected.contains(&other.pick)).copied().collect(),
-            false => vec![*bar],
-        };
         let chosen = egui::Popup::context_menu(&body)
             .layout(egui::Layout::top_down_justified(egui::Align::Min))
             .style(egui::containers::menu::menu_style)
             .show(|ui| {
+                let group: Vec<Bar> = match selected.contains(&pick) {
+                    true => bars.iter().filter(|other| selected.contains(&other.pick)).copied().collect(),
+                    false => vec![*bar],
+                };
                 let chord = chords.get(pick.0);
-                let at = Menu { address, bar, group: &group, chord, running, content, after, keymap: f.keymap };
+                let at = Menu {
+                    clip: clip.id,
+                    address,
+                    bar,
+                    group: &group,
+                    chord,
+                    running,
+                    content,
+                    after,
+                    keymap: f.keymap,
+                };
                 note_menu(ui, &at, actions)
             })
             .map(|shown| shown.inner);
@@ -1586,6 +1620,7 @@ pub(super) fn show(
         total => format!("Finding notes… {} %", (s.done * 100 / total).min(100)),
     });
     let ended = search.and_then(|s| match (s.phase, &s.message) {
+        (SearchPhase::Ready, Some(message)) if edits.is_some() => Some(message.clone()),
         (SearchPhase::Failed, Some(message)) => Some(format!("No notes: {message}")),
         (SearchPhase::Cancelled, Some(message)) => Some(format!("The search stopped: {message}")),
         _ => None,
@@ -1642,18 +1677,16 @@ pub(super) fn show(
     if asked {
         match search_range(&f, state.span) {
             Some(range) => {
-                state.notes.waiting = Some(find(actions, address, (content, after), range, None));
+                state.notes.waiting = Some(find(actions, address, (clip.id, content, after), range, None));
                 state.notes.said = None;
             }
             None => state.notes.said = Some((content, TOO_SHORT)),
         }
     }
-    if edits.is_some()
-        && let Some(rect) = cell(ui, "Clear")
-        && text_tool(ui, painter, rect, 1, "Clear", "Clear the found notes").clicked()
-    {
-        actions.push(Action::new("clip.clearNotes", address.clone()));
-    }
+    let clear = edits.is_some()
+        && cell(ui, "Clear")
+            .is_some_and(|rect| text_tool(ui, painter, rect, 1, "Clear", "Clear the found notes").clicked());
+    state.notes.apply_search(actions, address, clip.id, running, clear);
     // The grid the notes snap to, as on the Sample tab: a click opens the grid's entries.
     let value = super::step_label(f.step, clip.bar_beats);
     if let Some(rect) = cell_of(widgets::text_width(ui, &value, font.clone()) + 28.0) {
@@ -1708,7 +1741,7 @@ pub(super) fn show(
 fn find(
     actions: &mut Vec<Action>,
     address: &Value,
-    (content, after): (Option<ContentId>, Option<u64>),
+    (clip, content, after): (ClipId, Option<ContentId>, Option<u64>),
     range: (f64, f64),
     keys: Option<Vec<u8>>,
 ) -> Waiting {
@@ -1717,12 +1750,13 @@ fn find(
         params["keys"] = json!(keys);
     }
     actions.push(Action::new("clip.findNotes", with_address(address, params)));
-    Waiting { content, after, frames: 0 }
+    Waiting { clip, content, after, frames: 0 }
 }
 
 /// What a note's right-click menu is opened on: the clip, the note, the notes its choices
 /// change (the note alone, or all that are picked with it), the note's chord and the search.
 struct Menu<'a> {
+    clip: ClipId,
     address: &'a Value,
     bar: &'a Bar,
     group: &'a [Bar],
@@ -1804,9 +1838,32 @@ fn note_menu(ui: &mut Ui, at: &Menu<'_>, actions: &mut Vec<Action>) -> Chosen {
                 actions.push(Action::new("clip.clearNotes", with_address(at.address, json!({ "chord": bar.pick.0 }))));
             } else {
                 let range = (chord.start, chord.end);
-                chosen.waiting = Some(find(actions, at.address, (at.content, at.after), range, Some(left)));
+                chosen.waiting = Some(find(actions, at.address, (at.clip, at.content, at.after), range, Some(left)));
             }
         }
     }
     chosen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_supersedes_a_running_or_just_finished_search() {
+        let clip = ClipId(17);
+        let address = json!({"clip":17});
+        for running in [true, false] {
+            let waiting = running.then_some(Waiting { clip, content: Some(ContentId(1)), after: None, frames: 0 });
+            let mut state = NotesState { waiting, taken: (!running).then_some(2), ..Default::default() };
+            let mut actions = Vec::new();
+            state.apply_search(&mut actions, &address, clip, running, true);
+            state.apply_search(&mut actions, &address, clip, false, false);
+            assert!(state.waiting.is_none() && state.taken.is_none());
+            assert_eq!(
+                actions.iter().map(|action| action.id).collect::<Vec<_>>(),
+                ["clip.cancelNoteSearch", "clip.clearNotes"]
+            );
+        }
+    }
 }

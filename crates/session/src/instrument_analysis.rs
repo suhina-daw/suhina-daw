@@ -34,9 +34,9 @@ const MIDDLE_ATTACK_SECONDS: f64 = 0.1;
 #[path = "instrument_analysis_tests.rs"]
 mod tests;
 
-struct Permit;
+pub(crate) struct Permit;
 impl Permit {
-    fn acquire() -> Result<Self, CommandError> {
+    pub(crate) fn acquire() -> Result<Self, CommandError> {
         WORKERS
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_WORKERS).then_some(n + 1))
             .map(|_| Self)

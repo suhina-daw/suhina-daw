@@ -535,7 +535,7 @@ impl Projects {
         if let Some(result) = self.listed_or_projects_command(None, id, params) {
             return result;
         }
-        self.dispatch_command(None, id, params, policy(id))
+        self.dispatch_command(None, id, params, policy(id), &|_| Ok(()))
     }
 
     /// A read the program asked for, or a subscription's re-read: only a reading command runs
@@ -1511,6 +1511,18 @@ impl Projects {
     /// Like [`Projects::execute`], but a project command runs on `project` instead of the active
     /// one. Transport commands only work on the active project, the one that plays.
     pub fn execute_in(&mut self, project: Option<ProjectId>, id: &str, params: &Value) -> Result<Value, CommandError> {
+        self.execute_in_with_note_check(project, id, params, &|_| Ok(()))
+    }
+
+    /// As [`Self::execute_in`], checking the destination of an implicit note render
+    /// before writing. A metadata-only edit needs no write grant.
+    pub fn execute_in_with_note_check(
+        &mut self,
+        project: Option<ProjectId>,
+        id: &str,
+        params: &Value,
+        check_notes: &dyn Fn(&Path) -> Result<(), String>,
+    ) -> Result<Value, CommandError> {
         if let Some(result) = self.listed_or_projects_command(project, id, params) {
             return result;
         }
@@ -1521,7 +1533,7 @@ impl Projects {
         }
         // A command may need a plug-in that has started meanwhile, or add one.
         self.poll_plugins();
-        let result = self.dispatch_command(project, id, params, policy);
+        let result = self.dispatch_command(project, id, params, policy, check_notes);
         self.poll_plugins();
         result
     }
@@ -1578,6 +1590,7 @@ impl Projects {
         id: &str,
         params: &Value,
         policy: Option<Policy>,
+        check_notes: &dyn Fn(&Path) -> Result<(), String>,
     ) -> Result<Value, CommandError> {
         let target = project.or(self.tabs.active);
         if let Some(target) = target
@@ -1585,7 +1598,7 @@ impl Projects {
         {
             self.back_up_critical(target);
         }
-        let result = self.session_mut(project)?.execute(id, params);
+        let result = self.session_mut(project)?.execute_checked(id, params, check_notes);
         let Ok(value) = &result else { return result };
         match policy.map_or(crate::After::Nothing, |p| p.after) {
             crate::After::Nothing => {}

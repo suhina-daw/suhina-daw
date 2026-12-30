@@ -135,7 +135,9 @@ every C).
   seconds). Every strike in the searched range becomes a chord of its own, so a loop of four
   chords gives four. While it searches, the rows say *Finding notes… N %* and the tool is
   **Cancel** (`clip.cancelNoteSearch`). When the search is done its chords are put on the clip
-  in place of the ones the clip had in that range (`clip.takeNotes`, one undo step). With no
+  in place of the ones the clip had in that range (`clip.takeNotes`, one undo step). If the user
+  visits another clip, taking waits until the original clip is back on screen. The rows report
+  when a search stops at the chord or duration limit. With no
   notes yet the rows say *Click Find notes to find the notes of the clip, or drag across a part
   of it first*, and have **Find notes** under those words as well, where it is looked for first.
 - **A step that gives no notes says so in the rows**, in the place of those words: a search that
@@ -231,7 +233,10 @@ every C).
   picked notes go no further that way*). The keys are the keymap's, so a key changed in Settings
   is changed here too.
 - **Clear**, beside Find notes while the clip has notes, forgets them and plays the file as it was
-  (`clip.clearNotes`).
+  (`clip.clearNotes`). It also cancels a pending search for this clip. An older search cannot
+  put the notes back after Clear.
+- While Reverse is on, the tab explains how to return to the forward recording to edit notes.
+  Replacing a selected added note clears its selection even if the new note has the same index.
 
 To a screen reader the rows are *Chord notes*, a note of the first chord *Chord note C3* and its
 right end *End of chord note C3*, a note of a later chord *Chord note C3, chord 2* and *End of

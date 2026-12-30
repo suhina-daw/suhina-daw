@@ -114,7 +114,7 @@ struct Put {
 }
 
 /// One note of the chord: how many carriers it owns, alone or with another note, how loud it
-/// starts (the root of its carriers' summed powers on the first channel, in source units) and how
+/// starts (the root of its carriers' mean stereo power, in source units) and how
 /// long it takes to fall [`HEARD_DB`] below that, at most the measured length. A note that rings
 /// on from an earlier strike says how long before the chord it was struck (`since`), and sounds
 /// as long as [`Analysis::found`] was told, where it was.
@@ -397,7 +397,10 @@ pub fn strikes(
     }
     let channels = usize::from(channels);
     let hop = ((STRIKE_HOP * f64::from(sample_rate)) as usize).max(8);
-    let part = samples.get(range.start * channels..range.end.saturating_mul(channels)).unwrap_or_default();
+    if range.start >= range.end || range.end > samples.len() / channels {
+        return Vec::new();
+    }
+    let part = samples.get(range.start * channels..range.end * channels).unwrap_or_default();
     // Each hop's energy of change, averaged over the channels; a sample that is not finite counts
     // as silence.
     let energy: Vec<f64> = part
@@ -576,6 +579,20 @@ pub fn analyze_with(
     notes: &[SourceNote],
     ringing: &[Ringing],
 ) -> Result<Analysis, Error> {
+    analyze_range(samples, sample_rate, channels, report, report.range.clone(), notes, ringing)
+}
+
+/// Measures the actual chord, including any sustain after the instrument fit's shorter
+/// window. A fit may restart at a later pitch, but that cannot move the chord's strike.
+pub fn analyze_range(
+    samples: &[f32],
+    sample_rate: u32,
+    channels: u16,
+    report: &Report,
+    range: std::ops::Range<usize>,
+    notes: &[SourceNote],
+    ringing: &[Ringing],
+) -> Result<Analysis, Error> {
     if ringing.iter().any(|rung| !(rung.since.is_finite() && rung.since >= 0.0)) {
         return Err(Error::InvalidSettings);
     }
@@ -597,11 +614,11 @@ pub fn analyze_with(
     }
     let rate = f64::from(sample_rate);
     let total = samples.len() / channels;
-    let start = report.range.start;
+    let start = range.start;
     if start > total {
         return Err(Error::InvalidRange);
     }
-    let length = (report.range.end.min(total).max(start) - start).min((MAX_SECONDS * rate) as usize);
+    let length = (range.end.min(total).max(start) - start).min((MAX_SECONDS * rate) as usize);
     let fitted = usize::from(report.channel).min(channels - 1);
     let signals: Vec<Vec<f64>> = (0..channels)
         .map(|channel| {
@@ -1134,7 +1151,7 @@ impl Analysis {
     /// A note's level where the measurement starts, the seconds it stays within [`HEARD_DB`]
     /// of the level it was struck at, and how far under that level it is at the end, in dB:
     /// `fallen` is how far under it the note is at the start already (0 for a note struck
-    /// here). From its carriers on the first channel, on a grid of 20 ms. The time is read from
+    /// here). Average powers across channels on a grid of 20 ms. The time is read from
     /// the carriers the note owns alone when it has some: a shared one sounds on with the other
     /// note. A note that rings on is followed in the carriers it owns alone only, from their
     /// mean level over the first tenth of a second (the strike it rings into reaches every
@@ -1151,21 +1168,25 @@ impl Analysis {
             let (half, hop) = (band.size as f64 / 2.0, band.hop.max(1) as f64);
             for carrier in &band.carriers {
                 let share: f64 = carrier.owners.iter().filter(|(n, _)| *n == note).map(|(_, s)| *s).sum();
-                let Some(frames) = carrier.frames.first().filter(|frames| share > 0.0 && !frames.is_empty()) else {
+                if share <= 0.0 {
                     continue;
                 };
                 let own = carrier.owners.len() == 1;
                 unshared += usize::from(own);
-                for (step, (slot, alone)) in power.iter_mut().zip(alone.iter_mut()).enumerate() {
-                    // The frame whose center is nearest, read at this moment through its slope.
-                    let at = step as f64 * STEP_SECONDS * rate;
-                    let frame = (((at - half) / hop).round().max(0.0) as usize).min(frames.len() - 1);
-                    let Some([p, q, ps, qs]) = frames.get(frame) else { continue };
-                    let slope = ((at - (frame as f64 * hop + half)) / half).clamp(-1.0, 1.0);
-                    let value = share * share * ((p + slope * ps).powi(2) + (q + slope * qs).powi(2));
-                    *slot += value;
-                    if own {
-                        *alone += value;
+                // Keep both sides of a stereo recording, even when their phases cancel.
+                for frames in carrier.frames.iter().filter(|frames| !frames.is_empty()) {
+                    for (step, (slot, alone)) in power.iter_mut().zip(alone.iter_mut()).enumerate() {
+                        // The frame whose center is nearest, read at this moment through its slope.
+                        let at = step as f64 * STEP_SECONDS * rate;
+                        let frame = (((at - half) / hop).round().max(0.0) as usize).min(frames.len() - 1);
+                        let Some([p, q, ps, qs]) = frames.get(frame) else { continue };
+                        let slope = ((at - (frame as f64 * hop + half)) / half).clamp(-1.0, 1.0);
+                        let value = share * share * ((p + slope * ps).powi(2) + (q + slope * qs).powi(2))
+                            / self.channels as f64;
+                        *slot += value;
+                        if own {
+                            *alone += value;
+                        }
                     }
                 }
             }
