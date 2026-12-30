@@ -49,7 +49,7 @@ pub struct DeviceBox {
     /// For a device group: its settings and branches.
     pub group: Option<GroupBox>,
     pub name: String,
-    /// The device's own name before a preset named it, for the header's hover text ([`preset_of`]).
+    /// The device's own name before a preset named it, for the header's hover text.
     pub preset_of: Option<String>,
     /// What it is: a built-in effect or instrument, a plug-in format, or one Suhina cannot run.
     pub kind: String,

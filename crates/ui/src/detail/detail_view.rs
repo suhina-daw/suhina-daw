@@ -1546,7 +1546,7 @@ fn hint(painter: &egui::Painter, area: Rect, text: &str) {
     painter.text(area.center(), Align2::CENTER_CENTER, text, theme::ui_font(theme::TEXT), hint_ink());
 }
 
-/// The hover text of a device's panel: over its title, "Preset of <device>" when a preset named
+/// The hover text of a device's panel: over its title, `Preset of <device>` when a preset named
 /// it, else `rest`.
 fn panel_tooltip(ui: &Ui, title: Rect, device: &DeviceBox, renaming: bool, rest: &str) -> String {
     let over_title = !renaming && ui.ctx().pointer_hover_pos().is_some_and(|p| title.contains(p));
