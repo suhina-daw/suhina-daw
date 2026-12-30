@@ -134,6 +134,20 @@ fn the_bar_along_the_bottom_moves_the_view_sideways_only() {
     assert!((offset.x - 400.0).abs() < 40.0 && offset.y == 0.0, "the view follows the thumb: {offset}");
 }
 
+/// A view lower than the 64 points egui gives a scroll area by default scrolls to its end.
+#[test]
+fn a_low_view_stays_at_its_end_and_its_bar_inside_it() {
+    let low = Rect::from_min_size(AREA.min, Vec2::new(200.0, 40.0));
+    let mut harness = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(300.0, 300.0))
+        .build_ui_state(|ui, offset: &mut f32| vertical_bar(ui, low, "low", 200.0, offset), 160.0);
+    harness.run();
+    assert_eq!(*harness.state(), 160.0);
+    let bar = harness.get_by_role(Role::ScrollBar).rect();
+    assert!(bar.bottom() <= low.bottom() + 0.5, "{bar:?} in {low:?}");
+}
+
 /// Zooming in puts a view further along than its contents reached the frame before.
 #[test]
 fn a_view_whose_contents_grow_stays_where_it_was_put() {

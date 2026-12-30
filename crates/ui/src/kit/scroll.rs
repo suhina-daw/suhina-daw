@@ -58,6 +58,9 @@ pub fn bars(ui: &mut Ui, area: Rect, id_salt: impl Hash + std::fmt::Debug, conte
     let output = egui::ScrollArea::new([most.x > 0.0, most.y > 0.0])
         .id_salt("list-scroll-bar")
         .auto_shrink([false, false])
+        // egui makes a scroll area at least 64 points each way: a lower view would end too early.
+        .min_scrolled_width(0.0)
+        .min_scrolled_height(0.0)
         .scroll_source(ScrollSource::SCROLL_BAR)
         .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
         .scroll_offset(*offset)

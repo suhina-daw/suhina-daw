@@ -361,6 +361,8 @@ pub struct ArrangementViewState {
     /// A finger on a touch screen moves the view: it went down on an empty spot of a lane or on
     /// the space under the last one, and is still held.
     pub(super) finger_pan: crate::kit::scroll::FingerPan,
+    /// The same over the return rows, which scroll apart from the tracks.
+    pub(super) returns_finger: crate::kit::scroll::FingerPan,
     /// A track to scroll into view on the next frame: one just added or selected from the
     /// keyboard (#918).
     pub reveal: Option<TrackId>,
@@ -498,6 +500,7 @@ impl Default for ArrangementViewState {
             track_drop: None,
             panning: false,
             finger_pan: crate::kit::scroll::FingerPan::default(),
+            returns_finger: crate::kit::scroll::FingerPan::default(),
             reveal: None,
             zoom_one: false,
             drop: None,

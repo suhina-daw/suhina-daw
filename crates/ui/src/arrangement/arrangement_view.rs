@@ -722,7 +722,9 @@ fn show_lanes(
             }
         }
     }
-    state.returns_scroll = state.returns_scroll.clamp(0.0, returns_past);
+    let finger = state.returns_finger.moved(ui);
+    state.scroll.x -= finger.x;
+    state.returns_scroll = (state.returns_scroll - finger.y).clamp(0.0, returns_past);
     // Free movement with the middle button held: the timeline follows the pointer both ways.
     let (middle_pressed, middle_down, delta) = ui.input(|i| {
         (
@@ -1977,6 +1979,13 @@ fn show_lanes(
     painter.hline(area.x_range(), fixed.top() - 0.5, theme::hairline(band_line));
     let fixed_painter = painter.with_clip_rect(fixed);
     let returns_painter = painter.with_clip_rect(returns_area);
+    // Under what the returns hold, so a finger on an empty spot scrolls them as the wheel does. Only
+    // drags: a click there is nobody's, as before.
+    let returns_time = Rect::from_x_y_ranges(time.x_range(), returns_area.y_range());
+    if returns_past > 0.5 {
+        let space = ui.interact(returns_time, Id::unique("arrangement-returns-space"), Sense::drag());
+        state.returns_finger.starts(ui, &space);
+    }
     for lane in &returns {
         let Some(row) = row_of(lane.track) else { continue };
         for clip in &lane.clips {
@@ -2303,6 +2312,10 @@ fn show_lanes(
     let lanes_shown = Rect::from_x_y_ranges(time.x_range(), lanes_area.y_range());
     let content = Vec2::new(most_x + time.width(), content_height + ROOM_BELOW_TRACKS);
     crate::kit::scroll::bars(ui, lanes_shown, "arrangement-scroll", content, &mut state.scroll);
+    if returns_past > 0.5 {
+        let id = "arrangement-returns-scroll";
+        crate::kit::scroll::vertical_bar(ui, returns_time, id, returns_height, &mut state.returns_scroll);
+    }
     let beat_at =
         |x: f32, free: bool| grid.place(f64::from((x - time.left() + state.scroll.x) / state.beat_width), free, false);
     let free = ui.input(|i| i.modifiers.alt);
