@@ -1307,6 +1307,10 @@ impl Store {
             return false;
         }
         let mut changed = false;
+        // A pin the new place has already is the one pin the file keeps.
+        if self.pins.iter().any(|p| p == from) {
+            self.pins.retain(|p| p != to);
+        }
         for pin in self.pins.iter_mut().filter(|p| *p == from) {
             *pin = to.to_string();
             changed = true;
@@ -1325,6 +1329,11 @@ impl Store {
             changed = true;
         }
         changed
+    }
+
+    /// Every item something is kept for: pinned, recent or tagged. One may come more than once.
+    pub fn kept_items(&self) -> impl Iterator<Item = &String> {
+        self.pins.iter().chain(self.recent.values().flatten()).chain(self.tagged.keys())
     }
 
     /// Forgets everything kept for an item that is gone: its pin, its places among the recent

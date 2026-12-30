@@ -572,7 +572,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "device.savePreset",
-        label: "Save a built-in device's values and native Instrument model/source or NAM file reference, or a drum kit's pads, into the library: Presets/<device>/<name>.<device id>.preset.suhina, or Presets/drum-kit/<name>.drum-kit.preset.suhina; a preset of the same name is replaced",
+        label: "Save a built-in device's values and native Instrument model/source or NAM file reference, or a drum kit's pads, into the library: Presets/<device>/User/<name>.<device id>.preset.suhina, or Presets/drum-kit/User/<name>.drum-kit.preset.suhina; a preset of the same name is replaced and keeps the author, artist, description and tags it had unless this gives others",
         params: &[
             DEVICE_TRACK,
             DEVICE,
@@ -582,11 +582,16 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
                 ParamType::Bool,
                 "Instrument only: collect its source beside the preset so the folder can move",
             ),
+            crate::library::PRESET_AUTHOR,
+            crate::library::PRESET_ARTIST,
+            crate::library::PRESET_DESCRIPTION,
+            crate::library::PRESET_TAGS,
         ],
         kind: CommandKind::on(crate::commands::Target::Library, crate::commands::Effect::Change),
         run: devices::save_preset,
         policy: Policy {
             heard: false,
+            after: After::PresetSaved,
             agents: Agents::Denied("the user keeps their library's presets"),
             ..Policy::DEFAULT
         },

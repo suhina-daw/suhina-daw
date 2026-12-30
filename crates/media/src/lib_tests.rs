@@ -363,3 +363,31 @@ fn a_project_opened_by_its_bare_name_finds_its_files_beside_it() {
     let found = locate("tests/data/tones-plain.stem.mp4", None, std::path::Path::new(""), &Trusted::default());
     assert!(found.is_some_and(|p| p.ends_with("tones-plain.stem.mp4")));
 }
+
+/// A preset's asset named by its place before the `User` folder is found in it, under the same
+/// trust, and a file still in the old place comes first (ADR 0036 › Amendment: the preset folders).
+#[test]
+fn a_presets_asset_is_found_where_the_preset_moved() {
+    let dir = std::env::temp_dir().join(format!("suhina-media-moved-asset-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let old = dir.join("Suhina/Presets/instrument/Bell.assets/ab/bell.wav");
+    let new = dir.join("Suhina/Presets/instrument/User/Bell.assets/ab/bell.wav");
+    let project = dir.join("song");
+    std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(&new, b"new").unwrap();
+    let name = old.display().to_string();
+    let find = |trusted: &Trusted| locate(&name, Some(&name), &project, trusted);
+    assert_eq!(find(&Trusted { local: true, ..Trusted::default() }), Some(new.clone()));
+    assert_eq!(find(&Trusted { files: [old.clone()].into(), ..Trusted::default() }), Some(new.clone()));
+    assert_eq!(find(&Trusted { folders: vec![dir.join("Suhina")], ..Trusted::default() }), Some(new.clone()));
+    assert_eq!(find(&Trusted::default()), None, "an untrusted project reads it no more than before");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, b"old").unwrap();
+    assert_eq!(find(&Trusted { local: true, ..Trusted::default() }), Some(old));
+    for other in ["Presets/instrument/Bell/bell.wav", "Other/instrument/Bell.assets/bell.wav", "Presets/a.assets"] {
+        assert_eq!(moved_preset_asset(Path::new(other)), None, "{other}");
+    }
+    assert_eq!(moved_preset_asset(&new), None, "one already there is not looked for further in");
+    let _ = std::fs::remove_dir_all(&dir);
+}

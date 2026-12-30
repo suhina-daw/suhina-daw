@@ -500,7 +500,7 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   through `device.add` at the pad's path. Settings › MIDI has opt-in **Pad controller follows
   bank** (notes 36–51 play the visible 16-pad bank) and **Follow MIDI notes** (a live MIDI note
   selects and reveals its pad). `device.savePreset {track, device, name}` saves a kit
-  under `Presets/drum-kit/`; `device.add {preset}` or `track.add {preset}` brings it back, and the
+  under `Presets/drum-kit/User/`; `device.add {preset}` or `track.add {preset}` brings it back, and the
   result names any sample files it could not read. The preset's embedded sample, Faust and
   file-backed device paths are confined to the agent's read root, like the preset file itself.
 

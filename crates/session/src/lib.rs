@@ -86,6 +86,7 @@ mod player;
 mod player_sync;
 mod plugin_edits;
 mod plugins;
+mod preset_folders;
 mod preview;
 mod project_audio;
 mod projects;
@@ -156,6 +157,7 @@ pub use note_expression::{Lfo, Wave as LfoWave};
 pub use notes::{MAX_NOTES_PER_CLIP, MAX_NOTES_PER_COMMAND, midi_velocity};
 pub use player::{OutputHandle, Player};
 pub use plugins::{device_plugin, plugin_commands};
+pub use preset_folders::{SHIPPED_FOLDER, USER_FOLDER, move_old_presets, preset_file_details, unpack_stock_presets};
 pub use projects::{DeviceInputs, MAX_DEVICE_INPUTS};
 pub use projects::{
     MAX_OPEN_PROJECTS, OpenOptions, ProjectId, Projects, all_commands, commands_markdown, keep_saved_trust, params_of,

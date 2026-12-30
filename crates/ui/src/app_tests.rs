@@ -514,7 +514,7 @@ fn a_kit_preset_drop_decodes_its_samples_on_the_drop_worker() {
         )
         .unwrap();
     session.execute("device.savePreset", &json!({ "track": track, "device": 0, "name": "Kit A" })).unwrap();
-    let preset = dir.join("Presets/drum-kit/Kit A.drum-kit.preset.suhina");
+    let preset = dir.join("Presets/drum-kit/User/Kit A.drum-kit.preset.suhina");
     let mut app = App::new();
     app.set_session(session, &[]);
     let item = drop::BrowserItem {
@@ -1414,7 +1414,7 @@ fn a_kit_preset_drop_says_when_a_sample_could_not_be_read() {
         .execute("device.loadSample", &json!({ "track": 1, "device": "0/0/0", "path": sample.display().to_string() }))
         .unwrap();
     source.execute("device.savePreset", &json!({ "track": 1, "device": 0, "name": "Kit" })).unwrap();
-    let preset = dir.join("Presets/drum-kit/Kit.drum-kit.preset.suhina");
+    let preset = dir.join("Presets/drum-kit/User/Kit.drum-kit.preset.suhina");
     std::fs::remove_file(&sample).unwrap();
 
     let mut app = App::new();

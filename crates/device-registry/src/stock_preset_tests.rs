@@ -26,7 +26,7 @@ const NOTES: &[u8] = &[24, 36, 48, 60, 72, 84, 96];
 /// What is wrong with the preset file at `path` whose key is `key` and whose text is `text`, each
 /// fault naming its field; empty for one that can ship.
 fn faults(key: &str, path: &str, text: &str) -> Vec<String> {
-    let (preset, tags) = match read_preset_file(text.as_bytes()) {
+    let (preset, details) = match read_preset_file(text.as_bytes()) {
         Ok(read) => read,
         Err(e) => return vec![e],
     };
@@ -45,10 +45,23 @@ fn faults(key: &str, path: &str, text: &str) -> Vec<String> {
     if let Err(e) = check_preset_name(&preset.name) {
         faults.push(format!("name: {e}"));
     }
-    if tags.is_empty() {
+    if details.author.is_empty() {
+        faults.push("author: a stock preset says who made it".into());
+    }
+    if details.tags.is_empty() {
         faults.push("tags: a stock preset has at least one".into());
     }
     let file: serde_json::Value = serde_json::from_str(text).unwrap();
+    // The reader cuts and cleans a text; a file that ships holds it as it is shown.
+    let mut shown = file.clone();
+    details.write(shown.as_object_mut().unwrap());
+    for field in ["author", "artist", "description", "tags"] {
+        let given = &file[field];
+        let empty = given == "" || given.as_array().is_some_and(Vec::is_empty);
+        if !empty && shown[field] != *given {
+            faults.push(format!("{field}: too long, or with hidden characters, empty or repeated parts"));
+        }
+    }
     let values = file["params"].as_object().unwrap();
     for (id, read) in &preset.params {
         match values.get(*id).and_then(serde_json::Value::as_f64) {
@@ -272,6 +285,7 @@ fn a_faulty_stock_preset_is_told_by_its_field() {
     let mut good: serde_json::Value =
         serde_json::from_slice(&write_preset_file("utility", "Mine", None, &[]).unwrap()).unwrap();
     good["tags"] = serde_json::json!(["plain"]);
+    good["author"] = "someone".into();
     let check = |change: &dyn Fn(&mut serde_json::Value)| {
         let mut file = good.clone();
         change(&mut file);
@@ -287,6 +301,8 @@ fn a_faulty_stock_preset_is_told_by_its_field() {
     };
     one(&|file| file["name"] = "Other".into(), "name is \"Other\"");
     one(&|file| file["tags"] = serde_json::json!([]), "tags");
+    one(&|file| file["author"] = "".into(), "author");
+    one(&|file| file["description"] = "d".repeat(501).into(), "description");
     one(&|file| file["params"][id] = (first.max + 1.0).into(), id);
     one(&|file| drop(file["params"].as_object_mut().unwrap().remove(id)), &format!("{id} is missing"));
     one(&|file| file["params"]["nothing"] = 0.into(), "has no nothing");
@@ -304,6 +320,7 @@ fn a_silent_and_a_clipping_stock_preset_are_told() {
         let mut file: serde_json::Value =
             serde_json::from_slice(&write_preset_file(device, "Mine", None, values).unwrap()).unwrap();
         file["tags"] = serde_json::json!(["plain"]);
+        file["author"] = "someone".into();
         faults(&format!("{device}/mine"), &format!("presets/{device}/Mine.{device}.preset.suhina"), &file.to_string())
     };
     assert_eq!(rendered("utility", &[]), Vec::<String>::new());
