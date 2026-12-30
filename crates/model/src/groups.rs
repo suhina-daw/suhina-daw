@@ -546,7 +546,23 @@ pub fn walk_devices(devices: &[Device]) -> Vec<(Vec<usize>, &Device)> {
 /// effects unless their stored role says instrument.
 fn held_as_instrument(d: &Device) -> bool {
     d.instrument
-        || matches!(&d.kind, DeviceKind::Builtin(id) if matches!(id.as_str(), "sampler" | "fm-synth" | "instrument" | "subtractive" | "pitch"))
+        || matches!(
+            &d.kind,
+            DeviceKind::Builtin(id)
+                if matches!(
+                    id.as_str(),
+                    "sampler"
+                        | "fm-synth"
+                        | "instrument"
+                        | "subtractive"
+                        | "drum-synth"
+                        | "violin"
+                        | "viola"
+                        | "cello"
+                        | "double-bass"
+                        | "pitch"
+                )
+        )
         || matches!(&d.kind, DeviceKind::Group(group) if group.drum_kit)
 }
 

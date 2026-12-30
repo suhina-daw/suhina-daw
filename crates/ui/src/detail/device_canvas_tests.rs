@@ -6464,11 +6464,22 @@ fn the_double_basses_dial_captions_fit_without_shrinking() {
     dial_captions_fit("double-bass");
 }
 
+#[test]
+fn the_drum_synths_dial_captions_fit_without_shrinking() {
+    dial_captions_fit("drum-synth");
+}
+
 fn dial_captions_fit(id: &str) {
     let panel = suhina_device_registry::panel(id).unwrap();
     let parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
-    for (canvas_name, canvas) in [("compact", panel.ui.clone().unwrap()), ("expanded", panel.expanded.clone().unwrap())]
-    {
+    let mut canvases: Vec<(&str, std::sync::Arc<DeviceUi>)> = Vec::new();
+    if let Some(compact) = panel.ui.clone() {
+        canvases.push(("compact", compact));
+    }
+    if let Some(expanded) = panel.expanded.clone() {
+        canvases.push(("expanded", expanded));
+    }
+    for (canvas_name, canvas) in canvases {
         let preview = canvas.clone();
         let params = parameters.clone();
         let size = Vec2::new(canvas.size[0], canvas.size[1]);

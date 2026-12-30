@@ -1,0 +1,1 @@
+- Drum Synth: a one-shot synthesized drum voice with Kick, Snare, Hi-hat, Clap, Tom and Cymbal voices, each with its own tuning, decay and tone controls, a shared Volume, a Hi-hat choke group that cuts other hi-hats on a drum kit's pads or a group's branches, and a compact panel with the selected voice's dials and its decay envelope as a curve ([spec](docs/spec/drum-synth.md)).
