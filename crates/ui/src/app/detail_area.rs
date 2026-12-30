@@ -1011,8 +1011,8 @@ impl App {
         // The device whose Configure dialog is open builds its full parameter catalog; no other
         // plug-in pays for one.
         let configured = detail_view::configured(ui.ctx()).map(|(track, at, _)| (track, at));
-        if let Some((track, at, text, taken)) = self.preset_views.ask.take() {
-            detail_view::ask_name(ui.ctx(), track, &at, &text, Some(taken));
+        if let Some(ask) = self.preset_views.ask.take() {
+            detail_view::ask_name(ui.ctx(), ask);
         }
         let active = self.projects.active();
         self.preset_views

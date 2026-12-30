@@ -221,6 +221,19 @@ fn several_presets_are_edited_together_and_undo_goes_back_in_turn() {
     click(&mut h, "Tag warm, on 2 of 3: give it to all");
     assert_eq!(details(&dir, "Three").tags, ["warm"]);
 
+    // A tried preset that an edit keeps is a step of its own, before the edit's.
+    pick(&mut h, "Browser One", Modifiers::NONE);
+    click(&mut h, "Try on Drums");
+    set_gain(&mut h, 8.0);
+    let step = |h: &mut Harness<'static, App>, id: &'static str| {
+        h.state_mut().run(&Action::new(id, json!({})));
+        h.run();
+        (gain_heard(h), details(&dir, "Three").tags.len())
+    };
+    assert_eq!([(); 3].map(|()| step(&mut h, "edit.undo")), [(1.0, 1), (3.0, 1), (3.0, 0)]);
+    assert_eq!([(); 3].map(|()| step(&mut h, "edit.redo")), [(3.0, 1), (1.0, 1), (8.0, 1)]);
+    assert_eq!([(); 2].map(|()| step(&mut h, "edit.undo")), [(1.0, 1), (3.0, 1)]);
+
     // An edit of the project after them is taken back first.
     set_gain(&mut h, 9.0);
     let undo = |h: &mut Harness<'static, App>| {
@@ -269,6 +282,217 @@ fn a_collection_is_made_named_and_told_why_it_cannot_be_exported() {
     h.state_mut().set_picked(asked.field, dir.join("Night Drive.zip"));
     assert!(dir.join("Night Drive.collection.zip").exists(), "{:?}", h.state().status());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_text_left_by_choosing_another_row_is_saved_for_the_row_it_was_typed_for() {
+    let (dir, mut h) = view("view-left");
+    let made = |h: &Harness<'static, App>| h.state().projects().preset_changes_made();
+    let typed = |h: &mut Harness<'static, App>, field: &str, text: &str| {
+        click(h, field);
+        h.event(egui::Event::Text(text.into()));
+        h.run();
+    };
+    pick(&mut h, "Browser One", Modifiers::NONE);
+    pick(&mut h, "Browser Two", Modifiers::COMMAND);
+    typed(&mut h, "Artist", "Me");
+    pick(&mut h, "Browser Three", Modifiers::NONE);
+    let artists = |dir: &std::path::Path| ["One", "Two", "Three"].map(|name| details(dir, name).artist);
+    assert_eq!((artists(&dir), made(&h)), (["Me", "Me", ""].map(String::from), 1));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!(artists(&dir), [""; 3].map(String::from), "one step back");
+    // Back on them, the field has what the presets have, and Escape gives a text up.
+    pick(&mut h, "Browser One", Modifiers::NONE);
+    pick(&mut h, "Browser Two", Modifiers::COMMAND);
+    typed(&mut h, "Artist", "No");
+    h.key_press(Key::Escape);
+    h.run();
+    pick(&mut h, "Browser Three", Modifiers::NONE);
+    assert_eq!((artists(&dir), made(&h)), ([""; 3].map(String::from), 1));
+
+    // A collection's text, and one saved with Enter once only.
+    click(&mut h, "New collection with the selected preset");
+    typed(&mut h, "Artist", "Kivi");
+    pick(&mut h, "Browser One", Modifiers::NONE);
+    let artist = |h: &mut Harness<'static, App>| {
+        h.state_mut().projects_mut().collections()[0].collection.as_ref().unwrap().artist.clone()
+    };
+    assert_eq!((artist(&mut h), made(&h), details(&dir, "One").artist), ("Kivi".into(), 3, String::new()));
+    pick(&mut h, "Browser New collection", Modifiers::NONE);
+    typed(&mut h, "Description", "Slow");
+    h.key_press(Key::Enter);
+    h.run();
+    pick(&mut h, "Browser One", Modifiers::NONE);
+    assert_eq!(made(&h), 4);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn every_fault_and_every_tag_can_be_reached() {
+    let (dir, mut h) = view("view-reach");
+    pick(&mut h, "Browser One", Modifiers::NONE);
+    pick(&mut h, "Browser Two", Modifiers::COMMAND);
+    pick(&mut h, "Browser Three", Modifiers::COMMAND);
+    click(&mut h, "New collection with the 3 selected presets");
+    click(&mut h, "Export the collection as one file");
+    assert_eq!(h.query_all_by_label_contains("Cannot export").count(), 6);
+    let scroll = |h: &mut Harness<'static, App>, over: &str| {
+        let at = h.get_by_label_contains(over).rect().center();
+        h.hover_at(at);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Unknown,
+            delta: egui::vec2(0.0, -400.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(20);
+    };
+    scroll(&mut h, "Cannot export: One: Author");
+    h.get_by_label_contains("Cannot export: Two: Tags").click();
+    h.run();
+    assert_eq!(h.state().browser.selected.first().map(|item| &*item.name), Some("Two"));
+    assert!(h.state_mut().take_pick_request().is_none());
+
+    // Eight long tags on one of two presets: the last is given to both, and taken off.
+    let tags: Vec<String> = (1..=8).map(|n| format!("a rather long tag number {n}")).collect();
+    let key = preset(&dir, "One").display().to_string();
+    h.state_mut().projects_mut().execute("device.setPresetDetails", &json!({ "preset": key, "tags": tags })).unwrap();
+    pick(&mut h, "Browser One", Modifiers::NONE);
+    pick(&mut h, "Browser Two", Modifiers::COMMAND);
+    h.run();
+    scroll(&mut h, "Tag a rather long tag number 1");
+    click(&mut h, "Tag a rather long tag number 8, on 1 of 2: give it to all");
+    assert_eq!(details(&dir, "Two").tags, tags[7..]);
+    click(&mut h, "Take tag a rather long tag number 8 off all of them");
+    assert_eq!((details(&dir, "One").tags.len(), details(&dir, "Two").tags.len()), (7, 0));
+    h.state_mut().run(&Action::new("edit.undo", json!({})));
+    assert_eq!((details(&dir, "One").tags.len(), details(&dir, "Two").tags.len()), (8, 1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_details_undo_takes_back_only_that_presets_details() {
+    let (dir, mut h) = view("view-details-undo");
+    pick(&mut h, "Browser One", Modifiers::NONE);
+    click(&mut h, "New collection with the selected preset");
+    pick(&mut h, "Browser Two", Modifiers::NONE);
+    click(&mut h, "Edit preset details");
+    assert!(h.query_by_label("Undo preset details").is_none(), "the last change is a collection");
+    click(&mut h, "Preset artist name");
+    type_name(&mut h, "Me");
+    set_gain(&mut h, 9.0);
+    click(&mut h, "Undo preset details");
+    assert_eq!((&*details(&dir, "Two").artist, gain_heard(&h)), ("", 9.0));
+    assert!(h.query_by_label("Undo preset details").is_none());
+    let undo = |h: &mut Harness<'static, App>, id: &'static str| {
+        h.state_mut().run(&Action::new(id, json!({})));
+        h.run();
+        h.state_mut().projects_mut().collections().len()
+    };
+    assert_eq!(undo(&mut h, "edit.redo"), 1);
+    assert_eq!(details(&dir, "Two").artist, "Me");
+    assert_eq!(undo(&mut h, "edit.undo"), 1);
+    assert_eq!((&*details(&dir, "Two").artist, gain_heard(&h)), ("", 9.0));
+    assert_eq!((undo(&mut h, "edit.undo"), gain_heard(&h)), (1, 3.0));
+    assert_eq!(undo(&mut h, "edit.undo"), 0, "then the collection");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_device_shown_after_a_tried_instrument_is_the_one_changed() {
+    let (dir, mut h) = library("trial-places");
+    let stock = suhina_device_registry::stock_presets().iter().find(|s| s.preset.device == "fm-synth").unwrap();
+    let run = |h: &mut Harness<'static, App>, id: &'static str, params: serde_json::Value| {
+        h.state_mut().run(&Action::new(id, params));
+        h.run();
+        assert!(!matches!(h.state().status(), Status::Error(_)), "{id}: {:?}", h.state().status());
+    };
+    let track = h.state_mut().projects_mut().execute("track.add", &json!({ "kind": "midi" })).unwrap()["track"].clone();
+    let id = suhina_engine::model::TrackId(u32::try_from(track.as_u64().unwrap()).unwrap());
+    for (at, value) in [3.0, -4.0].into_iter().enumerate() {
+        run(&mut h, "device.add", json!({ "track": track, "id": "eq" }));
+        run(&mut h, "device.setParam", json!({ "track": track, "device": at, "param": "output", "value": value }));
+    }
+    let own = |h: &Harness<'static, App>| -> Vec<(String, f64)> {
+        let session = h.state().session().unwrap();
+        let devices = &session.project().channel_of_track(id).unwrap().devices;
+        let output =
+            |d: &suhina_engine::model::Device| d.params.iter().rev().find(|p| p.id == "output").map(|p| p.value);
+        devices.iter().map(|d| (d.name.clone(), output(d).unwrap_or(0.0))).collect()
+    };
+    run(&mut h, "preset.try", json!({ "track": track, "stock": stock.key }));
+    // The places are the ones shown: the synth, then the two EQs.
+    run(&mut h, "device.savePreset", json!({ "track": track, "device": 1, "name": "First" }));
+    let saved = std::fs::read(preset(&dir, "First")).unwrap();
+    let saved = suhina_device_registry::preset(&saved, 1).unwrap();
+    assert_eq!(saved.params.iter().find(|(id, _)| *id == "output").unwrap().1, 3.0);
+    run(&mut h, "device.setParam", json!({ "track": track, "device": 1, "param": "output", "value": 1.0 }));
+    run(&mut h, "device.move", json!({ "track": track, "device": 2, "to": 1 }));
+    run(&mut h, "device.select", json!({ "track": track, "device": 0 }));
+    assert!(h.state().session().unwrap().tried_preset().is_some());
+    assert_eq!(own(&h), [("EQ".to_owned(), -4.0), ("First".to_owned(), 1.0)]);
+    // The synth itself is kept by an edit, and is then where it was shown.
+    run(&mut h, "device.setEnabled", json!({ "track": track, "device": 0, "enabled": false }));
+    assert!(h.state().session().unwrap().tried_preset().is_none());
+    assert_eq!(own(&h).len(), 3);
+    assert_eq!(own(&h)[1..], [("EQ".to_owned(), -4.0), ("First".to_owned(), 1.0)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn replacing_a_preset_keeps_the_choice_to_collect_its_sample() {
+    let (dir, mut h) = library("header-collect");
+    let run = |h: &mut Harness<'static, App>, id: &'static str, params: serde_json::Value| {
+        h.state_mut().run(&Action::new(id, params));
+        h.run();
+        assert!(!matches!(h.state().status(), Status::Error(_)), "{id}: {:?}", h.state().status());
+    };
+    let kick = dir.with_extension("outside").join("kick.wav");
+    std::fs::create_dir_all(kick.parent().unwrap()).unwrap();
+    std::fs::write(&kick, wave()).unwrap();
+    let track = h.state_mut().projects_mut().execute("track.add", &json!({ "kind": "midi" })).unwrap()["track"].clone();
+    run(&mut h, "track.select", json!({ "track": track }));
+    run(&mut h, "device.add", json!({ "track": track, "id": "instrument" }));
+    run(&mut h, "device.loadSample", json!({ "track": track, "device": 0, "path": kick }));
+    let save = |name: &str| json!({ "track": track, "device": 0, "name": name, "collect": true });
+    let collected = |name: &str| {
+        let read = suhina_device_registry::preset(&std::fs::read(preset(&dir, name)).unwrap(), 1).unwrap();
+        let sample = read.instrument.unwrap().sample.unwrap();
+        let file = preset(&dir, name).with_file_name("").join(&sample.path);
+        assert!(sample.path.starts_with(&format!("{name}.assets/")) && sample.path.ends_with("/kick.wav"));
+        assert_eq!(std::fs::read(file).unwrap(), std::fs::read(&kick).unwrap());
+    };
+    run(&mut h, "device.savePreset", save("Bell"));
+    collected("Bell");
+    run(&mut h, "device.savePreset", save("Bell"));
+    click(&mut h, "Replace preset Bell");
+    assert!(!matches!(h.state().status(), Status::Error(_)), "{:?}", h.state().status());
+    collected("Bell");
+    run(&mut h, "device.savePreset", save("Bell"));
+    type_name(&mut h, "Gong");
+    collected("Gong");
+    // Updating a preset that has its sample beside it needs no choice.
+    run(&mut h, "device.updatePreset", json!({ "track": track, "device": 0 }));
+    collected("Gong");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(kick.parent().unwrap());
+}
+
+/// A short click as a WAV file.
+fn wave() -> Vec<u8> {
+    let samples: Vec<u8> = (0..4800i32).flat_map(|i| (((i * 37) % 2000 - 1000) as i16).to_le_bytes()).collect();
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + samples.len() as u32).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    for (value, bytes) in [(16u32, 4), (1, 2), (1, 2), (48_000, 4), (96_000, 4), (2, 2), (16, 2)] {
+        out.extend(&value.to_le_bytes()[..bytes]);
+    }
+    out.extend(b"data");
+    out.extend((samples.len() as u32).to_le_bytes());
+    out.extend(samples);
+    out
 }
 
 #[test]

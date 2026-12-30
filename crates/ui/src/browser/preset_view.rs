@@ -33,8 +33,10 @@ pub(super) const BAR: f32 = 20.0;
 const LINE: f32 = 19.0;
 const GAP: f32 = 3.0;
 const LABEL: f32 = 72.0;
-/// The most faults of an export shown at once.
+/// The most faults of an export shown at once; the rest are scrolled to.
 const FAULTS: usize = 4;
+/// The most lines of tags shown at once.
+const TAG_LINES: usize = 3;
 
 /// What the view needs to know of the project it is beside.
 #[derive(Debug, Clone, Default)]
@@ -57,6 +59,8 @@ pub enum PresetAsk {
     Try(bool),
     /// Put the tried preset on the track.
     Keep,
+    /// Take back the last change to a preset's details.
+    UndoDetails,
     /// Ask where to write a preset or a collection.
     Export(PathBuf),
 }
@@ -74,6 +78,46 @@ pub(crate) struct PresetRows {
     pub(crate) carried: bool,
     /// Why the last export asked for was not made: of what, and each fault.
     pub(crate) faults: Option<(PathBuf, Vec<ExportFault>)>,
+    /// The text being typed in one of the forms, saved when another row takes the form away.
+    draft: Option<Draft>,
+    /// How many lines the tags of the selected presets took when they were last drawn.
+    tag_lines: usize,
+}
+
+/// A text of a form that is not saved yet.
+#[derive(Debug, Clone)]
+struct Draft {
+    /// The field's draft in the window's memory.
+    id: Id,
+    /// The form it is in, which goes when the selection changes.
+    form: Id,
+    text: String,
+    /// The change it makes, and its parameters without the text.
+    change: Change,
+}
+
+/// What a form's field changes.
+#[derive(Debug, Clone)]
+enum Change {
+    /// This detail of the collection at the path.
+    Collection(String, &'static str),
+    /// The artist of these presets.
+    Artist(Vec<String>),
+    /// A tag these presets get.
+    Tag(Vec<String>),
+}
+
+impl Change {
+    fn run(&self, text: &str, projects: &mut Projects, out: &mut BrowserOut) -> Option<Value> {
+        let (command, params) = match self {
+            Self::Collection(key, detail) => ("collection.edit", json!({ "collection": key, *detail: text })),
+            Self::Artist(keys) => ("preset.editMany", json!({ "presets": keys, "artist": text })),
+            Self::Tag(keys) => ("preset.editMany", json!({ "presets": keys, "addTags": [text] })),
+        };
+        let reply = run_reply(projects, command, params, out)?;
+        said(projects, out);
+        Some(reply)
+    }
 }
 
 impl PresetRows {
@@ -380,7 +424,7 @@ fn faults(state: &BrowserState) -> &[ExportFault] {
 fn faults_height(state: &BrowserState) -> f32 {
     match faults(state).len() {
         0 => 0.0,
-        n => (n.min(FAULTS) + usize::from(n > FAULTS)) as f32 * LINE + GAP,
+        n => n.min(FAULTS) as f32 * LINE + GAP,
     }
 }
 
@@ -390,7 +434,7 @@ pub(super) fn strip_height(state: &BrowserState, plain: f32) -> f32 {
     faults_height(state)
         + match subject(state) {
             Some(Subject::Collection(_)) => lines(4.0),
-            Some(Subject::Several(_)) => lines(3.0),
+            Some(Subject::Several(_)) => lines(2.0 + state.presets.tag_lines.clamp(1, TAG_LINES) as f32),
             // Nothing selected, nothing shown.
             None if one_preset(state).is_none() => 0.0,
             None => plain,
@@ -406,6 +450,7 @@ pub(super) fn strip(
     projects: &mut Projects,
     out: &mut BrowserOut,
 ) -> Option<Rect> {
+    save_left(ui, state, projects, out);
     let below = faults_height(state);
     let (form, wrong) = area.split_top_bottom_at_y(area.bottom() - below);
     if below > 0.0 {
@@ -419,6 +464,26 @@ pub(super) fn strip(
     None
 }
 
+/// The form the selection has.
+fn form_id(subject: &Subject) -> Id {
+    match subject {
+        Subject::Collection(listed) => Id::unique(("collection-form", listed.path.display().to_string())),
+        Subject::Several(presets) => {
+            Id::unique(("several-presets", presets.iter().map(|item| &*item.key).collect::<Vec<_>>()))
+        }
+    }
+}
+
+/// Saves a text left in a form when another selection, or another place of the browser, took the
+/// form away before the field could see the click.
+pub(super) fn save_left(ui: &Ui, state: &mut BrowserState, projects: &mut Projects, out: &mut BrowserOut) {
+    let form = if shown(state) { subject(state).as_ref().map(form_id) } else { None };
+    if let Some(draft) = state.presets.draft.take_if(|draft| Some(draft.form) != form) {
+        ui.data_mut(|d| d.remove::<String>(draft.id));
+        let _ = draft.change.run(&draft.text, projects, out);
+    }
+}
+
 fn line_at(area: Rect, index: usize) -> Rect {
     Rect::from_min_size(
         Pos2::new(area.left() + PAD, area.top() + GAP * 1.5 + index as f32 * (LINE + GAP)),
@@ -427,8 +492,15 @@ fn line_at(area: Rect, index: usize) -> Rect {
 }
 
 /// A caption and a text field, saved when it is left or Enter is pressed: the new text, once it
-/// changed. Escape leaves it as it was.
-fn field(ui: &mut Ui, line: Rect, id: Id, caption: &str, value: &str, hint: &str) -> Option<String> {
+/// changed. Escape leaves it as it was. What is typed is kept in `waiting` until then.
+fn field(
+    ui: &mut Ui,
+    line: Rect,
+    (form, id): (Id, Id),
+    (caption, value, hint): (&str, &str, &str),
+    waiting: &mut Option<Draft>,
+    change: Change,
+) -> Option<String> {
     let label = Rect::from_min_size(line.min, Vec2::new(LABEL, line.height()));
     widgets::text_in(
         ui.painter(),
@@ -447,10 +519,13 @@ fn field(ui: &mut Ui, line: Rect, id: Id, caption: &str, value: &str, hint: &str
     let response = widgets::text_input_at(ui, at, edit);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, caption));
     if response.has_focus() {
+        let text = draft.trim().to_owned();
+        *waiting = (text != value).then_some(Draft { id, form, text, change });
         ui.data_mut(|d| d.insert_temp(id, draft));
         return None;
     }
     if response.lost_focus() {
+        waiting.take_if(|waiting| waiting.id == id);
         ui.data_mut(|d| d.remove::<String>(id));
         let kept = !ui.input(|i| i.key_pressed(Key::Escape));
         return (kept && draft.trim() != value).then(|| draft.trim().to_owned());
@@ -478,7 +553,7 @@ fn collection_form(
         }
     };
     let key = listed.path.display().to_string();
-    let id = Id::unique(("collection-form", &key));
+    let id = form_id(&Subject::Collection(listed.clone()));
     let fields = [
         ("Name", "name", &collection.name, "Name"),
         ("Artist", "artist", &collection.artist, "Who made it"),
@@ -491,10 +566,14 @@ fn collection_form(
             widgets::text_in(&painter, label, Align2::LEFT_CENTER, caption, small.clone(), tier.secondary);
             let text = line.with_min_x(label.right());
             widgets::text_in(&painter, text, Align2::LEFT_CENTER, value, small.clone(), tier.value);
-        } else if let Some(text) = field(ui, line, id.with(param), caption, value, hint) {
-            let reply = run_reply(projects, "collection.edit", json!({ "collection": key, param: text }), out);
+            continue;
+        }
+        let change = Change::Collection(key.clone(), param);
+        let texts = (caption, &**value, hint);
+        let waiting = &mut state.presets.draft;
+        if let Some(text) = field(ui, line, (id, id.with(param)), texts, waiting, change.clone()) {
+            let reply = change.run(&text, projects, out);
             if let Some(path) = reply.as_ref().and_then(|reply| reply["collection"].as_str()) {
-                said(projects, out);
                 // A new name is a new file: the row goes on being the selected one.
                 state.reveal_collection(Path::new(path));
             }
@@ -540,9 +619,9 @@ fn several_form(
     let small = theme::ui_font(theme::TEXT_SMALL);
     let paths: Vec<PathBuf> = presets.iter().filter_map(BrowserItem::path).collect();
     let details: Vec<_> = paths.iter().map(|path| projects.preset_details(path).clone()).collect();
-    let keys: Vec<&str> = presets.iter().map(|item| &*item.key).collect();
+    let keys: Vec<String> = presets.iter().map(|item| item.key.clone()).collect();
     // The drafts belong to this selection as it is written now.
-    let id = Id::unique(("several-presets", &keys));
+    let id = form_id(&Subject::Several(presets.to_vec()));
     let change = |projects: &mut Projects, out: &mut BrowserOut, change: Value| {
         let mut params = change;
         params["presets"] = json!(keys);
@@ -555,18 +634,23 @@ fn several_form(
     let same = details.iter().all(|details| details.artist == common);
     let (value, hint) = if same { (&*common, "Who made them") } else { ("", "Several") };
     let caption = format!("{} presets", presets.len());
-    if let Some(artist) = field(ui, line_at(area, 0), id.with("artist"), "Artist", value, hint)
+    let waiting = &mut state.presets.draft;
+    let given = Change::Artist(keys.clone());
+    let texts = ("Artist", value, hint);
+    if let Some(artist) = field(ui, line_at(area, 0), (id, id.with("artist")), texts, waiting, given.clone())
         && (same || !artist.is_empty())
     {
-        change(projects, out, json!({ "artist": artist }));
+        given.run(&artist, projects, out);
     }
-    if let Some(tag) = field(ui, line_at(area, 1), id.with("tag"), "Add tag", "", "To all of them") {
-        change(projects, out, json!({ "addTags": [tag] }));
+    let given = Change::Tag(keys.clone());
+    let texts = ("Add tag", "", "To all of them");
+    if let Some(tag) = field(ui, line_at(area, 1), (id, id.with("tag")), texts, waiting, given.clone()) {
+        given.run(&tag, projects, out);
     }
 
     // Every tag any of them has, the ones only some have dimmer.
     let line = line_at(area, 2);
-    let painter = ui.painter_at(line);
+    let room = line.with_max_y((area.bottom() - GAP).max(line.bottom()));
     let mut tags: Vec<(String, usize)> = Vec::new();
     for tag in details.iter().flat_map(|details| &details.tags) {
         match tags.iter_mut().find(|(other, _)| other.to_lowercase() == tag.to_lowercase()) {
@@ -574,44 +658,82 @@ fn several_form(
             None => tags.push((tag.clone(), 1)),
         }
     }
-    let mut x = line.left();
     if tags.is_empty() {
-        widgets::text_in(&painter, line, Align2::LEFT_CENTER, &caption, small.clone(), tier.hint);
+        state.presets.tag_lines = 1;
+        widgets::text_in(&ui.painter_at(line), line, Align2::LEFT_CENTER, &caption, small.clone(), tier.hint);
+        return;
     }
-    for (tag, count) in tags {
-        let everywhere = count >= details.len();
-        let words = widgets::text_width(ui, &tag, small.clone());
-        let rect = Rect::from_min_size(Pos2::new(x, line.top()), Vec2::new(words + PAD + 14.0, line.height()));
-        if rect.right() > line.right() {
-            let more = widgets::fitted(&painter, "…", small.clone(), tier.hint, line.right() - x);
-            widgets::paint_text(&painter, Pos2::new(x, line.top() + 1.0), more, tier.hint);
-            break;
-        }
-        let (name, cross) = rect.split_left_right_at_x(rect.right() - 14.0);
-        let label = if everywhere {
-            format!("Tag {tag}, on all of them")
-        } else {
-            format!("Tag {tag}, on {count} of {}: give it to all", details.len())
-        };
-        let response = widgets::button_area(ui, name, id.with(("tag", &tag)), &label).on_hover_text(&label);
-        let ink = match (everywhere, response.hovered()) {
-            (true, _) => tier.value,
-            (false, true) => tier.secondary,
-            (false, false) => tier.hint.gamma_multiply(0.75),
-        };
-        widgets::text_in(&painter, name, Align2::LEFT_CENTER, &tag, small.clone(), ink);
-        if response.clicked() && !everywhere {
-            change(projects, out, json!({ "addTags": [tag] }));
-        }
-        let take = format!("Take tag {tag} off all of them");
-        let remove = widgets::button_area(ui, cross, id.with(("untag", &tag)), &take).on_hover_text(&take);
-        x_mark(&painter, cross.center(), if remove.hovered() { tier.primary } else { tier.hint });
-        if remove.clicked() {
-            change(projects, out, json!({ "removeTags": [tag] }));
-        }
-        x = rect.right() + 4.0;
+    // On as many lines as they need, scrolled past the ones that fit.
+    let widths: Vec<f32> =
+        tags.iter().map(|(tag, _)| widgets::text_width(ui, tag, small.clone()) + PAD + 14.0).collect();
+    let (places, lines) = wrapped(&widths, line.width() - PAD);
+    if std::mem::replace(&mut state.presets.tag_lines, lines) != lines {
+        ui.ctx().request_repaint();
     }
-    let _ = state;
+    scrolled(ui, room, id.with("tags"), lines as f32 * (LINE + GAP) - GAP, |ui, top| {
+        let painter = ui.painter().clone();
+        for ((tag, count), (row, x, width)) in tags.into_iter().zip(places) {
+            let everywhere = count >= details.len();
+            let at = Pos2::new(line.left() + x, top + row as f32 * (LINE + GAP));
+            let rect = Rect::from_min_size(at, Vec2::new(width, LINE));
+            let (name, cross) = rect.split_left_right_at_x(rect.right() - 14.0);
+            let label = if everywhere {
+                format!("Tag {tag}, on all of them")
+            } else {
+                format!("Tag {tag}, on {count} of {}: give it to all", details.len())
+            };
+            let response = widgets::button_area(ui, name, id.with(("tag", &tag)), &label).on_hover_text(&label);
+            let ink = match (everywhere, response.hovered()) {
+                (true, _) => tier.value,
+                (false, true) => tier.secondary,
+                (false, false) => tier.hint.gamma_multiply(0.75),
+            };
+            widgets::text_in(&painter, name, Align2::LEFT_CENTER, &tag, small.clone(), ink);
+            if response.clicked() && !everywhere {
+                change(projects, out, json!({ "addTags": [tag] }));
+            }
+            let take = format!("Take tag {tag} off all of them");
+            let remove = widgets::button_area(ui, cross, id.with(("untag", &tag)), &take).on_hover_text(&take);
+            x_mark(&painter, cross.center(), if remove.hovered() { tier.primary } else { tier.hint });
+            if remove.clicked() {
+                change(projects, out, json!({ "removeTags": [tag] }));
+            }
+        }
+    });
+}
+
+/// Where each of `widths` goes on lines `room` wide: its line and how far from the left, and the
+/// width it has there. With them, how many lines there are.
+fn wrapped(widths: &[f32], room: f32) -> (Vec<(usize, f32, f32)>, usize) {
+    let (mut row, mut x) = (0, 0.0);
+    let places = widths
+        .iter()
+        .map(|&width| {
+            let width = width.min(room);
+            if x > 0.0 && x + width > room {
+                (row, x) = (row + 1, 0.0);
+            }
+            let place = (row, x, width);
+            x += width + 4.0;
+            place
+        })
+        .collect();
+    (places, row + 1)
+}
+
+/// Draws `rows`, `content` points tall from the top they are given, in `area`, with a scroll bar
+/// when they are taller than it.
+fn scrolled(ui: &mut Ui, area: Rect, id: Id, content: f32, rows: impl FnOnce(&mut Ui, f32)) {
+    let mut offset = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+    if ui.rect_contains_pointer(area) {
+        offset -= ui.input(|i| i.smooth_scroll_delta().y);
+    }
+    offset = offset.clamp(0.0, (content - area.height()).max(0.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(id));
+    child.shrink_clip_rect(area);
+    rows(&mut child, area.top() - offset);
+    crate::kit::scroll::vertical_bar(ui, area, id.with("bar"), content, &mut offset);
+    ui.data_mut(|d| d.insert_temp(id, offset));
 }
 
 fn x_mark(painter: &egui::Painter, center: Pos2, ink: Color32) {
@@ -642,32 +764,27 @@ fn fault_lines(ui: &mut Ui, area: Rect, state: &mut BrowserState) {
     let of_collection = state.selected.first().is_some_and(|item| item.kind == ItemKind::Collection);
     let faults = faults(state).to_vec();
     let mut chosen = None;
-    for (index, fault) in faults.iter().take(FAULTS).enumerate() {
-        let line = Rect::from_min_size(
-            Pos2::new(area.left() + PAD, area.top() + index as f32 * LINE),
-            Vec2::new(area.width() - PAD * 2.0, LINE),
-        );
-        let field = field_name(fault.field);
-        let text = if of_collection && fault.preset.is_some() {
-            format!("{}: {field}: {}", fault.name, fault.reason)
-        } else {
-            format!("{field}: {}", fault.reason)
-        };
-        let response =
-            widgets::button_area(ui, line, Id::unique(("preset-fault", index)), format!("Cannot export: {text}"));
-        widgets::text_in(&ui.painter_at(area), line, Align2::LEFT_CENTER, &text, small.clone(), ink);
-        if response.on_hover_text(&text).clicked() {
-            chosen.clone_from(&fault.preset);
+    let id = Id::unique(("preset-faults", state.selected.first().map(|item| &*item.key)));
+    let shown = area.with_max_y(area.bottom() - GAP);
+    scrolled(ui, shown, id, faults.len() as f32 * LINE, |ui, top| {
+        for (index, fault) in faults.iter().enumerate() {
+            let line = Rect::from_min_size(
+                Pos2::new(area.left() + PAD, top + index as f32 * LINE),
+                Vec2::new(area.width() - PAD * 2.0, LINE),
+            );
+            let field = field_name(fault.field);
+            let text = if of_collection && fault.preset.is_some() {
+                format!("{}: {field}: {}", fault.name, fault.reason)
+            } else {
+                format!("{field}: {}", fault.reason)
+            };
+            let response = widgets::button_area(ui, line, id.with(index), format!("Cannot export: {text}"));
+            widgets::text_in(ui.painter(), line, Align2::LEFT_CENTER, &text, small.clone(), ink);
+            if response.on_hover_text(&text).clicked() {
+                chosen.clone_from(&fault.preset);
+            }
         }
-    }
-    if faults.len() > FAULTS {
-        let line = Rect::from_min_size(
-            Pos2::new(area.left() + PAD, area.top() + FAULTS as f32 * LINE),
-            Vec2::new(area.width() - PAD * 2.0, LINE),
-        );
-        let more = format!("and {} more", faults.len() - FAULTS);
-        widgets::text_in(&ui.painter_at(area), line, Align2::LEFT_CENTER, &more, small, ink);
-    }
+    });
     if let Some(path) = chosen
         && let Some(device) = path.file_name().and_then(|name| {
             let name = name.to_string_lossy().into_owned();

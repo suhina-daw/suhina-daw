@@ -203,17 +203,14 @@ fn show_fields(
 
     let done = Rect::from_min_size(Pos2::new(inside.right() - BUTTON.x, inside.top()), BUTTON);
     let undo = done.translate(Vec2::new(-BUTTON.x - 4.0, 0.0));
-    // The last change to presets, as Ctrl+Z takes it back in its turn (`preset.undo`).
-    let last = projects.preset_steps().0.map(str::to_owned);
+    // Only while the last change to the presets is one to this preset's details: the button says
+    // so, and Ctrl+Z reaches the rest in its turn.
+    let own = one.path().is_some_and(|path| projects.undoes_details_of(&path));
     let name = Rect::from_min_max(inside.min, Pos2::new(undo.left() - PAD, inside.top() + BUTTON.y));
     let font = theme::ui_font(theme::TEXT_SMALL);
     widgets::text_in(ui.painter(), name, Align2::LEFT_CENTER, &one.name, font, inks().primary);
-    if last.is_some()
-        && widgets::button(ui, ui.painter(), undo, "Undo", "Undo preset details")
-        && let Some(reply) = run_reply(projects, "preset.undo", json!({}), out)
-    {
-        let what = reply["undone"].as_str().unwrap_or_default();
-        out.status = Some(Status::Done(format!("Undone: {what}")));
+    if own && widgets::button(ui, ui.painter(), undo, "Undo", "Undo preset details") {
+        out.presets.push(super::preset_view::PresetAsk::UndoDetails);
         if let Some(edit) = state.preset_edit.as_mut() {
             // A text that was refused goes too; the fields take in what the preset has now.
             for draft in &mut edit.drafts {

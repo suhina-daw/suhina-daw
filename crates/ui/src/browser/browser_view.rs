@@ -3091,6 +3091,7 @@ fn preview_strip(
             None => return,
         }
     } else {
+        preset_view::save_left(ui, state, projects, out);
         area
     };
     if preset_strip::show(ui, area, state, projects, out) {

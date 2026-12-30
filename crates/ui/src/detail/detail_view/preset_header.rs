@@ -7,7 +7,7 @@
 
 use egui::{Align2, Color32, Id, Key, Pos2, Rect, Ui, Vec2};
 use serde_json::json;
-use suhina_engine::model::TrackId;
+use suhina_engine::model::{DeviceId, TrackId};
 
 use super::DeviceAt;
 use super::model::DeviceBox;
@@ -31,6 +31,21 @@ struct Naming {
     taken: Option<String>,
     /// The field has taken the keyboard once.
     focused: bool,
+    /// The device the name is for: another one that takes its place is not saved by it.
+    device: DeviceId,
+    /// What the save is made with besides the name, such as keeping the sample with the preset.
+    params: serde_json::Value,
+}
+
+/// A name to ask for in a device's header.
+pub(crate) struct AskName {
+    pub(crate) track: TrackId,
+    pub(crate) at: DeviceAt,
+    pub(crate) device: DeviceId,
+    /// The parameters of the `device.savePreset` it is for; the field starts with its `name`.
+    pub(crate) params: serde_json::Value,
+    /// The preset that has the name, when it is asked whether to replace it.
+    pub(crate) taken: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -62,11 +77,12 @@ fn naming_id(track: TrackId, at: &DeviceAt) -> Id {
     Id::unique(("preset-naming", track.0, at))
 }
 
-/// Opens the name's field in the header of the device at `at`; with `taken`, asking whether the
-/// preset that has the name is to be replaced.
-pub(crate) fn ask_name(ctx: &egui::Context, track: TrackId, at: &DeviceAt, text: &str, taken: Option<String>) {
-    let naming = Naming { text: text.to_owned(), taken, focused: false };
-    ctx.data_mut(|d| d.insert_temp(naming_id(track, at), naming));
+/// Opens the name's field in the device's header.
+pub(crate) fn ask_name(ctx: &egui::Context, ask: AskName) {
+    let AskName { track, at, device, params, taken } = ask;
+    let text = params["name"].as_str().unwrap_or_default().trim().to_owned();
+    let naming = Naming { text, taken, focused: false, device, params };
+    ctx.data_mut(|d| d.insert_temp(naming_id(track, &at), naming));
 }
 
 /// What the header offers for the device now.
@@ -94,7 +110,7 @@ pub(super) fn show(
         return Some(room);
     }
     let id = naming_id(track, &device.at);
-    if let Some(naming) = ui.data(|d| d.get_temp::<Naming>(id)) {
+    if let Some(naming) = ui.data(|d| d.get_temp::<Naming>(id)).filter(|naming| naming.device == device.id) {
         name_field(ui, painter, room, track, device, naming, (bright, dim), actions);
         return None;
     }
@@ -132,8 +148,12 @@ pub(super) fn show(
                     .push(Action::new("device.updatePreset", json!({ "track": track.0, "device": device.at.value() }))),
                 // A new device's own name is no name for a preset; one that holds a preset starts
                 // from the preset's.
-                Kind::Save => ask_name(ui.ctx(), track, &device.at, "", None),
-                Kind::New => ask_name(ui.ctx(), track, &device.at, &device.name, None),
+                Kind::Save | Kind::New => {
+                    let name = if *kind == Kind::New { &*device.name } else { "" };
+                    let params = json!({ "track": track.0, "device": device.at.value(), "name": name });
+                    let (at, device) = (device.at.clone(), device.id);
+                    ask_name(ui.ctx(), AskName { track, at, device, params, taken: None });
+                }
             }
             ui.ctx().request_repaint();
         }
@@ -178,11 +198,12 @@ fn name_field(
     if response.changed() {
         naming.taken = None;
     }
+    let given = naming.params.clone();
     let save = |replace: bool, text: &str| {
-        Action::new(
-            "device.savePreset",
-            json!({ "track": track.0, "device": device.at.value(), "name": text.trim(), "replace": replace }),
-        )
+        let mut params = given.clone();
+        params["name"] = json!(text.trim());
+        params["replace"] = json!(replace);
+        Action::new("device.savePreset", params)
     };
     let mut done = false;
     let mut over_replace = false;

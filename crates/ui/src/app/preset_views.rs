@@ -17,7 +17,7 @@ use super::browser_panel::{MapWindow, ToolWindow};
 use super::{App, Projects, drops};
 use crate::browser::preset_view::{self, PresetAsk, PresetTools};
 use crate::browser::{BrowserState, browser_view};
-use crate::detail::detail_view::DeviceAt;
+use crate::detail::detail_view::{AskName, DeviceAt};
 use crate::interaction::drop::{BrowserItem, ItemKind};
 use crate::interaction::pick::{PickField, PickRequest};
 use crate::interaction::status::Status;
@@ -61,7 +61,8 @@ impl Turns {
             self.done.extend((0..presets.wrapping_sub(changes).min(MAX_TURNS as u64)).map(|_| Turn::Presets));
         }
         if edited {
-            self.done.push(Turn::Project);
+            // One gesture can make two steps: a tried preset kept, and the value changed.
+            self.done.extend((0..made.wrapping_sub(steps).min(MAX_TURNS as u64)).map(|_| Turn::Project));
         }
         if edited || presets != changes {
             self.undone.clear();
@@ -78,8 +79,8 @@ pub(super) struct PresetViews {
     held: HashMap<(TrackId, DeviceAt), Option<HeldPreset>>,
     /// The project with the preset being tried, as the devices are shown.
     pub(super) tried: Option<Project>,
-    /// A name in use the header is to ask about: the device, the text typed and the preset's name.
-    pub(super) ask: Option<(TrackId, DeviceAt, String, String)>,
+    /// A name in use the header is to ask about.
+    pub(super) ask: Option<AskName>,
     /// The preset view is in a window of its own, with its own list and selection.
     pub(super) window: bool,
     pub(super) browser: BrowserState,
@@ -166,13 +167,34 @@ impl App {
             let project = self.preset_views.tried.as_ref().unwrap_or(session.project());
             let device = suhina_engine::model::device_at(&project.channel_of_track(track)?.devices, &at.0)?;
             let taken = session.own_preset_called(device, name)?;
-            Some((track, at, name.trim().to_owned(), taken))
+            Some(AskName { track, at, device: device.id, params: action.params.clone(), taken: Some(taken) })
         };
         let Some(ask) = asked() else { return false };
+        let taken = ask.taken.as_deref().unwrap_or_default();
         self.status =
-            Status::Hint(format!("You already have a preset called {}: replace it or type another name", ask.3));
+            Status::Hint(format!("You already have a preset called {taken}: replace it or type another name"));
         self.preset_views.ask = Some(ask);
         true
+    }
+
+    /// `action` with its devices named as the project has them, when it names them by where they
+    /// are shown and a tried preset moved them.
+    pub(super) fn as_the_project_has_it(&mut self, action: &Action) -> Option<Action> {
+        // Something put on a pad of the tried kit: the kit has to be there first.
+        if self.session()?.places_in_tried(&action.params) {
+            self.run(&Action::new("preset.keep", json!({})));
+            return None;
+        }
+        self.session()?.params_from_shown(&action.params).map(|params| Action::new(action.id, params))
+    }
+
+    /// Whether `params` name, by its id, a device the project does not have yet.
+    pub(super) fn only_tried(&self, params: &Value) -> bool {
+        let id = params["device"]["id"].as_u64().and_then(|id| u32::try_from(id).ok());
+        id.zip(self.session()).is_some_and(|(id, session)| {
+            session.tried_preset().is_some()
+                && session.project().device_place(suhina_engine::model::DeviceId(id)).is_none()
+        })
     }
 
     /// A saved preset is said in the status bar, where the library writes land, and selected in
@@ -360,6 +382,17 @@ impl App {
                     }
                 }
                 PresetAsk::Export(path) => self.ask_to_export(path, window),
+                PresetAsk::UndoDetails => {
+                    // The presets' last change, wherever it stands among the project's.
+                    self.preset_views.turns.follow(&self.projects);
+                    let at = self.preset_views.turns.done.iter().rposition(|turn| *turn == Turn::Presets);
+                    if self.step_presets(true) {
+                        if let Some(at) = at {
+                            self.preset_views.turns.done.remove(at);
+                        }
+                        self.preset_views.turns.undone.push(Turn::Presets);
+                    }
+                }
             }
         }
     }
@@ -447,23 +480,31 @@ impl App {
         let (undo, redo) = self.projects.preset_steps();
         let (project, presets) = if back { (can_undo, undo.is_some()) } else { (can_redo, redo.is_some()) };
         let turns = &mut self.preset_views.turns;
-        let (from, to) = if back { (&mut turns.done, &mut turns.undone) } else { (&mut turns.undone, &mut turns.done) };
+        let noted = if back { &mut turns.done } else { &mut turns.undone }.pop();
         // With no turn noted (a project just opened), whichever history has something.
-        let turn = from.pop().unwrap_or(if project { Turn::Project } else { Turn::Presets });
+        let turn = noted.unwrap_or(if project { Turn::Project } else { Turn::Presets });
         let turn = match turn {
             Turn::Presets if !presets => Turn::Project,
             Turn::Project if !project && presets => Turn::Presets,
             turn => turn,
         };
-        to.push(turn);
-        if turn == Turn::Project {
-            return false;
-        }
+        // A change that could not be taken back is still the last one made.
+        let done = turn == Turn::Project || self.step_presets(back);
+        let turns = &mut self.preset_views.turns;
+        if done == back { &mut turns.undone } else { &mut turns.done }.push(turn);
+        turn == Turn::Presets
+    }
+
+    /// Takes the presets' last change back, or makes it again, and says so. Whether it was done.
+    fn step_presets(&mut self, back: bool) -> bool {
         let (command, key, said) =
             if back { ("preset.undo", "undone", "Undone") } else { ("preset.redo", "redone", "Redone") };
         self.status = match self.projects.execute(command, &json!({})) {
             Ok(done) => Status::Done(format!("{said}: {}", done[key].as_str().unwrap_or_default())),
-            Err(e) => Status::Error(e.message().to_owned()),
+            Err(e) => {
+                self.status = Status::Error(e.message().to_owned());
+                return false;
+            }
         };
         true
     }
@@ -582,7 +623,9 @@ mod tests {
     #[test]
     fn an_export_keeps_the_ending_its_file_must_have() {
         let preset = Path::new("/p/Low Lift.eq.preset.suhina");
-        let at = |source: &Path, picked: &str| export_target(source, Path::new(picked)).display().to_string();
+        let at = |source: &Path, picked: &str| {
+            export_target(source, Path::new(picked)).display().to_string().replace('\\', "/")
+        };
         assert_eq!(at(preset, "/x/Low Lift.eq.preset.suhina"), "/x/Low Lift.eq.preset.suhina");
         assert_eq!(at(preset, "/x/Mine"), "/x/Mine.eq.preset.suhina");
         assert_eq!(at(preset, "/x/Mine.suhina"), "/x/Mine.eq.preset.suhina");

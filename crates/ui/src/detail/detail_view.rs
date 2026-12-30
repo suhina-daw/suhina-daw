@@ -37,7 +37,7 @@ mod midi_panel;
 mod model;
 mod parameters;
 mod preset_header;
-pub(crate) use self::preset_header::ask_name;
+pub(crate) use self::preset_header::{AskName, ask_name};
 
 pub use self::clip_panel::{find_tempo_key, tempo_candidates_key};
 use self::clip_properties::*;

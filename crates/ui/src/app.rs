@@ -3599,6 +3599,20 @@ impl App {
         if action.id == "device.savePreset" && self.ask_to_replace_preset(action) {
             return;
         }
+        // While a tried instrument stands before a track's devices, they are shown one place later
+        // than the project has them.
+        let named;
+        let action = match self.as_the_project_has_it(action) {
+            Some(other) => {
+                named = other;
+                &named
+            }
+            None => action,
+        };
+        // A device that is only tried is not one the project can have selected.
+        if action.id == "device.select" && self.only_tried(&action.params) {
+            return;
+        }
         // Fit folder… asks for the folder first; the pick runs instrument.fitFolder.
         if action.id == "ui.instrumentFitFolder" {
             self.fit_folder_target = Some(action.params.clone());
