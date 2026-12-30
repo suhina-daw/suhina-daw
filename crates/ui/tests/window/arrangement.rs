@@ -233,6 +233,138 @@ fn markers_are_added_jumped_to_and_deleted_from_the_marker_row() {
     assert_eq!(markers(&harness)[0], (24.0, "Marker 1".to_string()));
 }
 
+/// A marker's right-click menu renames it: the name field takes a click and typing, and Enter
+/// applies the new name.
+#[test]
+fn a_marker_context_menu_renames_it() {
+    let mut harness = arrangement_app();
+    harness.state_mut().run(&Action::new("marker.add", json!({ "beat": 16.0, "name": "Verse" })));
+    harness.run();
+    assert!(harness.query_by_label("Marker Verse").is_some());
+    harness.get_by_label("Marker Verse").click_secondary();
+    harness.run();
+    harness.get_by_label("Rename marker Verse").click();
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    harness.get_by_label("Rename marker Verse").type_text("Chorus");
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label("Marker Chorus").is_some(), "the marker was renamed");
+    assert!(harness.query_by_label("Marker Verse").is_none(), "the old name is gone");
+}
+
+/// "Rename" in a marker's menu puts the caret in the name field with the old name picked, so
+/// typing replaces it and Enter applies it.
+#[test]
+fn the_rename_item_puts_the_caret_in_the_marker_name() {
+    let mut harness = arrangement_app();
+    harness.state_mut().run(&Action::new("marker.add", json!({ "beat": 16.0, "name": "Verse" })));
+    harness.run();
+    harness.get_by_label("Marker Verse").click_secondary();
+    harness.run();
+    harness.get_by_label("Rename").click();
+    harness.run();
+    harness.get_by_label("Rename marker Verse").type_text("Chorus");
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label("Marker Chorus").is_some(), "the marker was renamed");
+    assert!(harness.query_by_label("Marker Verse").is_none(), "the old name is gone");
+}
+
+fn marker_draft() -> Harness<'static, App> {
+    let mut h = arrangement_app();
+    h.state_mut().run(&Action::new("marker.add", json!({ "beat": 16.0, "name": "Verse" })));
+    h.run();
+    h.get_by_label("Marker Verse").click_secondary();
+    h.run();
+    h.get_by_label("Rename").click();
+    h.run();
+    h.get_by_label("Rename marker Verse").type_text("Chorus");
+    h.run();
+    h
+}
+
+#[test]
+fn marker_draft_follows_the_marker_when_an_earlier_one_is_added() {
+    let mut h = marker_draft();
+    h.state_mut().run(&Action::new("marker.add", json!({ "beat": 4.0, "name": "Intro" })));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    let markers = &h.state().session().unwrap().project().arrangement.markers;
+    assert_eq!((markers[0].name.as_str(), markers[1].name.as_str()), ("Intro", "Chorus"));
+}
+
+#[test]
+fn marker_menu_jump_and_delete_follow_a_marker_moved_past_another() {
+    let mut renderer = suhina_engine::Renderer::stopped(
+        &demo_project(),
+        &suhina_engine::AudioPool::new(),
+        48_000,
+        suhina_session::devices(),
+    )
+    .unwrap();
+    let mut h = arrangement_app_with_engine(&mut renderer);
+    for (beat, name) in [(16, "Verse"), (32, "Bridge")] {
+        h.state_mut().run(&Action::new("marker.add", json!({ "beat": beat, "name": name })));
+    }
+    h.run();
+    h.get_by_label("Marker Verse").click_secondary();
+    h.run();
+    h.state_mut().run(&Action::new("marker.move", json!({ "index": 0, "beat": 48 })));
+    h.run();
+    h.get_by_label("Jump to marker").click();
+    h.run();
+    render_a_block(&mut renderer);
+    assert_eq!(renderer.monitor().start_beat(), 48.0);
+    h.get_by_label("Marker Verse").click_secondary();
+    h.run();
+    h.state_mut().run(&Action::new("marker.move", json!({ "index": 1, "beat": 16 })));
+    h.run();
+    h.get_by_label("Delete marker").click();
+    h.run();
+    let markers = &h.state().session().unwrap().project().arrangement.markers;
+    assert_eq!(markers.len(), 1);
+    assert_eq!(markers[0].name, "Bridge");
+}
+
+#[test]
+fn deleting_the_marker_discards_its_open_draft() {
+    let mut h = marker_draft();
+    h.state_mut().run(&Action::new("marker.add", json!({ "beat": 32.0, "name": "Outro" })));
+    h.state_mut().run(&Action::new("marker.delete", json!({ "index": 0 })));
+    h.run();
+    assert!(h.query_by_label("Rename").is_none());
+    h.key_press(Key::Enter);
+    h.run();
+    let markers = &h.state().session().unwrap().project().arrangement.markers;
+    assert_eq!(markers.len(), 1);
+    assert_eq!(markers[0].name, "Outro");
+}
+
+#[test]
+fn escape_discards_a_marker_draft_and_rename_is_one_undo_step() {
+    let mut h = marker_draft();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Rename").is_none());
+    h.get_by_label("Marker Verse").click_secondary();
+    h.run();
+    h.get_by_label("Rename").click();
+    h.run();
+    h.get_by_label("Rename marker Verse").type_text("Bridge");
+    h.run();
+    h.get_by_label("Rename").click();
+    h.run();
+    assert!(h.query_by_label("Marker Bridge").is_some());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert!(h.query_by_label("Marker Verse").is_some());
+}
+
 /// The demo project in the Arrangement with a loop from beat 4 to beat 12, and a click on its
 /// brace at beat 8 (8 points a beat by default).
 fn arrangement_with_a_clicked_loop_brace() -> Harness<'static, App> {
@@ -3216,6 +3348,7 @@ fn the_ruler_adds_moves_and_removes_a_time_signature_change() {
         });
     }
     harness.run();
+    assert!(harness.query_by_label("Show all clips").is_some());
     harness.get_by_label(&format!("Remove the time-signature change at bar {}", bar - 1)).click();
     harness.run();
     assert!(changes(&harness).is_empty());
@@ -3743,6 +3876,40 @@ fn a_clicked_header_s_outline_does_not_flicker() {
     assert_eq!(first, settled, "the frame of the click outlines it as the frames after do");
 }
 
+#[test]
+fn elapsed_time_is_below_the_tracks_and_shows_clock_labels() {
+    let h = arrangement_app();
+    let strip = h.get_by_label("Elapsed time").rect();
+    let ruler = h.get_by_label("Ruler").rect();
+    assert!(strip.top() > ruler.bottom());
+    assert!(h.output().shapes.iter().any(|item| {
+        matches!(&item.shape, egui::Shape::Text(t)
+            if t.galley.text().contains("0:00") && strip.contains(t.visual_bounding_rect().center()))
+    }));
+}
+
+#[test]
+fn clicking_elapsed_time_keeps_the_picked_take_as_the_delete_target() {
+    let mut h = window_with_drums_takes(8.0);
+    h.get_by_label("Drums Take 2").click();
+    h.run();
+    let picked = h.state().arrangement().take_lanes_picked.clone();
+    assert_eq!(picked.len(), 1);
+    let at = h.get_by_label("Elapsed time").rect().center();
+    h.hover_at(at);
+    h.step();
+    h.drag_at(at);
+    h.step();
+    h.drop_at(at);
+    h.run();
+    assert_eq!(h.state().arrangement().take_lanes_picked, picked);
+    h.key_press(Key::Delete);
+    h.run();
+    let takes = &h.state().session().unwrap().project().arrangement.takes;
+    assert_eq!(takes.len(), 1);
+    assert_eq!(takes[0].name, "Take 1");
+}
+
 /// The loop brace's right-click menu, drawn with the kit's rows, turns looping off and on (#1688).
 #[test]
 fn the_loop_braces_menu_turns_looping_off_and_on() {
@@ -3815,4 +3982,272 @@ fn tall_tracks_scroll_on_to_the_empty_space_under_them() {
     let button = button.expect("the empty space under the tracks is in view");
     let screen = harness.ctx.content_rect();
     assert!(button.bottom() <= screen.bottom() && button.top() >= screen.top(), "{button:?} in {screen:?}");
+}
+
+#[test]
+fn double_clicking_the_brace_disables_the_loop_and_keeps_the_range() {
+    let mut h = window_with_step(demo_app(), 1.0 / 60.0);
+    h.get_by_label("Arrangement view").click();
+    h.run();
+    h.state_mut().run(&Action::new("transport.setLoop", json!({ "start": 4.0, "end": 12.0, "enabled": true })));
+    h.run();
+    let row = h.get_by_label("Loop brace").rect();
+    let at = egui::pos2(row.left() + 64.0, row.center().y);
+    double_click_at(&mut h, at);
+    h.run();
+    let transport = &h.state().session().unwrap().project().transport;
+    assert!(!transport.loop_enabled);
+    assert_eq!(transport.loop_range.map(|r| (r.start, r.end)), Some((4.0, 12.0)));
+}
+
+/// Short frames expose seeks that accidentally wait for the double-click interval.
+#[allow(clippy::unwrap_used)]
+fn ruler_with_player() -> (Harness<'static, App>, suhina_engine::Renderer) {
+    let project = demo_project();
+    let mut renderer =
+        suhina_engine::Renderer::stopped(&project, &suhina_engine::AudioPool::new(), 48_000, suhina_session::devices())
+            .unwrap();
+    let mut session = Session::new(project);
+    session.attach_player(suhina_session::Player::new(renderer.controller(), None));
+    let mut app = App::new();
+    app.set_browser_open(false);
+    app.set_session(session, &[]);
+    let mut h = window_with_step(app, 1.0 / 60.0);
+    h.get_by_label("Arrangement view").click();
+    h.run();
+    (h, renderer)
+}
+
+fn click_ruler_at_bar_five(h: &mut Harness<'static, App>) {
+    let ruler = h.get_by_label("Ruler").rect();
+    let at = egui::pos2(ruler.left() + 130.0, ruler.center().y);
+    h.hover_at(at);
+    h.step();
+    h.drag_at(at);
+    h.drop_at(at);
+    h.step();
+}
+
+#[test]
+fn ruler_seek_without_quantization_is_immediate_and_does_not_repeat_on_return() {
+    let (mut h, mut renderer) = ruler_with_player();
+    let monitor = renderer.monitor();
+    h.state_mut().projects_mut().execute("launcher.setQuantization", &json!({"value": "none"})).unwrap();
+    h.state_mut().projects_mut().execute("transport.play", &json!({})).unwrap();
+    render_a_block(&mut renderer);
+    click_ruler_at_bar_five(&mut h);
+    render_a_block(&mut renderer);
+    assert!((16.0..16.01).contains(&monitor.beat()), "{}", monitor.beat());
+    h.get_by_label("Launcher view").click();
+    h.run_steps(25);
+    for _ in 0..100 {
+        render_a_block(&mut renderer);
+    }
+    let before = monitor.beat();
+    h.get_by_label("Arrangement view").click();
+    h.run_steps(3);
+    render_a_block(&mut renderer);
+    assert!(monitor.beat() > before);
+    assert_eq!(monitor.pending_jump(), None);
+}
+
+#[test]
+fn ruler_seek_just_before_the_bar_lands_on_that_boundary() {
+    let (mut h, mut renderer) = ruler_with_player();
+    let monitor = renderer.monitor();
+    // At 120 BPM the next bar is 100 ms away, inside the double-click interval.
+    h.state_mut().projects_mut().execute("transport.setStart", &json!({"beats": 3.8})).unwrap();
+    h.state_mut().projects_mut().execute("transport.play", &json!({})).unwrap();
+    render_a_block(&mut renderer);
+    assert!((3.8..3.81).contains(&monitor.beat()));
+    click_ruler_at_bar_five(&mut h);
+    render_a_block(&mut renderer);
+    assert_eq!(monitor.pending_jump(), Some(16.0));
+    for _ in 0..75 {
+        render_a_block(&mut renderer);
+    }
+    assert!((16.0..16.01).contains(&monitor.beat()), "{}", monitor.beat());
+    assert_eq!(monitor.pending_jump(), None);
+}
+
+#[test]
+fn ruler_menu_fits_during_playback_without_scheduling_a_jump() {
+    let (mut h, mut renderer) = ruler_with_player();
+    let monitor = renderer.monitor();
+    h.state_mut().projects_mut().execute("transport.play", &json!({})).unwrap();
+    render_a_block(&mut renderer);
+    h.run_steps(2);
+    let clip = "Clip Beat A on Drums at bar 1";
+    let before = h.get_by_label(clip).rect().width();
+    h.get_by_label("Ruler").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Show all clips").click();
+    h.run_steps(3);
+    render_a_block(&mut renderer);
+    assert_ne!(h.get_by_label(clip).rect().width(), before);
+    assert!(monitor.running() && monitor.beat() < 0.01);
+    assert_eq!(monitor.pending_jump(), None);
+}
+
+#[test]
+fn double_click_and_ruler_menu_fit_the_same_song() {
+    let (mut h, mut renderer) = ruler_with_player();
+    h.state_mut().projects_mut().execute("transport.setStart", &json!({"beats": 8.0})).unwrap();
+    render_a_block(&mut renderer);
+    h.run();
+    let ruler = h.get_by_label("Ruler").rect();
+    let label = "Clip Beat A on Drums at bar 1";
+    let initial = h.get_by_label(label).rect();
+    let at = ruler.center();
+    double_click_at(&mut h, at);
+    h.run();
+    render_a_block(&mut renderer);
+    assert_eq!(renderer.monitor().start_beat(), 8.0);
+    let fitted = h.get_by_label(label).rect();
+    assert_ne!(initial.width(), fitted.width());
+    let mut h = arrangement_app();
+    assert_eq!(h.get_by_label(label).rect().x_range(), initial.x_range());
+    h.get_by_label("Ruler").click_secondary();
+    h.run();
+    h.get_by_label("Show all clips").click();
+    h.run();
+    assert_eq!(h.get_by_label(label).rect().x_range(), fitted.x_range());
+}
+
+#[test]
+fn double_clicking_a_time_signature_fits_and_restores_the_start_marker() {
+    let (mut h, mut renderer) = ruler_with_player();
+    h.state_mut().run(&Action::new("timeSignature.add", json!({"bar": 5, "numerator": 3, "denominator": 4})));
+    h.state_mut().run(&Action::new("transport.setStart", json!({"beats": 8.0})));
+    render_a_block(&mut renderer);
+    h.run();
+    let clip = "Clip Beat A on Drums at bar 1";
+    let before = h.get_by_label(clip).rect().width();
+    let at = h.get_by_label("Time-signature change at bar 5").rect().center();
+    double_click_at(&mut h, at);
+    render_a_block(&mut renderer);
+    assert_ne!(h.get_by_label(clip).rect().width(), before);
+    assert_eq!(renderer.monitor().start_beat(), 8.0);
+}
+
+#[test]
+fn clicks_on_adjoining_rows_are_independent_in_either_order() {
+    for brace_first in [false, true] {
+        for gap in [2., 9.] {
+            let (mut h, mut renderer) = ruler_with_player();
+            h.state_mut().run(&Action::new("transport.setLoop", json!({"start":4.0,"end":12.0,"enabled":true})));
+            render_a_block(&mut renderer);
+            h.run_steps(8);
+            let r = h.get_by_label("Ruler").rect();
+            let b = h.get_by_label("Loop brace").rect();
+            let ruler = egui::pos2(r.left() + 64., r.bottom() - gap);
+            let brace = egui::pos2(ruler.x, b.top() + gap);
+            for at in if brace_first { [brace, ruler] } else { [ruler, brace] } {
+                h.hover_at(at);
+                h.step();
+                h.drag_at(at);
+                h.drop_at(at);
+                h.step();
+                render_a_block(&mut renderer);
+            }
+            assert!(h.state().session().unwrap().project().transport.loop_enabled);
+            assert_eq!(renderer.monitor().start_beat(), if brace_first { 8. } else { 4. });
+        }
+    }
+}
+
+// A busy window can deliver both presses and releases before the next frame.
+fn two_clicks_in_one_frame(h: &mut Harness<'static, App>, first: egui::Pos2, second: egui::Pos2) {
+    h.hover_at(first);
+    h.step();
+    for pos in [first, second] {
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+    }
+    h.step();
+}
+
+#[test]
+fn ruler_clicks_in_one_frame_fit_without_moving_the_start() {
+    let (mut h, mut renderer) = ruler_with_player();
+    let ruler = h.get_by_label("Ruler").rect();
+    let at = |x| egui::pos2(ruler.left() + x, ruler.center().y);
+    h.hover_at(at(64.));
+    h.step();
+    h.drag_at(at(64.));
+    h.drop_at(at(64.));
+    h.step();
+    render_a_block(&mut renderer);
+    h.run_steps(20);
+    assert_eq!(renderer.monitor().start_beat(), 8.);
+
+    let before = h.state().arrangement().beat_width;
+    two_clicks_in_one_frame(&mut h, at(128.), at(130.));
+    render_a_block(&mut renderer);
+    assert_eq!(renderer.monitor().start_beat(), 8.);
+    assert_ne!(h.state().arrangement().beat_width, before);
+}
+
+#[test]
+fn ruler_clicks_in_one_frame_seek_to_the_first_click_during_playback() {
+    let (mut h, mut renderer) = ruler_with_player();
+    h.state_mut().projects_mut().execute("launcher.setQuantization", &json!({"value": "none"})).unwrap();
+    h.state_mut().projects_mut().execute("transport.play", &json!({})).unwrap();
+    render_a_block(&mut renderer);
+    let width = h.state().arrangement().beat_width;
+    let ruler = h.get_by_label("Ruler").rect();
+    // Straddle the midpoint between grid lines at beats 12 and 16.
+    let middle = egui::pos2(ruler.left() + 14. * width, ruler.center().y);
+    let offset = egui::vec2(1., 0.);
+    two_clicks_in_one_frame(&mut h, middle - offset, middle + offset);
+    render_a_block(&mut renderer);
+    let beat = renderer.monitor().beat();
+    assert!((12.0..12.01).contains(&beat), "{beat}");
+    assert_eq!(h.state().arrangement().beat_width, width);
+}
+
+#[test]
+fn brace_clicks_in_one_frame_must_both_hit_the_brace() {
+    let (mut h, mut renderer) = ruler_with_player();
+    h.state_mut().run(&Action::new("transport.setLoop", json!({"start":4.0,"end":12.0,"enabled":true})));
+    render_a_block(&mut renderer);
+    h.run_steps(8);
+    let b = h.get_by_label("Loop brace").rect();
+    let at = |x| egui::pos2(b.left() + x, b.center().y);
+    // At 8 points per beat the left grip starts at x = 32 - 10.
+    two_clicks_in_one_frame(&mut h, at(20.), at(23.));
+    assert!(h.state().session().unwrap().project().transport.loop_enabled);
+    two_clicks_in_one_frame(&mut h, at(64.), at(65.));
+    let transport = &h.state().session().unwrap().project().transport;
+    assert!(!transport.loop_enabled);
+    assert_eq!(transport.loop_range.map(|r| (r.start, r.end)), Some((4., 12.)));
+}
+
+#[test]
+fn adjoining_row_clicks_in_one_frame_are_not_a_double_click() {
+    let (mut h, mut renderer) = ruler_with_player();
+    h.state_mut().run(&Action::new("transport.setLoop", json!({"start":4.0,"end":12.0,"enabled":true})));
+    render_a_block(&mut renderer);
+    h.run_steps(8);
+    let r = h.get_by_label("Ruler").rect();
+    let b = h.get_by_label("Loop brace").rect();
+    let ruler = egui::pos2(r.left() + 64., r.bottom() - 2.);
+    let brace = egui::pos2(ruler.x, b.top() + 2.);
+    let width = h.state().arrangement().beat_width;
+    two_clicks_in_one_frame(&mut h, ruler, brace);
+    render_a_block(&mut renderer);
+    assert!(h.state().session().unwrap().project().transport.loop_enabled);
+    assert_eq!(renderer.monitor().start_beat(), 4.);
+    h.run_steps(20);
+    two_clicks_in_one_frame(&mut h, brace, ruler);
+    render_a_block(&mut renderer);
+    assert_eq!(renderer.monitor().start_beat(), 8.);
+    assert_eq!(h.state().arrangement().beat_width, width);
 }

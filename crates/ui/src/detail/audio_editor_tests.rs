@@ -314,6 +314,38 @@ fn fitting_fills_the_area_and_zooming_keeps_the_beat_under_the_pointer() {
 }
 
 #[test]
+fn audio_ruler_down_zooms_in_and_up_reverses_around_the_same_beat() {
+    let mut state = AudioEditorState { beat_width: 40., scroll: 80., ..Default::default() };
+    let anchor = 160.;
+    let origin = egui::pos2(anchor, 40.);
+    state.begin_ruler_drag(origin);
+    state.drag_ruler(origin + egui::vec2(0., 50.), 0., 20.);
+    assert!(state.beat_width > 40.);
+    assert!(((state.scroll + anchor) / state.beat_width - 6.).abs() < 0.0001);
+    state.drag_ruler(origin + egui::vec2(15., 0.), 0., 20.);
+    assert!((state.beat_width - 40.).abs() < 0.001);
+    assert!((state.scroll - 65.).abs() < 0.001);
+}
+
+#[test]
+fn returning_the_audio_ruler_to_its_origin_undoes_zoom_even_at_the_limits() {
+    let mut state = AudioEditorState::default();
+    state.fit(16.0, 816.0);
+    let fitted = state.beat_width;
+    let origin = egui::pos2(160.0, 40.0);
+    state.begin_ruler_drag(origin);
+    state.drag_ruler(origin - egui::vec2(0.0, 20.0), 0.0, fitted);
+    assert_eq!(state.beat_width, fitted);
+    state.drag_ruler(origin, 0.0, fitted);
+    assert_eq!(state.beat_width, fitted);
+    state.drag_ruler(origin + egui::vec2(0.0, 600.0), 0.0, fitted);
+    assert_eq!(state.beat_width, *BEAT_WIDTHS.end());
+    state.drag_ruler(origin, 0.0, fitted);
+    assert_eq!(state.beat_width, fitted);
+    assert!((state.scroll + MARGIN).abs() < 0.001);
+}
+
+#[test]
 fn a_zoom_that_is_not_a_number_changes_nothing() {
     let mut state = AudioEditorState::default();
     state.fit(8.0, 100.0);

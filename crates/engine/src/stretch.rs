@@ -190,6 +190,7 @@ fn playlist_on(clip: &Clip, data: &AudioData, clock: &Clock) -> Option<(Vec<Piec
 }
 
 /// The stretcher a mode plays with.
+#[derive(Clone)]
 pub(crate) enum Engine {
     /// The spectral stretcher (Smooth, High quality), fed the playlist as one input stream; boxed,
     /// as it is far larger than the others (made with the voice, off the audio thread).
@@ -214,31 +215,13 @@ impl Engine {
 const HIGH_QUALITY_BLOCK: f32 = 0.2;
 const HIGH_QUALITY_INTERVAL: f32 = 0.02;
 
-/// What a [`StretchVoice`]'s stretcher and buffers are built from ([`StretchVoice::spec`]): a
-/// worker builds them from this while the voice stays where it is.
-#[derive(Debug, Clone)]
-pub(crate) struct StretchSpec {
-    channels: usize,
-    file_rate: f64,
-    pitch: f64,
-    max_rate: f64,
-    step: f64,
-    mode: StretchMode,
-    warp: WarpSettings,
-    /// Rhythmic: file frames where slices always start (the warp markers, and the note value's
-    /// beats), and where one starts when no transient is near (every beat).
-    cuts: Arc<[f64]>,
-    fill: Arc<[f64]>,
-    /// The frames of one beat at `fill`'s only beat, when it has one: a lone beat has no
-    /// neighbour to measure half a beat from.
-    fill_gap: f64,
-    data: Arc<AudioData>,
-}
-
-impl StretchSpec {
+impl StretchVoice {
     /// Builds the stretcher and the buffers. Allocates (1 to 4 ms for a mono clip at 48 kHz in a
     /// release build; Rhythmic also finds the file's transients): call it off the audio thread.
-    pub(crate) fn build(&self) -> StretchParts {
+    pub(crate) fn prepare(&mut self) {
+        if self.is_prepared() {
+            return;
+        }
         let channels = self.channels;
         let rate = self.file_rate as f32;
         let warp = self.warp.held();
@@ -265,12 +248,19 @@ impl StretchSpec {
             _ => {
                 let mut stretch = if self.mode == StretchMode::HighQuality {
                     let block = (rate * HIGH_QUALITY_BLOCK) as usize;
-                    Stretch::with_blocks(channels, block, (rate * HIGH_QUALITY_INTERVAL) as usize)
+                    Stretch::with_blocks(channels, block, (rate * HIGH_QUALITY_INTERVAL) as usize, rate)
                 } else {
                     Stretch::new(channels, rate)
                 };
                 if self.pitch != 1.0 {
                     stretch.set_transpose_factor(self.pitch as f32, 0.0);
+                }
+                if self.mode == StretchMode::HighQuality && warp.formants > 0.0 {
+                    // At 0 the formants move with the pitch (no correction); at 100 they stay
+                    // where they were. Between the two, the formant envelope moves by the part
+                    // of the transpose the control does not keep.
+                    let kept = (warp.formants / 100.0) as f32;
+                    stretch.set_formant_factor((self.pitch as f32).powf(1.0 - kept), true);
                 }
                 Engine::Spectral(Box::new(stretch))
             }
@@ -285,11 +275,50 @@ impl StretchSpec {
         });
         // Room for one project block of up to CHUNK_FRAMES frames at any step, plus a chunk.
         let fifo_frames = (CHUNK_FRAMES as f64 * self.step.max(1.0)) as usize + 2 * CHUNK_FRAMES + 4;
-        StretchParts {
-            stretch: engine,
-            fifo: vec![0.0; fifo_frames * channels],
-            input: vec![0.0; input_frames * channels],
-            chunk: vec![0.0; CHUNK_FRAMES * channels],
+        self.stretch = Some(engine);
+        self.fifo = vec![0.0; fifo_frames * channels];
+        self.input = vec![0.0; input_frames * channels];
+        self.chunk = vec![0.0; CHUNK_FRAMES * channels];
+    }
+
+    /// The launcher worker runs the pre-roll and fills the first project block
+    /// before handing the voice over. Only transposed High quality clips need it.
+    pub(crate) fn prepare_launch(&mut self, column: usize) {
+        if self.is_prepared() {
+            return;
+        }
+        self.prepare();
+        if self.mode != StretchMode::HighQuality || self.pitch == 1.0 {
+            return;
+        }
+        // Spread the spectral work of a scene across callbacks. Adjacent columns
+        // refill half an interval apart, the next pair a quarter interval later.
+        // Only the FIFO low-water mark varies. Chunk boundaries and samples do not.
+        let quarter = match column % 4 {
+            0 => 0,
+            1 => 2,
+            2 => 1,
+            _ => 3,
+        };
+        self.refill_ahead =
+            (self.file_rate * f64::from(HIGH_QUALITY_INTERVAL) * f64::from(quarter) / 4.0).round() as usize;
+        self.fifo.resize(self.fifo.len() + self.refill_ahead * self.channels, 0.0);
+        self.seek(0);
+        let frames = (CHUNK_FRAMES as f64 * self.step).ceil() as usize + 1 + self.refill_ahead;
+        while self.fifo_len < frames {
+            let before = self.fifo_len;
+            self.run_chunk();
+            if self.fifo_len == before {
+                break;
+            }
+        }
+        if let Some(Engine::Spectral(stretch)) = &mut self.stretch {
+            stretch.remember_start();
+            self.launch = Some(LaunchStart {
+                fifo: self.fifo.iter().take(self.fifo_len * self.channels).copied().collect(),
+                fed: self.fed,
+                produced: self.produced,
+            });
         }
     }
 
@@ -414,27 +443,27 @@ fn reach_of(pieces: &[Piece], file_rate: f64) -> (f64, f64) {
     (lo / file_rate, hi / file_rate)
 }
 
-/// A voice's stretcher and buffers, built by [`StretchSpec::build`] for
-/// [`StretchVoice::install`].
-pub(crate) struct StretchParts {
-    stretch: Engine,
+/// The samples already produced at the saved stretcher position.
+#[derive(Clone)]
+struct LaunchStart {
     fifo: Vec<f32>,
-    input: Vec<f32>,
-    chunk: Vec<f32>,
+    fed: f64,
+    produced: u64,
 }
 
-/// One warped clip placement being stretched in real time.
+/// One warped clip placement. The launcher clones the unprepared voice for
+/// its worker. The playlist and source data are shared, even for long loops.
+#[derive(Clone)]
 pub(crate) struct StretchVoice {
+    launch: Option<LaunchStart>,
+    refill_ahead: usize,
     data: Arc<AudioData>,
-    pieces: Vec<Piece>,
+    pieces: Arc<[Piece]>,
     repeat: Option<Repeat>,
     /// The clip loops: past its playlist's last piece (a loop pass the clip ends in) the input
     /// stream is silent, never the file past the loop.
     loops: bool,
-    /// Built with its buffers before the voice first plays ([`StretchVoice::prepare`], or
-    /// [`StretchSpec::build`] on another thread and [`StretchVoice::install`]), off the audio
-    /// thread: building every voice of a project with hundreds of stretched clips for each edit
-    /// held the window up for most of a second.
+    /// Built off the audio thread, once, before the voice plays.
     stretch: Option<Engine>,
     /// The mode and its settings the stretcher is built for, and Rhythmic's cuts.
     mode: StretchMode,
@@ -541,7 +570,9 @@ impl StretchVoice {
         let loops = clip.loop_range.is_some_and(|r| r.start.is_finite() && r.end.is_finite() && r.end > r.start);
         Some(Self {
             data,
-            pieces,
+            pieces: pieces.into(),
+            launch: None,
+            refill_ahead: 0,
             repeat,
             loops,
             stretch: None,
@@ -565,47 +596,6 @@ impl StretchVoice {
             input: Vec::new(),
             chunk: Vec::new(),
         })
-    }
-
-    /// What the voice's stretcher and buffers are built from, to build them on another thread.
-    pub(crate) fn spec(&self) -> StretchSpec {
-        StretchSpec {
-            channels: self.channels,
-            file_rate: self.file_rate,
-            pitch: self.pitch,
-            max_rate: self.max_rate,
-            step: self.step,
-            mode: self.mode,
-            warp: self.warp,
-            cuts: Arc::clone(&self.cuts),
-            fill: Arc::clone(&self.fill),
-            fill_gap: self.fill_gap,
-            data: Arc::clone(&self.data),
-        }
-    }
-
-    /// Builds the stretcher and the buffers, once. Allocates: the worker's thread (or an
-    /// offline render) runs it, before the voice's first frames.
-    pub(crate) fn prepare(&mut self) {
-        if self.stretch.is_none() {
-            self.install(&mut Some(self.spec().build()));
-        }
-    }
-
-    /// Takes the stretcher and buffers built from [`StretchVoice::spec`] on another thread out of
-    /// `parts`. Never allocates or frees: a voice that has its own already leaves `parts` where
-    /// they are, for the caller to drop off the audio thread.
-    pub(crate) fn install(&mut self, parts: &mut Option<StretchParts>) {
-        if self.stretch.is_some() {
-            return;
-        }
-        let Some(StretchParts { stretch, fifo, input, chunk }) = parts.take() else { return };
-        // The voice's own buffers are still the empty ones `with_clock` made, which free nothing.
-        self.fifo = fifo;
-        self.input = input;
-        self.chunk = chunk;
-        self.stretch = Some(stretch);
-        self.started = false;
     }
 
     /// Whether the stretcher and the buffers are built.
@@ -634,6 +624,20 @@ impl StretchVoice {
             return;
         }
         self.started = true;
+        if frames == 0
+            && let Some(start) = &self.launch
+            && let Some(Engine::Spectral(stretch)) = &mut self.stretch
+            && let Some(buffer) = self.fifo.get_mut(..start.fifo.len())
+        {
+            stretch.restore_start();
+            buffer.copy_from_slice(&start.fifo);
+            self.fed = start.fed;
+            self.produced = start.produced;
+            self.fifo_len = buffer.len() / self.channels;
+            self.fifo_position = 0.0;
+            self.fifo_read = 0;
+            return;
+        }
         let at = (frames as f64 * self.step).round() as u64;
         // The grains and slices start afresh where the clip's time is: no input to read ahead.
         match self.stretch.as_mut() {
@@ -976,7 +980,7 @@ impl StretchVoice {
         let channels = self.channels;
         for frame in out.as_chunks_mut::<2>().0 {
             // Linear interpolation needs this frame and the next.
-            while self.fifo_len < self.fifo_read + 2 {
+            while self.fifo_len < self.fifo_read + 2 + self.refill_ahead {
                 // Progress is counted in frames produced: compacting the FIFO can leave its length
                 // unchanged even when a chunk was added.
                 let before = self.produced;

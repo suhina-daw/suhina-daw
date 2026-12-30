@@ -162,10 +162,17 @@ fn wrapped_text(h: &Harness<'static, App>, area: Rect) -> Vec<(String, usize)> {
 #[test]
 fn a_lane_pulled_to_the_top_still_shows_its_notes() {
     let mut h = piano_app();
+    // Resize just this lane to 200 points, tall enough to trigger the clock in the normal view.
+    let header = h.get_by_label("Track Drums").rect();
+    let from = pos2(header.center().x, header.bottom() - 1.0);
+    drag(&mut h, from, pos2(from.x, header.top() + 199.0));
+    assert!(h.query_by_label("Elapsed time").is_some());
     let lane = h.get_by_label(CLIP).rect();
+    assert!(lane.height() > 150.0, "enlarged lane: {lane:?}");
     assert!(note_marks(&h, lane) > 0, "the clip shows its notes in the whole view");
     pull_to(&mut h, 40.0);
     assert!(h.query_all_by_label_contains(" on Bass at bar").next().is_none(), "only the edited track");
+    assert!(h.query_by_label("Elapsed time").is_none());
     let pulled = h.get_by_label(CLIP).rect();
     assert!(
         pulled.height() >= lane.height() - 1.0,

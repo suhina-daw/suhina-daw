@@ -4,7 +4,7 @@ read_when: warp, time-stretch, stretch mode, Signalsmith, keylock, timestretch, 
 type: decision
 status: accepted
 built: yes
-last_verified: 2026-11-23
+last_verified: 2026-12-31
 covers:
   - crates/engine/src/stretch.rs
   - crates/stretch/src/lib.rs
@@ -175,7 +175,7 @@ describe their warp modes; the designs and the code are Suhina's own, in `crates
 | `Tonal` | **Grains** (`suhina_stretch::Grains`): Hann-windowed grains half a grain apart, each read at the file's speed (times the transpose) from where the clip's time is, its start moved within a quarter grain to best match how the grain before goes on (a coarse search, then every frame around the best), so a held note carries on without beating | Grain |
 | `Texture` | **Grains** without the lining up; each start moved at random by up to *scatter* grains, the randomness a function of the grain's number so a render repeats exactly | Grain, Scatter |
 | `Smooth` | the Signalsmith port, 120 ms blocks 30 ms apart (unchanged) | none |
-| `HighQuality` | the Signalsmith port, 200 ms blocks 20 ms apart: more detail for low notes and full mixes, about four times Smooth's work | none |
+| `HighQuality` | the Signalsmith port, 200 ms blocks 20 ms apart: more detail for low notes and full mixes, about four times Smooth's work | Formants (from 2026-12-27) |
 
 Grains and slices need no input buffer and add no latency, so a voice of theirs seeks by starting
 afresh where the clip's time is. Slices read the file at the clip's time; grains read the playlist's
@@ -214,6 +214,72 @@ handovers stay per voice, so nothing else changes on the audio side. The launche
 reader (rule 4), and a test checks that voices rendered on several threads give the same samples
 as on one. Tests that run the threads wait on every thread's acknowledgement
 (`StretchThread::sync`).
+
+## Amendment: keeping formants in High quality (2026-12-27)
+
+Decision 4 and its mode table now give `HighQuality` a **Formants** control (#1739).
+At 100 % a transposed clip keeps its original formants. At 0 % they move with the pitch.
+`Smooth` stays unchanged. There is no separate shift in semitones.
+[Warp mode settings](../spec/clip-panel.md#warp-mode-settings) describe the defaults.
+
+The port uses Signalsmith Stretch 1.3.2's pitch compensation. At 0 % the engine bypasses
+compensation. At intermediate settings it moves the envelope by the fraction of the
+transposition left after compensation.
+
+The original fundamental estimate and envelope smoothing can distort harmonic levels
+([Signalsmith Stretch issue 34](https://github.com/Signalsmith-Audio/signalsmith-stretch/issues/34)).
+This port estimates the fundamental from the autocorrelation of the strongest input channel
+between 70 and 700 Hz. This avoids cancellation when stereo channels have opposite polarity.
+The envelope combines energy from all channels and holds its last value above the spectrum.
+The estimator takes the shortest lag within 97 % of the strongest peak to distinguish a steady
+vowel's period from its multiples. A zero-padded FFT of the half-block of downsampled
+input and the inverse transform of its squared magnitude give all lag sums at once. The
+stretcher reuses the analysis work buffer and plans. Two running sums normalize each
+overlap. This replaces a nested loop whose cost grew with the square of the file rate.
+
+The envelope follows harmonic peaks. Below a normalized correlation of 0.25, the
+peak search uses a fixed 100 Hz spacing and limits the boost per band to 24 dB to
+avoid amplifying leakage at spectral nulls. This keeps unpitched sound independent
+of the previous pitch estimate. Silence skips the correction.
+
+For transposed High quality slots, the launcher preparer (decision 7) now runs the
+pre-roll and fills at least the first 1,024 project frames on the worker. For a scene
+launch, successive columns keep 0, 10, 5 and 15 ms of additional samples queued.
+This spreads refills across callbacks without changing the chunk boundaries or the
+time at which any sample is heard. The worker saves the input and
+output rings, overlap weights, band phases, counters and queued samples. A launch or
+relaunch from the beginning restores those buffers in place. FFT scratch and plans
+are shared with normal playback and are not copied at launch. This trades extra
+memory per prepared slot for a shorter launch callback. Continuing playback, a
+nonzero seek and catching up a voice that arrived late still run on the audio thread.
+
+## Measurements for launching transposed High quality clips
+
+The ignored engine test `formant_launch_cost_per_block` plays a mono synthetic vowel
+at +7 semitones. It prepares the voices before timing each scene launch and the first
+512 stereo frames at 48 kHz (10.67 ms of sound). It times the next 32 blocks separately.
+Each run takes the maximum of four launches and the maximum of 128 playback blocks.
+The table gives the median of three such maxima in milliseconds on a Linux x86-64
+virtual machine (AMD EPYC 9V74, release build, LTO disabled, 16 codegen units).
+The percentages are the Formants setting.
+
+| File kHz | Clips | Launch 0 % | Launch 100 % | Playback 0 % | Playback 100 % |
+|---|---|---|---|---|---|
+| 48 | 1 | 0.07 | 0.07 | 1.95 | 3.89 |
+| 48 | 4 | 0.46 | 0.29 | 7.83 | 10.58 |
+| 48 | 8 | 0.68 | 12.07 | 13.11 | 36.43 |
+| 96 | 1 | 0.26 | 0.16 | 4.37 | 5.86 |
+| 96 | 4 | 0.65 | 0.73 | 7.52 | 16.19 |
+| 96 | 8 | 1.25 | 16.85 | 19.69 | 52.95 |
+
+These are offline wall-clock measurements with a prepared launcher. They include
+scheduling delays and exclude decoding, worker preparation and device latency.
+With other builds and tests idle, the largest individual times across both settings
+were 28.39 ms at launch and 109.52 ms during playback. For eight 96 kHz files at
+100 %, the slowest launch in each run ranged from 1.71 to 18.85 ms. Restoring a
+prepared start avoids the pre-roll transforms, but the 10.67 ms budget can still
+be exceeded, particularly with many voices. These measurements do not establish
+dropout-free playback on an audio device.
 
 ## Measurements (2026-10-11, the warped-vocal project: 80 s, 58 warped clips, 25 files)
 

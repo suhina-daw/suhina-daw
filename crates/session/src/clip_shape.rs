@@ -404,19 +404,20 @@ pub(crate) fn set_audio(session: &mut Session, params: &Value) -> Result<Value, 
             "envelope": settings.envelope,
             "grain": settings.grain,
             "scatter": settings.scatter,
+            "formants": settings.formants,
         }),
     );
     Ok(Value::Object(with_scene_id(&session.project, out)))
 }
 
 /// A change to the stretch modes' settings `clip.setAudio` was given (`slice`, `tail`,
-/// `envelope`, `grain`, `scatter`), as a function of the settings the clip has; `None` when none of
-/// them was given. Every value is checked before anything changes.
+/// `envelope`, `grain`, `scatter`, `formants`), as a function of the settings the clip has;
+/// `None` when none of them was given. Every value is checked before anything changes.
 #[allow(clippy::type_complexity)]
 fn warp_settings(
     params: &Value,
 ) -> Result<Option<Box<dyn Fn(suhina_model::WarpSettings) -> suhina_model::WarpSettings>>, CommandError> {
-    use suhina_model::{ENVELOPE_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail};
+    use suhina_model::{ENVELOPE_RANGE, FORMANTS_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail};
     let args = Args::new(params);
     // Read as every command reads a text (trimmed, null as left out), then matched to a name.
     let named = |key: &str, names: &[&str]| -> Result<Option<String>, CommandError> {
@@ -440,7 +441,14 @@ fn warp_settings(
     let envelope = number("envelope", ENVELOPE_RANGE, "percent")?;
     let grain = number("grain", GRAIN_RANGE, "milliseconds")?;
     let scatter = number("scatter", SCATTER_RANGE, "percent")?;
-    if slice.is_none() && tail.is_none() && envelope.is_none() && grain.is_none() && scatter.is_none() {
+    let formants = number("formants", FORMANTS_RANGE, "percent")?;
+    if slice.is_none()
+        && tail.is_none()
+        && envelope.is_none()
+        && grain.is_none()
+        && scatter.is_none()
+        && formants.is_none()
+    {
         return Ok(None);
     }
     Ok(Some(Box::new(move |w: suhina_model::WarpSettings| suhina_model::WarpSettings {
@@ -449,6 +457,7 @@ fn warp_settings(
         envelope: envelope.unwrap_or(w.envelope),
         grain: grain.unwrap_or(w.grain),
         scatter: scatter.unwrap_or(w.scatter),
+        formants: formants.unwrap_or(w.formants),
     })))
 }
 

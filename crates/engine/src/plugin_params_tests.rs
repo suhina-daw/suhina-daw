@@ -181,6 +181,49 @@ fn a_value_set_while_playing_is_heard_from_the_next_block() {
     assert_eq!(seen.lock().unwrap().as_slice(), [(4_800, 0, 0.25)]);
 }
 
+/// A plug-in's parameter and a graph that both came between two callbacks: the plug-in gets the
+/// value the graph's project holds, not an older message's.
+#[test]
+fn a_queued_plug_in_parameter_takes_the_value_of_the_graph_that_covers_it() {
+    let stored = automated(4.0, &[("0", 0.5)], &[]);
+    let unset = automated(4.0, &[], &[]);
+    // (The project, the value sent before its graph, what the plug-in gets after its start.)
+    let cases: [(&Project, f64, &[f64]); 3] = [
+        // Undone: the stored value stays.
+        (&stored, 0.25, &[0.5]),
+        // The first change of a parameter the project held no value for, undone: nothing.
+        (&unset, 0.25, &[]),
+        // The project's own value, sent to a plug-in whose editor moved it: it still goes out.
+        (&stored, 0.5, &[0.5]),
+    ];
+    for (project, sent, expected) in cases {
+        let (plugins, seen) = with_level(project);
+        let mut renderer = Renderer::build(
+            project,
+            RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()).with_plugins(plugins),
+            SR,
+            RenderOptions::PLAYING,
+        )
+        .unwrap();
+        let mut controller = renderer.controller();
+        let _ = blocks(&mut renderer, 2, 480);
+        seen.lock().unwrap().clear();
+        let key = crate::plugin_devices(project)[0].key;
+        controller.set_plugin_param(TrackId(1), key, 0, sent).unwrap();
+        controller.update(project).unwrap();
+        renderer.receive_swap();
+        renderer.apply_swap();
+        renderer.receive_params();
+        let _ = blocks(&mut renderer, 4, 480);
+        let values: Vec<f64> = seen.lock().unwrap().iter().map(|&(_, _, value)| value).collect();
+        assert_eq!(values, expected, "sent {sent}");
+        // A change after it is heard as ever.
+        controller.set_plugin_param(TrackId(1), key, 0, 0.75).unwrap();
+        let _ = blocks(&mut renderer, 2, 480);
+        assert_eq!(seen.lock().unwrap().last().map(|&(_, _, value)| value), Some(0.75));
+    }
+}
+
 #[test]
 fn an_edit_resends_only_the_values_that_changed() {
     let project = automated(4.0, &[("0", 0.5), ("1", 0.5)], &[]);

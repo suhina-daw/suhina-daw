@@ -268,6 +268,7 @@ fn everything() -> Project {
                                 envelope: 40.0,
                                 grain: 120.0,
                                 scatter: 60.0,
+                                formants: 70.0,
                             },
                         },
                         ..clip(2, 4.0)
@@ -1977,7 +1978,7 @@ fn every_feature() -> Project {
     // Version 26: a built-in device's controller-dial parameter map extension.
     project.channels[0].devices[0].set_parameter_map(&["volume".into(), "filter_freq".into()]).unwrap();
     project.channels[0].devices[0].save_parameter_map_config("Live", &["filter_freq".into(), "volume".into()]).unwrap();
-    // Version 35: the name a device had before a preset named it.
+    // Version 36: the name a device had before a preset named it.
     project.channels[0].devices[0].set_preset_of("FM Synth");
     // Version 11: a clip's own swing (#1221).
     project.arrangement.lanes[0].clips[0].swing = ClipSwing { amount: 0.6, own: true };
@@ -2243,7 +2244,19 @@ fn a_file_of_every_version_reads() {
             }
         }
         if version < 35 {
-            // The preset-origin marker came with version 35.
+            for clip in expected.arrangement.takes.iter_mut().flat_map(|t| &mut t.clips) {
+                clip.audio.warp.formants = 0.0;
+            }
+            for clip in expected.arrangement.lanes.iter_mut().flat_map(|l| &mut l.clips) {
+                clip.audio.warp.formants = 0.0;
+            }
+            for clip in expected.launcher.columns.iter_mut().flat_map(|c| &mut c.slots).filter_map(|s| s.clip.as_mut())
+            {
+                clip.audio.warp.formants = 0.0;
+            }
+        }
+        if version < 36 {
+            // The preset-origin marker came with version 36 (docs/spec/suhina-format.md).
             expected.channels[0].devices[0].clear_preset_of();
         }
         // Devices get their ids in document order when a file before version 6 is read.
@@ -2486,7 +2499,11 @@ fn an_older_files_region_audio_moves_to_each_clip_that_plays_it() {
         assert_eq!((clip.audio.stretch, clip.audio.warp_markers.len()), (StretchMode::Tonal, 2));
         assert_eq!(clip.audio.tempo(), Some(120.0));
     }
-    assert_eq!(clips[2].audio, ClipAudio::default());
+    assert_eq!(
+        clips[2].audio,
+        ClipAudio { warp: WarpSettings { formants: 0.0, ..WarpSettings::default() }, ..ClipAudio::default() },
+        "a file before version 35 has no Formants setting: its clips read 0 %"
+    );
     // Written again, the state is the clips' and the regions keep only the source.
     let written = to_json(&project);
     let again = from_json(&written).expect("it reads back");
@@ -2742,12 +2759,36 @@ fn warp_settings_are_written_when_changed_and_checked_when_read() {
         json!({ "envelope": 101.0 }),
         json!({ "grain": 5.0 }),
         json!({ "scatter": -1.0 }),
+        json!({ "formants": 101.0 }),
         json!({ "grain": "long" }),
         json!("loud"),
     ] {
         assert!(read_with(bad.clone()).is_err(), "{bad}");
     }
     assert!(read_with(Value::Null).is_ok(), "null is no settings");
+}
+
+/// High quality's Formants value is written with the other warp settings and reads back. A file
+/// before version 35 reads it as 0 %, where the formants move with the pitch as they did then.
+#[test]
+fn formants_round_trip_and_files_before_35_read_them_at_zero() {
+    let mut project = everything();
+    for lane in &mut project.arrangement.lanes {
+        for clip in &mut lane.clips {
+            clip.audio.warp.formants = 37.0;
+        }
+    }
+    for slot in project.launcher.columns.iter_mut().flat_map(|c| &mut c.slots) {
+        if let Some(clip) = &mut slot.clip {
+            clip.audio.warp.formants = 37.0;
+        }
+    }
+    let written = to_json(&project);
+    assert!(written.contains("\"formants\": 37.0"), "{written}");
+    assert!(from_json(&written).unwrap().all_clips().all(|clip| clip.audio.warp.formants == 37.0));
+    let old = written.replacen(&format!("\"version\": {VERSION}"), "\"version\": 34", 1);
+    assert!(old.contains("\"version\": 34"));
+    assert!(from_json(&old).unwrap().all_clips().all(|clip| clip.audio.warp.formants == 0.0));
 }
 
 /// Settings out of their ranges (a project built in code) are written as the engine plays them,
@@ -2895,6 +2936,13 @@ fn a_project_without_curves_writes_what_version_24_wrote() {
         if let DeviceKind::Vst2 { inputs, .. } = &mut device.kind {
             *inputs = None;
         }
+    }
+    // Formants came with version 35; at its default (100 %) it is left out.
+    for clip in project.arrangement.lanes.iter_mut().flat_map(|l| &mut l.clips) {
+        clip.audio.warp.formants = WarpSettings::default().formants;
+    }
+    for clip in project.launcher.columns.iter_mut().flat_map(|c| &mut c.slots).filter_map(|s| s.clip.as_mut()) {
+        clip.audio.warp.formants = WarpSettings::default().formants;
     }
     project.channels[0].devices[0].clear_parameter_map();
     project.channels[0].devices[0].clear_preset_of();
