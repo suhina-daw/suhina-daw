@@ -97,3 +97,49 @@ fn a_link_is_refused_and_a_files_name_is_safe_to_print() {
     assert!(said.contains("a\\u{a}::error::\\u{1b}[2J.eq.preset.suhina: format: "), "{said:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The person's own collections from the command line, on a library of the test's own.
+#[test]
+fn a_collection_is_made_exported_and_opened_in_another_library() {
+    let dir = folder("collection");
+    let (first, second) = (dir.join("first"), dir.join("second"));
+    let own = first.join("Presets/eq/User/Telephone.eq.preset.suhina");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    let text = std::fs::read_to_string(stock().join("eq/Telephone.eq.preset.suhina")).unwrap();
+    std::fs::write(&own, text).unwrap();
+    let run = |library: &Path, id: &str, params: serde_json::Value| {
+        let output = Command::new(env!("CARGO_BIN_EXE_suhina-cli"))
+            .args(["preset", "--library"])
+            .arg(library)
+            .args([id, &params.to_string()])
+            .output()
+            .unwrap();
+        let answer: Option<serde_json::Value> = serde_json::from_slice(&output.stdout).ok();
+        (output.status.code(), answer.unwrap_or_default(), String::from_utf8(output.stderr).unwrap())
+    };
+    let (code, made, said) = run(&first, "collection.create", serde_json::json!({ "name": "Night", "presets": [own] }));
+    assert_eq!(code, Some(0), "{said}");
+    let (_, listed, _) = run(&first, "collection.list", serde_json::json!({}));
+    assert_eq!(listed["collections"][0]["name"], "Night");
+    let zip = dir.join("Night.collection.zip");
+    let (code, _, said) =
+        run(&first, "collection.export", serde_json::json!({ "collection": made["collection"], "path": zip }));
+    assert_eq!(code, Some(0), "{said}");
+    let (code, got, said) = run(&second, "preset.import", serde_json::json!({ "path": zip }));
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(std::fs::read(got["presets"][0].as_str().unwrap()).unwrap(), std::fs::read(&own).unwrap());
+    assert_eq!(run(&second, "collection.list", serde_json::json!({})).1["collections"][0]["name"], "Night");
+
+    for (id, params) in [
+        ("collection.create", serde_json::json!({ "name": "a/b" })),
+        ("collection.nothing", serde_json::json!({})),
+        ("preset.undo", serde_json::json!({})),
+        ("preset.try", serde_json::json!({ "track": 1 })),
+    ] {
+        let (code, _, said) = run(&first, id, params);
+        assert!(code == Some(1) && said.starts_with("error: "), "{id}: {said}");
+    }
+    assert_eq!(run(&dir.join("missing"), "collection.list", serde_json::json!({})).0, Some(1));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

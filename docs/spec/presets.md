@@ -62,7 +62,10 @@ Plug-ins have none.
   in the preset view.
 - **A name in use** is asked about in the header: **Replace** replaces that preset's sound and keeps
   its details; typing another name saves under that one. Nothing is replaced without asking.
-- **Update preset** replaces the sound and keeps the artist, description and tags.
+- **Update preset** replaces the sound and keeps the artist, description and tags. An Instrument
+  preset that keeps its sample in a folder beside it goes on keeping it there.
+- **The file a device runs** (an amp model, a cabinet) is part of its sound: another file is a
+  change, also one of the same name. A sample on a pad of a drum kit is told by its name alone.
 - **A narrow header** shows an icon for each action, with the action's words as its label.
 - Saving is not an undo step: the file stays when the project is stepped back, so undoing work done
   later never removes a saved preset. The project keeps the device's new name and has unsaved
@@ -89,12 +92,16 @@ Under the list, the view shows what is selected and only that:
 
 **Text is saved at once**, when a field is left or Enter is pressed. There is no Save, Revert or
 Apply. The status line says what changed. Undo and Redo go through the changes to presets and the
-edits of the project together, in the order they were made.
+edits of the project together, in the order they were made. A text still in its field is saved for
+the row it was typed for when another row is chosen. Saving a new sound over a preset does not
+stand in the way: undoing a change to its details leaves the new sound. The **Undo** beside a
+preset's open details is there only while the last change is one to that preset's details.
 
 **Several at once:** Artist shows the presets' common artist, or *Several* when they differ;
 typing one sets it on all of them. Tags shows every tag any of them has; one only some of them have
 is dimmer. A click on a dim tag gives it to all of them, and × takes a tag from all of them. The
-description is not changed for several. One Undo takes the whole change back.
+description is not changed for several. One Undo takes the whole change back. Tags that do not fit
+on three lines are scrolled to, as the faults of an export past the fourth are.
 
 ## Trying a preset
 
@@ -111,10 +118,16 @@ off, the track sounds as before.
 - A trial is only heard. The project does not change, so saving, undo and export have the old sound,
   and nothing is dimmed or blocked. The device's panel shows the preset's values.
 - **Changing a value of the tried device keeps it:** the trial ends, the preset is put on the track
-  and the value is changed, and Undo steps back over both, one at a time.
+  and the value is changed, and Undo steps back over both, one at a time. A change that is refused,
+  or changes nothing, leaves the trial as it was, and so does folding the device's panel.
+- **Taking the tried device away** ends the trial and takes away the project's device in its place,
+  if it has one; undoing brings that one back.
 - **Keep** puts the preset on the track as one undo step. Selecting another track, closing the view
-  or removing the device or track ends the trial with the old sound.
-- One trial at a time in a project. It is not saved.
+  or removing the track ends the trial with the old sound.
+- One trial at a time in a project. It is not saved, and leaves nothing in the project's file.
+- For a command, a device's index is its place in the project, as `track.devices` gives it, also
+  while a tried instrument is shown before it. `preset.tryState` gives the tried device's
+  `device_id`, which names it always.
 
 ## Collections
 
@@ -169,7 +182,10 @@ off, the track sounds as before.
 | `collection.export` | `collection`, `path` | checks a collection and writes it as one file |
 
 The presets and collections are the person's library, so the commands that change them are not
-open to an agent.
+open to an agent. The person runs those that need no project from the command line too, on their
+library or another: `suhina-cli preset [--library <folder>] collection.create '{"name": "Night"}'`.
+A preset is renamed to no name that a missing preset of one of its collections has, since the
+collection could not tell the two apart.
 
 ## Limits
 
@@ -187,6 +203,7 @@ open to an agent.
   own change inside a kit does not mark the kit as changed.
 - An Instrument preset that keeps its sample in a folder beside it is not renamed; it is saved under
   a new name from the device.
+- A pad's sample changed for another file of the same name does not mark a drum kit as changed.
 - Drum kit presets are not exported ([rules](preset-rules.md)).
 
 ## Not decided yet

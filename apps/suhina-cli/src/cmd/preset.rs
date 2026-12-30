@@ -1,22 +1,74 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `suhina-cli preset check`: whether preset files can be shared (`docs/spec/preset-rules.md`).
-//! The files may come from anyone, so nothing here follows a link or reads past the size limit,
+//! `suhina-cli preset check`: whether preset files can be shared (`docs/spec/preset-rules.md`), and
+//! `suhina-cli preset <command>`: the person's presets and collections (`docs/spec/presets.md`).
+//! The files to check may come from anyone, so nothing here follows a link or reads past the size limit,
 //! and nothing a file or its name holds is printed as it is.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use serde_json::Value;
 use suhina_device_registry::{MAX_SHARED_PRESET_BYTES, MAX_SHARED_PRESETS, check_shared_preset, printable};
 
-const USAGE: &str = "usage: suhina-cli preset check [--no-file-limit] <file or folder>...";
+const USAGE: &str = "usage: suhina-cli preset check [--no-file-limit] <file or folder>...
+       suhina-cli preset [--library <folder>] <command> ['<parameters as JSON>']";
 /// The ending of the files a folder is searched for.
 const ENDING: &str = ".preset.suhina";
 
+/// `preset <command>`, such as `collection.list`: runs one of the commands that change or read the
+/// person's presets on their library, as the window does, and prints its answer as JSON. `None`
+/// when `args` ask for something else.
+fn library_command(args: &[String]) -> Option<Result<Value, String>> {
+    let (library, rest) = match args {
+        [option, folder, rest @ ..] if option == "--library" => (Some(PathBuf::from(folder)), rest),
+        rest => (None, rest),
+    };
+    let (id, params) = match rest {
+        [id] => (id, "{}"),
+        [id, params] => (id, params.as_str()),
+        _ => return None,
+    };
+    if !(id.starts_with("preset.") || id.starts_with("collection.")) {
+        return None;
+    }
+    // What a trial or an undo works on ends with the program.
+    if !suhina_session::library_preset_commands().any(|known| known == id) || id.ends_with("do") {
+        let ids: Vec<&str> = suhina_session::library_preset_commands().filter(|known| !known.ends_with("do")).collect();
+        return Some(Err(format!("no command {}; there are {}", printable(id), ids.join(", "))));
+    }
+    let run = || {
+        let params: Value = serde_json::from_str(params).map_err(|e| format!("the parameters are not JSON: {e}"))?;
+        // Another library has none of the pins and tags the app keeps for the person's own.
+        let data = if library.is_some() { None } else { suhina_plugins::library::data_folder() };
+        let mut projects = crate::person_projects(data);
+        if let Some(library) = library {
+            let folder = std::path::absolute(&library).map_err(|e| format!("{}: {e}", library.display()))?;
+            if !folder.is_dir() {
+                return Err(format!("{}: no such folder", library.display()));
+            }
+            projects.set_library_base(folder);
+        }
+        projects.execute(id, &params).map_err(|e| e.message().to_owned())
+    };
+    Some(run())
+}
+
 /// `preset check`: 0 when every file passes, 1 when one has a fault, 2 when used wrong.
 pub(crate) fn preset(args: &[String]) -> ExitCode {
+    match library_command(args) {
+        Some(Ok(answer)) => {
+            println!("{answer:#}");
+            return ExitCode::SUCCESS;
+        }
+        Some(Err(message)) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+        None => {}
+    }
     match check(args) {
         Ok((files, faults)) if faults.is_empty() => {
             eprintln!("{files} preset {} can be shared", if files == 1 { "file" } else { "files" });

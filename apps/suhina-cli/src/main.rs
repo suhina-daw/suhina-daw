@@ -27,6 +27,7 @@ usage: suhina-cli render (<project.als> | --demo) -o <out.wav> [--cue <cue.wav>]
        suhina-cli play (<project.als> | --demo) [--scene <n> | --launcher] [<fm>] [<output>]
        suhina-cli fm-synth voices <file.syx>
        suhina-cli preset check [--no-file-limit] <file or folder>...
+       suhina-cli preset [--library <folder>] <command> ['<parameters as JSON>']
        suhina-cli theme (pack <theme-folder> [-o <out.theme.suhina>] | validate (<file.theme.suhina> | <folder>))
        suhina-cli commands [--markdown]
        suhina-cli mcp [--read-root <dir>] [--write-root <dir>] [--audio]
@@ -82,7 +83,11 @@ commands:
             texts), and print a line for each fault: <file>: <field>: <reason>. A folder is
             searched for .preset.suhina files. Exits with 0 when every file passes, 1 when one
             fails and 2 when used wrong. At most 20 files pass at once, as in one submission,
-            unless --no-file-limit is given
+            unless --no-file-limit is given.
+            preset <command>: run a command of your presets and collections, such as
+            collection.list, collection.create, preset.export or preset.import, on your library
+            or the one in --library, and print its answer as JSON; suhina-cli commands lists
+            them with their parameters
   theme     theme pack: pack a theme's folder (its theme.css and files) into a theme package
             with a manifest of each file's SHA-256 sum, after checking it as an import does;
             the package is <folder name>.theme.suhina beside the folder unless -o names it;
