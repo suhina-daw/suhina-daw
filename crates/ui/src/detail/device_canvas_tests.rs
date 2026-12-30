@@ -2573,6 +2573,31 @@ fn utility_mid_side_shows_signed_percentages_without_rounding_away_tenths() {
 }
 
 #[test]
+fn utility_arrows_start_from_the_readout_after_a_continuous_edit_and_clamp_at_the_ends() {
+    let graph = utility_graph();
+    let canvas = graph.canvas.as_ref().unwrap();
+    for (id, from, keypress, expected) in [
+        ("balance", 0.023, egui::Key::ArrowRight, 0.07),
+        ("balance", 0.125, egui::Key::ArrowRight, 0.17),
+        ("balance", -0.981, egui::Key::ArrowLeft, -1.),
+        ("midSide", -0.515, egui::Key::ArrowRight, -0.505),
+        ("midSide", 0.999, egui::Key::ArrowUp, 1.),
+        ("bassMonoFrequency", 120.28, egui::Key::ArrowDown, 115.),
+        ("bassMonoFrequency", 52.3, egui::Key::ArrowDown, 50.),
+        ("width", 1.034, egui::Key::ArrowUp, 1.08),
+    ] {
+        let c = canvas.controls.iter().find(|c| c.id == id).unwrap();
+        let [x, y, w, h] = c.bounds;
+        let mut p = graph.parameters.iter().find(|p| p.id == id).unwrap().clone();
+        p.value = from;
+        let mut events = click_to_focus(Pos2::new(x + w * 0.5, y + h * 0.5));
+        events.push(key(keypress));
+        let actions = frames(canvas, canvas.size.into(), &[p], events);
+        assert_eq!(last_value(&actions), Some(expected), "{id} from {from}");
+    }
+}
+
+#[test]
 fn utility_drags_stop_at_the_exact_default_and_can_move_past_it() {
     let graph = utility_graph();
     let canvas = graph.canvas.as_ref().unwrap();

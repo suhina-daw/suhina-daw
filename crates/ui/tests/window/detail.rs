@@ -6,6 +6,51 @@
 use super::*;
 
 #[test]
+fn utility_arrow_steps_use_displayed_units_and_follow_settings() {
+    use egui_kittest::kittest::NodeT;
+    let mut app = App::new();
+    app.set_session(Session::new(project_with_a_device()), &[]);
+    let mut h = window(app);
+    h.get_by_label("Track Drums").click();
+    h.run();
+    let value =
+        |h: &Harness<'static, App>, label: &str| h.get_by_label(label).accesskit_node().numeric_value().unwrap();
+    let check = |h: &mut Harness<'static, App>, label: &str, key, normal, fine| {
+        h.get_by_label(label).click();
+        h.run();
+        h.key_press(key);
+        h.run();
+        assert_eq!(value(h, label), normal, "{label} arrow");
+        h.key_press_modifiers(Modifiers::SHIFT, key);
+        h.run();
+        assert_eq!(value(h, label), fine, "{label} with Shift");
+    };
+    check(&mut h, "Balance", Key::ArrowRight, 0.05, 0.06);
+    check(&mut h, "Mid/Side", Key::ArrowLeft, -0.01, -0.011);
+    check(&mut h, "Width", Key::ArrowUp, 1.25, 1.26);
+    check(&mut h, "Crossover", Key::ArrowDown, 115., 114.);
+
+    // A change in the Settings window takes effect on an open device and is handed out for saving.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    h.run();
+    h.get_by_label("Settings page: Keys").click();
+    h.run();
+    for label in ["Whole numbers: 10", "Whole numbers with Shift: 2", "Mid/Side: 0.5", "Mid/Side with Shift: 0.2"] {
+        h.get_by_label(label).click();
+        h.run();
+    }
+    let saved = h.state_mut().take_changed_settings().unwrap().to_text();
+    let (settings, warnings) = suhina_ui::settings::Settings::from_text(&saved);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(&settings, h.state().settings());
+    h.get_by_label("Close settings").click();
+    h.run();
+    check(&mut h, "Balance value", Key::ArrowDown, -0.04, -0.06);
+    check(&mut h, "Mid/Side value", Key::ArrowUp, -0.006, -0.004);
+    check(&mut h, "Bass Mono Frequency", Key::ArrowRight, 124., 126.);
+}
+
+#[test]
 fn utility_crossover_takes_all_four_arrows_and_typed_hertz_in_the_docked_panel() {
     use egui_kittest::kittest::NodeT;
     let mut app = App::new();
@@ -22,7 +67,7 @@ fn utility_crossover_takes_all_four_arrows_and_typed_hertz_in_the_docked_panel()
     for (key, steps) in [(Key::ArrowRight, 1), (Key::ArrowLeft, 0), (Key::ArrowUp, 1), (Key::ArrowDown, 0)] {
         h.key_press(key);
         h.run();
-        let wanted = start * 10_f64.powf(f64::from(steps) * 0.01);
+        let wanted = start + f64::from(steps) * 5.;
         assert!((frequency(&h) - wanted).abs() < 1e-6, "{key:?} gave {} instead of {wanted}", frequency(&h));
     }
     h.event(egui::Event::Text("185".into()));

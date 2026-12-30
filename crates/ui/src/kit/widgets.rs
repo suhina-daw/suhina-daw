@@ -35,6 +35,39 @@ pub fn pointer_over(ui: &Ui, rect: Rect) -> Option<Pos2> {
     if ui.rect_contains_pointer(rect) { ui.ctx().pointer_hover_pos() } else { None }
 }
 
+/// Settings › Keys › Arrow key steps. Decimal steps count tenths of a percentage point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArrowSteps {
+    pub whole: u8,
+    pub whole_shift: u8,
+    pub tenths: u8,
+    pub tenths_shift: u8,
+}
+
+impl Default for ArrowSteps {
+    fn default() -> Self {
+        Self { whole: 5, whole_shift: 1, tenths: 10, tenths_shift: 1 }
+    }
+}
+
+impl ArrowSteps {
+    pub(crate) fn install(self, ctx: &egui::Context) {
+        ctx.data_mut(|d| d.insert_temp(Id::unique("arrow-steps"), self));
+    }
+
+    pub(crate) fn get(ctx: &egui::Context) -> Self {
+        ctx.data(|d| d.get_temp(Id::unique("arrow-steps"))).unwrap_or_default()
+    }
+
+    pub(crate) fn whole(self, shift: bool) -> u8 {
+        if shift { self.whole_shift } else { self.whole }
+    }
+
+    pub(crate) fn tenths(self, shift: bool) -> u8 {
+        if shift { self.tenths_shift } else { self.tenths }
+    }
+}
+
 /// Normalized device parameter range traversed by a vertical drag.
 pub(crate) const PARAMETER_DRAG_PIXELS: f64 = 400.;
 
@@ -1657,7 +1690,7 @@ fn along_chosen_axis(ui: &Ui, id: egui::Id, moved: Vec2) -> f32 {
 /// A number changed by dragging vertically (up raises it), by the wheel over it and by a
 /// double-click; clicked, the arrow keys step it (Shift: ten times finer) and a number typed and
 /// Enter set it (#707). `per_point` is the change per point of drag and `per_tick` the change
-/// per wheel tick or arrow key; Shift makes both ten times finer.
+/// per wheel tick or arrow key. Shift makes both ten times finer.
 #[allow(clippy::too_many_arguments)]
 pub fn drag_value(
     ui: &Ui,
@@ -1712,7 +1745,25 @@ pub fn drag_value_axis_at(
     axis: DragAxis,
     typed_at: Rect,
 ) -> Drag {
-    drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, axis, Some(typed_at), None)
+    drag_value_inner(
+        ui,
+        response,
+        preview,
+        value,
+        per_point,
+        per_tick,
+        range,
+        default,
+        axis,
+        Some(typed_at),
+        ValueKeys::Normal,
+    )
+}
+
+/// Track pan uses whole positions on the 50L to 50R scale for arrows. Pointer edits keep
+/// their own sensitivity. Both Arrangement and the mixer use this control.
+pub(crate) fn drag_pan(ui: &Ui, response: &Response, preview: &mut Option<f64>, value: f64, axis: DragAxis) -> Drag {
+    drag_value_inner(ui, response, preview, value, 0.01, 0.02, (-1., 1.), 0., axis, Some(response.rect), ValueKeys::Pan)
 }
 
 /// [`drag_value`] for a value in whole semitones: an arrow key steps one semitone, and Shift with
@@ -1741,7 +1792,7 @@ pub fn drag_semitones(
         default,
         DragAxis::Vertical,
         Some(typed_at.unwrap_or(response.rect)),
-        Some(OCTAVE),
+        ValueKeys::Semitones,
     )
 }
 
@@ -1761,7 +1812,26 @@ pub fn drag_value_without_keys(
     range: (f64, f64),
     default: f64,
 ) -> Drag {
-    drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, DragAxis::Vertical, None, None)
+    drag_value_inner(
+        ui,
+        response,
+        preview,
+        value,
+        per_point,
+        per_tick,
+        range,
+        default,
+        DragAxis::Vertical,
+        None,
+        ValueKeys::Normal,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ValueKeys {
+    Normal,
+    Pan,
+    Semitones,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1777,12 +1847,13 @@ fn drag_value_inner(
     axis: DragAxis,
     // Whether it takes the keys, and where a number typed into it shows.
     keys: Option<Rect>,
-    // What Shift with an arrow key steps by instead of a tenth of `per_tick`.
-    shift_tick: Option<f64>,
+    key_mode: ValueKeys,
 ) -> Drag {
     let _el = VALUE.response(response).enter();
     // Keys to the control clicked last: the arrows step it, Enter sets what was typed.
+    let pan = key_mode == ValueKeys::Pan;
     let (steps, fine, typed) = match keys {
+        Some(typed_at) if pan => horizontal_value_keys_at(ui, response, typed_at),
         Some(typed_at) => value_keys_at(ui, response, typed_at),
         None => (0, false, None),
     };
@@ -1794,13 +1865,19 @@ fn drag_value_inner(
         return Drag::Set(typed_value(number, range));
     }
     if steps != 0 {
+        *preview = None;
+        if pan && value.is_finite() {
+            // Start at the exact position shown by format_pan, including after a drag.
+            let amount = ArrowSteps::get(ui.ctx()).whole(fine);
+            let position = (value * 50.).round() + f64::from(steps) * f64::from(amount);
+            return Drag::Done((position / 50.).clamp(range.0, range.1));
+        }
         let step = f64::from(steps)
-            * match (fine, shift_tick) {
-                (true, Some(tick)) => tick,
-                (true, None) => per_tick * 0.1,
+            * match (fine, key_mode) {
+                (true, ValueKeys::Semitones) => OCTAVE,
+                (true, _) => per_tick * 0.1,
                 (false, _) => per_tick,
             };
-        *preview = None;
         return Drag::Done(stepped(value, range, step));
     }
     // Ctrl/Cmd and the wheel over the control move it, as a drag would; the caller commits what it is

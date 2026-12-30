@@ -62,6 +62,19 @@ Double-click to reset. A normal drag snaps to C for Balance, 0% for Mid/Side, 12
 crossover, 100% for Width and 0 dB for Gain. Keep dragging to go past the default, or hold
 Shift to make a fine adjustment beside it.
 
+The arrow keys step from the displayed value. Choose each step in **Settings › Keys › Arrow key steps**.
+The number field and slider use the same step. A drag still uses the full precision of the parameter.
+
+| Control | Arrow | Shift and arrow |
+|---|---|---|
+| Balance | 5 | 1 |
+| Width | 5 percentage points | 1 percentage point |
+| Bass Mono frequency | 5 Hz | 1 Hz |
+| Mid/Side | 1 percentage point | 0.1 percentage points |
+
+Track pan shares the whole-number settings. Its scale runs from 50L to 50R, so one press of
+Right from center shows 5R on both track pan and Balance, even though their stored values differ.
+
 The controller's default knob order starts with Width and Gain, followed by Balance, Mid/Side
 and Bass Mono Frequency.
 

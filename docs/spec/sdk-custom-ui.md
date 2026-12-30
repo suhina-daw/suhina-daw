@@ -262,6 +262,14 @@ the generated knobs' and sliders' [default stop](../design/components.md#default
 Shift skips it for fine adjustment. Buttons can use `toggle` or `momentary`.
 Bindings map normalized coordinates to parameter units with optional logarithmic mapping.
 For a gain parameter, bindings and normalized drawings always use the parameter's gain scale.
+A continuous canvas parameter can set `ui.arrow_unit` to follow **Settings › Keys › Arrow key steps**.
+Use `whole` for whole values such as Hz, `percent` for whole percentages stored as fractions,
+or `tenth_percent` for percentages shown to one decimal place. Keyboard edits start from the
+displayed value, so a preceding drag can leave a fraction without adding it to every step.
+The choice applies to every control bound to that parameter. It leaves typing, pointer motion,
+automation and the underlying range unchanged. Discrete controls, semitones and an explicit
+`ui.step` keep their own steps. Omitting `arrow_unit` keeps the standard keyboard behavior.
+
 The first arrow step up from silence reaches at least 0.1 dB above the minimum, even with Shift.
 Keyboard arrows edit axes, Shift provides fine adjustment, double click resets defaults; on a
 parameter in semitones (unit `st`, a pitch or a transpose) an arrow steps one semitone and Shift

@@ -4478,6 +4478,23 @@ pub(crate) fn show_scaled(
                     p.ui.step * fine
                 };
                 value = (p.value + f64::from(key_delta) * step).clamp(p.min, p.max);
+            } else if key_delta != 0
+                && takes_values
+                && let Some(unit) = p.ui.arrow_unit
+            {
+                use crate::kit::widgets::ArrowSteps;
+                use suhina_device_sdk::ArrowUnit;
+                let steps = ArrowSteps::get(ui.ctx());
+                let shift = fine < 1.;
+                let (scale, amount) = match unit {
+                    ArrowUnit::Whole => (1., steps.whole(shift)),
+                    ArrowUnit::Percent => (100., steps.whole(shift)),
+                    ArrowUnit::TenthPercent => (1000., steps.tenths(shift)),
+                };
+                // Match fixed() at half ticks too. Count whole displayed ticks before
+                // converting back, so a preceding drag leaves no hidden fraction.
+                let ticks = (p.value * scale).round_ties_even() + f64::from(key_delta) * f64::from(amount);
+                value = (ticks / scale).clamp(p.min, p.max);
             }
             if response.double_clicked() {
                 value = p.default;

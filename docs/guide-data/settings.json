@@ -2912,6 +2912,154 @@
       "workInProgress": false
     },
     {
+      "id": "Keys/Arrow key steps/arrow_whole",
+      "page": "Keys",
+      "section": "Arrow key steps",
+      "name": "Whole numbers",
+      "note": "How far one arrow press moves track pan and Utility’s Balance, Width and Bass Mono frequency",
+      "keys": [
+        "arrow_whole"
+      ],
+      "sourceFingerprint": "c7689dfb6d25a219e201f9b8645ab576307a9a26dd0b788ddf293b122debf142",
+      "helpStatus": "reviewed",
+      "description": "An arrow moves five whole units by default. This setting applies to track pan in the mixer and Arrangement, and to Balance, Width and the Bass Mono frequency in Utility. The unit is a position on the pan or balance scale, a percentage point of Width or one hertz. Mouse movement keeps its original precision.",
+      "options": [
+        {
+          "name": "1",
+          "description": "Move one displayed unit per press."
+        },
+        {
+          "name": "2",
+          "description": "Move two displayed units per press."
+        },
+        {
+          "name": "3",
+          "description": "Move three displayed units per press."
+        },
+        {
+          "name": "5",
+          "description": "Move five displayed units per press."
+        },
+        {
+          "name": "10",
+          "description": "Move ten displayed units per press."
+        }
+      ],
+      "whenToChange": "Choose a small step for precise panning or a larger step to cover the stereo field in fewer presses.",
+      "workInProgress": false
+    },
+    {
+      "id": "Keys/Arrow key steps/arrow_whole_shift",
+      "page": "Keys",
+      "section": "Arrow key steps",
+      "name": "Whole numbers with Shift",
+      "note": "How many whole units an arrow moves the same controls while you hold Shift",
+      "keys": [
+        "arrow_whole_shift"
+      ],
+      "sourceFingerprint": "4b71b6bb3816244123109255f750414086d058386cc9d107c068a35f4a3d1b93",
+      "helpStatus": "reviewed",
+      "description": "Hold Shift and press an arrow to move one whole unit by default. This setting applies to track pan in the mixer and Arrangement, and to Balance, Width and the Bass Mono frequency in Utility. The unit is a position on the pan or balance scale, a percentage point of Width or one hertz. Mouse movement keeps its original precision.",
+      "options": [
+        {
+          "name": "1",
+          "description": "Move one displayed unit per press."
+        },
+        {
+          "name": "2",
+          "description": "Move two displayed units per press."
+        },
+        {
+          "name": "3",
+          "description": "Move three displayed units per press."
+        },
+        {
+          "name": "5",
+          "description": "Move five displayed units per press."
+        },
+        {
+          "name": "10",
+          "description": "Move ten displayed units per press."
+        }
+      ],
+      "whenToChange": "Choose a small step for precise panning or a larger step to cover the stereo field in fewer presses.",
+      "workInProgress": false
+    },
+    {
+      "id": "Keys/Arrow key steps/arrow_percent",
+      "page": "Keys",
+      "section": "Arrow key steps",
+      "name": "Mid/Side",
+      "note": "How many percentage points one arrow press moves Utility’s Mid/Side slider",
+      "keys": [
+        "arrow_percent"
+      ],
+      "sourceFingerprint": "a4a0dda9567b82387a105c07b598b72ddfe4b295b3b48972b67fd1f5ebbfc486",
+      "helpStatus": "reviewed",
+      "description": "An arrow moves Utility’s Mid/Side by one percentage point by default. From −51.5%, Right takes it to −50.5%. The slider and its number use the same setting. It leaves mouse movement and typed values unchanged.",
+      "options": [
+        {
+          "name": "0.1",
+          "description": "Move one tenth of a percentage point per press."
+        },
+        {
+          "name": "0.2",
+          "description": "Move two tenths of a percentage point per press."
+        },
+        {
+          "name": "0.5",
+          "description": "Move half a percentage point per press."
+        },
+        {
+          "name": "1",
+          "description": "Move one percentage point per press."
+        },
+        {
+          "name": "5",
+          "description": "Move five percentage points per press."
+        }
+      ],
+      "whenToChange": "Choose a smaller step for subtle changes around the center or a larger one to move quickly toward mid only or side only.",
+      "workInProgress": false
+    },
+    {
+      "id": "Keys/Arrow key steps/arrow_percent_shift",
+      "page": "Keys",
+      "section": "Arrow key steps",
+      "name": "Mid/Side with Shift",
+      "note": "How many percentage points an arrow moves Utility’s Mid/Side slider while you hold Shift",
+      "keys": [
+        "arrow_percent_shift"
+      ],
+      "sourceFingerprint": "c81486bca8864e075c935abbb2ca41e41b967c87e92ab58293b41932ca583b03",
+      "helpStatus": "reviewed",
+      "description": "Hold Shift and press an arrow to adjust Utility’s Mid/Side by a tenth of a percentage point by default. From 50%, Shift and Right take it to 50.1%. The slider and its number use the same setting. It leaves mouse movement and typed values unchanged.",
+      "options": [
+        {
+          "name": "0.1",
+          "description": "Move one tenth of a percentage point per press."
+        },
+        {
+          "name": "0.2",
+          "description": "Move two tenths of a percentage point per press."
+        },
+        {
+          "name": "0.5",
+          "description": "Move half a percentage point per press."
+        },
+        {
+          "name": "1",
+          "description": "Move one percentage point per press."
+        },
+        {
+          "name": "5",
+          "description": "Move five percentage points per press."
+        }
+      ],
+      "whenToChange": "Choose a smaller step for subtle changes around the center or a larger one to move quickly toward mid only or side only.",
+      "workInProgress": false
+    },
+    {
       "id": "Keys/Shortcuts/keymap.json",
       "page": "Keys",
       "section": "Shortcuts",

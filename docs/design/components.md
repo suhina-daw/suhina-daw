@@ -358,6 +358,11 @@ a lane between 20 and 26 px shows the first row clipped.
 
 ### Value field (slider)
 
+Track pan in the mixer and Arrangement steps in whole positions on its 50L to 50R scale.
+Right and Up increase the value. Left and Down decrease it. An arrow moves five positions
+by default, or one with Shift. [Settings › Keys](../spec/ui-settings.md) controls both steps.
+The whole-number choices also apply to [Utility](../spec/utility.md#panel).
+
 A number field that is its own slider: drag vertically to change (Shift for fine steps),
 double-click to reset (typing a value is planned). A track's volume and pan are heard while
 dragging, and a drag is one undo step.

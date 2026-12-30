@@ -1,4 +1,10 @@
 {
+  "parameters": {
+    "balance": { "ui": { "arrow_unit": "percent", "decimals": 2 } },
+    "width": { "ui": { "arrow_unit": "percent", "decimals": 1 } },
+    "midSide": { "ui": { "arrow_unit": "tenth_percent", "decimals": 3 } },
+    "bassMonoFrequency": { "ui": { "arrow_unit": "whole", "decimals": 1 } }
+  },
   "ui": {
     "size": [260, 168],
     "accent_on": true,
