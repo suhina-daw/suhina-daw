@@ -281,3 +281,36 @@ fn the_view_moves_to_a_window_and_back_with_its_selection() {
     assert_eq!(h.state().browser.selected.first().map(|item| &*item.name), Some("Two"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Drags from the middle of one row to another, a step at a time, and lets go.
+fn drag_row(h: &mut Harness<'static, App>, from: &str, to: &str) {
+    let (from, to) = (h.get_by_label(from).rect().center(), h.get_by_label(to).rect().center());
+    h.hover_at(from);
+    h.step();
+    h.drag_at(from);
+    h.step();
+    h.hover_at(from + egui::vec2(0.0, 12.0));
+    h.step();
+    h.hover_at(to);
+    h.run_steps(2);
+    h.drop_at(to);
+    h.run();
+}
+
+#[test]
+fn a_preset_dragged_onto_a_collection_is_in_it_and_stays_in_its_folder() {
+    let (dir, mut h) = view("view-drag");
+    h.state_mut().projects_mut().execute("collection.create", &json!({ "name": "Set" })).unwrap();
+    h.run();
+    click(&mut h, "Browser Collections");
+    let presets = |h: &mut Harness<'static, App>| {
+        h.state_mut().projects_mut().collections()[0].collection.as_ref().unwrap().presets.len()
+    };
+    assert_eq!(presets(&mut h), 0);
+    drag_row(&mut h, "Browser Two", "Browser Set");
+    assert_eq!(presets(&mut h), 1, "{:?}", h.state().status());
+    assert!(preset(&dir, "Two").exists());
+    drag_row(&mut h, "Browser Two", "Browser Set");
+    assert_eq!(presets(&mut h), 1, "a preset is in a collection once");
+    let _ = std::fs::remove_dir_all(&dir);
+}

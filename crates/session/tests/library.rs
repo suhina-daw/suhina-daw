@@ -1442,7 +1442,8 @@ fn a_search_lists_the_persons_own_in_the_place_of_the_same_stock_preset() {
     let mut p = projects(&settings);
     p.set_library_base(settings.clone());
     run(&mut p, "device.add", json!({ "track": 3, "stock": "eq/telephone" })).unwrap();
-    let save = json!({ "track": 3, "device": 0, "name": "Telephone", "author": "Aino", "tags": ["mine"] });
+    let save =
+        json!({ "track": 3, "device": 0, "name": "Telephone", "author": "Aino", "tags": ["mine"], "replace": true });
     let own = run(&mut p, "device.savePreset", save.clone()).unwrap()["preset"].as_str().unwrap().to_string();
     let found = |p: &mut Projects, text: &str| -> Vec<String> {
         let found = run(p, "library.search", json!({ "text": text, "category": "presets" })).unwrap();
@@ -1469,7 +1470,7 @@ fn a_new_preset_gets_the_author_last_given() {
     p.set_library_base(settings.clone());
     run(&mut p, "device.add", json!({ "track": 3, "id": "utility" })).unwrap();
     let save = |p: &mut Projects, name: &str| {
-        run(p, "device.savePreset", json!({ "track": 3, "device": 0, "name": name })).unwrap()["preset"]
+        run(p, "device.savePreset", json!({ "track": 3, "device": 0, "name": name, "replace": true })).unwrap()["preset"]
             .as_str()
             .unwrap()
             .to_string()

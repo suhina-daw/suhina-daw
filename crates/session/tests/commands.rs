@@ -97,7 +97,9 @@ fn what_follows_a_command_reads_parameters_it_takes() {
         match spec.policy.after {
             After::Nothing => {}
             After::Copies => copies.push(spec.id),
-            After::PresetSaved => assert_eq!(spec.id, "device.savePreset"),
+            After::PresetSaved => {
+                assert!(matches!(spec.id, "device.savePreset" | "device.updatePreset"), "{}", spec.id);
+            }
             After::Saves => assert_eq!(spec.id, "project.save"),
             After::Recent(Recent::Files) => assert!(takes(spec, "paths"), "{}", spec.id),
             After::Recent(Recent::Device) => {

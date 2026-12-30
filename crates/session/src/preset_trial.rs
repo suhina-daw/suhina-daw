@@ -151,6 +151,13 @@ impl Session {
         Some(TriedPreset { track: trial.track, path, source: trial.source.clone(), name: trial.name.clone() })
     }
 
+    /// Ends the trial without telling the player: for a project that stops playing.
+    pub(crate) fn drop_trial(&mut self) {
+        if self.preset_trial.take().is_some() {
+            self.preset_trials = self.preset_trials.wrapping_add(1);
+        }
+    }
+
     /// Ends a trial whose track or device an edit took away.
     pub(crate) fn prune_trial(&mut self) {
         if self.preset_trial.is_some() && self.tried_preset().is_none() {

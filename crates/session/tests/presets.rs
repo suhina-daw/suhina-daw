@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use suhina_session::{Player, Session, blank_project};
+use suhina_session::{Player, Projects, Session, blank_project};
 
 use crate::support::run;
 use crate::temp_dir::TempDir;
@@ -275,4 +275,15 @@ fn a_trial_finds_its_place_and_ends_with_its_track() {
         assert!(run(&mut session, "preset.try", bad.clone()).is_err(), "{bad}");
         assert!(session.tried_preset().is_none(), "{bad}");
     }
+}
+
+#[test]
+fn a_trial_ends_when_another_project_is_shown() {
+    let mut projects = Projects::default();
+    let first = projects.add(Session::new(blank_project()), None).unwrap();
+    let stock = suhina_device_registry::stock_presets().iter().find(|s| s.preset.device == "fm-synth").unwrap();
+    run(&mut projects, "preset.try", json!({ "track": 1, "stock": stock.key })).unwrap();
+    projects.add(Session::new(blank_project()), None).unwrap();
+    projects.switch(first).unwrap();
+    assert!(projects.get(first).unwrap().tried_preset().is_none());
 }

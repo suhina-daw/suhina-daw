@@ -321,7 +321,7 @@ impl App {
         let state = if window { &self.preset_views.browser } else { &self.browser };
         let Some(session) = self.session().filter(|_| preset_view::shown(state) || window) else { return tools };
         let named = |track: TrackId| Some(session.project().shown_track_name(track).to_string());
-        if let Some(tried) = session.tried_preset().filter(|_| self.preset_views.trying.is_some()) {
+        if let Some(tried) = session.tried_preset() {
             tools.trying = true;
             tools.track = named(tried.track);
             return tools;
@@ -520,9 +520,11 @@ impl App {
     }
 
     /// The collection the presets being dragged are over, in either list.
+    /// Taken: each list says it anew as it is drawn, and one that is hidden says nothing.
     pub(super) fn preset_drop_target(&mut self) -> Option<PathBuf> {
-        let own = self.browser.presets.drop.clone();
-        own.or_else(|| self.preset_views.window.then(|| self.preset_views.browser.presets.drop.clone()).flatten())
+        let own = self.browser.presets.drop.take();
+        let window = self.preset_views.browser.presets.drop.take();
+        own.or(window)
     }
 
     pub(super) fn drop_on_collection(&mut self, collection: &Path, items: &[BrowserItem]) {

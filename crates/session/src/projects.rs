@@ -1673,6 +1673,8 @@ impl Projects {
         let sender = self.devices.midi.input.disconnect();
         if let Some(previous) = self.tabs.active.and_then(|a| self.get_mut(a)) {
             previous.run_mapped_notes(&mapped);
+            // A preset is tried in the project that is heard, and not left behind in another tab.
+            previous.drop_trial();
             if let Some(player) = previous.sync.player.as_mut()
                 && let Some(sender) = sender
             {
