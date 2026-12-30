@@ -1047,7 +1047,6 @@ fn chain_stack_in(
     places: &mut Vec<EditorPlace>,
     ara_only: bool,
 ) -> (Picked, f32) {
-    let _ = painter;
     let _one_column = OneColumn::new();
     let scale = ui.ctx().pixels_per_point();
     let mut picked = Picked::default();
@@ -1154,6 +1153,18 @@ fn chain_stack_in(
         pass,
         host_floor,
     };
+    let carrying = ui.data(|d| d.get_temp::<(TrackId, usize)>(Id::unique(crate::interaction::drop::DEVICE_CARRYING)));
+    if let Some((_, from)) = carrying.filter(|(track, _)| *track == chain.track)
+        && let Some(pointer) = ui.ctx().pointer_latest_pos().filter(|p| visible.contains(*p))
+        && let Some(to) = list.at_from(pointer, from)
+        && to != from
+        && to != from + 1
+        && let Some((_, last)) = list.slots.last()
+    {
+        let y = list.slots.iter().find(|(i, _)| *i == to).map_or(last.bottom(), |(_, rect)| rect.top());
+        let color = crate::kit::element::DROP_TARGET.attribute("kind", "insert").look().color();
+        painter.with_clip_rect(visible).hline(visible.x_range(), y, egui::Stroke::new(2.0, color));
+    }
     crate::interaction::drop::note_device_slots(ui.ctx(), list);
     (picked, y - area.top())
 }

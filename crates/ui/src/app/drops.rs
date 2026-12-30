@@ -207,6 +207,10 @@ fn faust_role(path: &Path) -> Option<PadItemRole> {
 }
 
 fn preset_role(path: &Path) -> Option<PadItemRole> {
+    // Plug-in presets require the session catalog. Do not cache a failed built-in lookup.
+    if suhina_media::info::kind_of(path) == Some(suhina_media::info::FileKind::PluginPreset) {
+        return None;
+    }
     let name = path.file_name()?.to_string_lossy();
     if name.ends_with(".drum-kit.preset.suhina") || name.ends_with(".syx") {
         return Some(PadItemRole::Instrument);
@@ -821,21 +825,44 @@ impl App {
             .is_some_and(|d| matches!(&d.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "instrument"))
     }
 
-    // Instruments have a fixed slot. Keep the normal command defaults for those and mixed
-    // selections. A run of effects must stay on its own side of the instrument.
-    fn effect_position(&self, track: TrackId, items: &[BrowserItem], slot: usize) -> Option<usize> {
-        let role = pad_item_role(items.first()?)?;
-        if role == PadItemRole::Instrument || items[1..].iter().any(|item| pad_item_role(item) != Some(role)) {
+    fn chain_role(&self, item: &BrowserItem) -> Option<PadItemRole> {
+        if item.kind == drop::ItemKind::Preset
+            && let Some(path) = item.path()
+            && suhina_media::info::kind_of(&path) == Some(suhina_media::info::FileKind::PluginPreset)
+        {
+            return cached_file_role(&path, |path| {
+                Some(if self.session()?.plugin_preset_is_instrument(path).ok()? {
+                    PadItemRole::Instrument
+                } else {
+                    PadItemRole::Effect
+                })
+            });
+        }
+        pad_item_role(item)
+    }
+
+    // Show the nearest legal gap. The instrument command chooses its own fixed slot.
+    fn chain_position(&self, track: TrackId, items: &[BrowserItem], slot: usize) -> Option<(usize, PadItemRole)> {
+        let role = self.chain_role(items.first()?)?;
+        if items[1..].iter().any(|item| self.chain_role(item) != Some(role)) {
             return None;
         }
         let session = self.session()?;
         let devices = &session.project().channel_of_track(track)?.devices;
         let midi = devices.iter().take_while(|device| model_midi_effect(device)).count();
-        if role == PadItemRole::MidiEffect {
-            return Some(slot.min(midi));
-        }
-        let instrument = session.device_is_instrument(track, &[midi]).unwrap_or(false);
-        Some(slot.max(midi + usize::from(instrument)))
+        let position = match role {
+            PadItemRole::Instrument => {
+                if items.len() != 1 || !session.project().track(track)?.content.notes {
+                    return None;
+                }
+                midi
+            }
+            PadItemRole::MidiEffect => slot.min(midi),
+            PadItemRole::Effect => {
+                slot.max(midi + usize::from(session.device_is_instrument(track, &[midi]).unwrap_or(false)))
+            }
+        };
+        Some((position, role))
     }
 
     /// Only a drop on the actual device list chooses a position. Elsewhere (including a
@@ -858,7 +885,7 @@ impl App {
             && let Some(list) = drop::device_slots_under(ui.ctx(), track, pointer)
             && list.pass == ui.ctx().cumulative_pass_nr()
             && let Some(slot) = list.at(pointer)
-            && let Some(position) = self.effect_position(track, items, slot.max(list.host_floor.unwrap_or(0)))
+            && let Some((position, role)) = self.chain_position(track, items, slot.max(list.host_floor.unwrap_or(0)))
         {
             let painter = ui.painter().with_clip_rect(list.area);
             let color = crate::kit::element::DROP_TARGET.attribute("kind", "insert").look().color();
@@ -873,7 +900,9 @@ impl App {
                     painter.vline(x, list.area.y_range(), stroke);
                 }
             }
-            return Some(DropTarget::Insert { track, position });
+            if role != PadItemRole::Instrument {
+                return Some(DropTarget::Insert { track, position });
+            }
         }
         Some(target)
     }
