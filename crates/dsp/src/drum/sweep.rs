@@ -49,6 +49,10 @@ impl SweepOsc {
         if self.elapsed < 60.0 {
             self.elapsed += 1.0 / rate;
         }
+        if base <= 0.0 {
+            // No frequency: silence, without sampling the oscillator's held phase.
+            return 0.0;
+        }
         self.osc.tick(Waveform::Sine, 0.0, frequency, rate)
     }
 }
@@ -122,6 +126,15 @@ fn hostile_arguments_are_finite_and_bounded() {
     let mut silent = SweepOsc::new();
     for _ in 0..128 {
         assert_eq!(silent.tick(f64::NAN, 2.0, 0.1, 48_000.0), 0.0);
+    }
+    // Even after the oscillator has run and holds a non-zero phase, an invalid base is silence
+    // rather than the held phase sampled at zero frequency.
+    let mut held = SweepOsc::new();
+    let _ = held.tick(12_000.0, 0.0, 0.0, 48_000.0);
+    for _ in 0..128 {
+        assert_eq!(held.tick(f64::NAN, 0.0, 0.0, 48_000.0), 0.0);
+        assert_eq!(held.tick(0.0, 0.0, 0.0, 48_000.0), 0.0);
+        assert_eq!(held.tick(-50.0, 0.0, 0.0, 48_000.0), 0.0);
     }
     // A very low sample rate still produces a finite wave.
     let mut low = SweepOsc::new();
