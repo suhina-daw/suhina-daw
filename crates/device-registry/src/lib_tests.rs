@@ -518,10 +518,32 @@ fn every_device_has_a_panel_with_its_parameters() {
         }
     }
     // A device without a layout gets the generated list; MIDI effects get a panel too.
-    assert!(panel("utility").is_some_and(|p| p.ui.is_none()));
+    assert!(panel("saturator").is_some_and(|p| p.ui.is_none()));
     assert!(panel("pitch").is_some_and(|p| p.ui.is_some()));
     assert!(panel("sampler").is_some_and(|p| p.ui.is_some()));
     assert!(panel("no-such-device").is_none());
+}
+
+#[test]
+fn utility_shows_every_parameter_in_one_compact_panel() {
+    let panel = panel("utility").unwrap();
+    let ui = panel.ui.as_ref().unwrap();
+    assert_eq!(ui.size, [builtin::COMPACT_WIDTH, builtin::COMPACT_HEIGHT]);
+    for p in &panel.parameters {
+        assert!(ui.hidden_parameters.contains(&p.id), "extra list row for {}", p.id);
+        assert!(
+            ui.controls.iter().any(|c| c.visible_when.is_none() && c.x.iter().chain(&c.y).any(|b| b.parameter == p.id)),
+            "missing {}",
+            p.id
+        );
+    }
+    for (i, c) in ui.controls.iter().enumerate() {
+        let [x, y, w, h] = c.bounds;
+        for other in &ui.controls[..i] {
+            let [u, v, a, b] = other.bounds;
+            assert!(x + w <= u || u + a <= x || y + h <= v || v + b <= y, "{} overlaps {}", c.id, other.id);
+        }
+    }
 }
 
 #[test]
@@ -749,8 +771,7 @@ fn the_nam_panels_keep_the_same_shared_style_rules() {
     );
 }
 
-/// A controller's knobs follow the compact panel's dials left to right and top to bottom, not
-/// the parameter order; a generated panel follows the parameter order.
+/// A controller follows the compact panel's dials, then its other continuous parameters.
 #[test]
 fn the_panel_dials_follow_their_control_positions() {
     assert_eq!(
@@ -760,8 +781,8 @@ fn the_panel_dials_follow_their_control_positions() {
     );
     assert_eq!(
         dials("utility"),
-        ["gain", "balance", "width", "midSide", "bassMonoFrequency"],
-        "the generated list's continuous parameters, in order"
+        ["width", "gain", "balance", "midSide", "bassMonoFrequency"],
+        "the two Utility dials, then the sliders"
     );
     // A compact panel with no native dial yet keeps its continuous parameters, in order.
     let band = dials("multiband");

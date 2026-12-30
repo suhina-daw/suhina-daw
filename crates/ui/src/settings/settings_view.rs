@@ -622,6 +622,7 @@ impl Entry {
         let text = format!("{} {} {} {}", self.name, self.note, self.section, self.page.name()).to_lowercase();
         words.iter().all(|word| text.contains(word.as_str()))
             || (self.page == Page::Keys
+                && self.section == "Shortcuts"
                 && actions().iter().any(|a| action_matches(&a.label, &a.id, a.group, "", words)))
     }
 }
