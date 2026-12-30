@@ -7,6 +7,7 @@
 //! never waits for the disk. `browser_view` draws it.
 
 pub mod browser_view;
+mod preset_strip;
 pub mod sample_map;
 mod sample_map_crowd;
 pub mod sample_map_panel;
@@ -397,6 +398,10 @@ pub struct BrowserState {
     /// The user preset whose Delete is armed in its row's right-click menu: the second click
     /// moves it to the Trash, and leaving the menu cancels.
     pub(crate) preset_delete_confirm: Option<String>,
+    /// The preset whose texts are open for editing in the strip at the bottom.
+    preset_edit: Option<preset_strip::Edit>,
+    /// What the presets' texts were before each edit made there, the newest last.
+    preset_undo: Vec<preset_strip::Undo>,
     /// The row menu open in the last results frame, so a menu opened afresh starts unarmed
     /// even if its row was not drawn when the previous one closed.
     pub(crate) open_row_menu: Option<egui::Id>,
@@ -533,6 +538,8 @@ impl Default for BrowserState {
             tag_filter: Vec::new(),
             tag_remove_confirm: None,
             preset_delete_confirm: None,
+            preset_edit: None,
+            preset_undo: Vec::new(),
             open_row_menu: None,
             tag_counts: Arc::new(HashMap::new()),
             tag_counts_revision: None,

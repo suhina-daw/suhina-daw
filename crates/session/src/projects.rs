@@ -1592,13 +1592,17 @@ impl Projects {
         {
             self.back_up_critical(target);
         }
+        if policy.is_some_and(|p| p.after == crate::After::PresetSaved) {
+            let author = self.browser.files.preset_author();
+            self.session_mut(project)?.preset_author = author;
+        }
         let result = self.session_mut(project)?.execute(id, params);
         let Ok(value) = &result else { return result };
         match policy.map_or(crate::After::Nothing, |p| p.after) {
             crate::After::Nothing => {}
             crate::After::Copies => self.share_clipboards(target),
             crate::After::Recent(recent) => crate::library::record_use(&mut self.browser.files, recent, params, value),
-            crate::After::PresetSaved => self.browser.preset_details.clear(),
+            crate::After::PresetSaved => crate::library::preset_written(self, value, params),
             crate::After::Saves => self.after_save(target, value),
         }
         result

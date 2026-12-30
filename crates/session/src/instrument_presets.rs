@@ -237,7 +237,8 @@ pub(crate) fn save(
     suhina_device_registry::write_preset_file("instrument", name, None, values).map_err(CommandError::new)?;
     let base = session.library_base().ok_or("the library folder is not set")?;
     let file_name = format!("{name}.instrument.preset.suhina");
-    let details = crate::preset_folders::details_to_save(base, "instrument", &file_name, params)?;
+    let details =
+        crate::preset_folders::details_to_save(base, "instrument", &file_name, &session.preset_author, params)?;
     let folder = base.join("Presets").join("instrument").join(crate::preset_folders::USER_FOLDER);
     let ModelState { profile, model } = model_state(device, name)?;
     let reference = model.as_ref().map(|(reference, _)| reference.clone());

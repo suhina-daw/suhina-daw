@@ -40,7 +40,8 @@ fn every_stock_preset_passes() {
 fn a_faulty_file_is_told_on_a_line_and_fails() {
     let dir = folder("faulty");
     let good = std::fs::read_to_string(stock().join("eq/Telephone.eq.preset.suhina")).unwrap();
-    let (fine, bad) = (dir.join("eq/Fine.eq.preset.suhina"), dir.join("eq/deeper/Bad.eq.preset.suhina"));
+    let (fine, bad) =
+        (dir.join("eq/Fine.eq.preset.suhina"), dir.join("eq").join("deeper").join("Bad.eq.preset.suhina"));
     std::fs::write(&fine, &good).unwrap();
     std::fs::write(dir.join("README.md"), "not a preset").unwrap();
     assert_eq!(check(&[&dir]), (Some(0), String::new()), "a README is passed over");

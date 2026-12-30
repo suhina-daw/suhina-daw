@@ -63,7 +63,13 @@ fn a_saved_preset_finds_a_search() {
     std::fs::create_dir_all(&stray).unwrap();
     std::fs::write(stray.join("Ghost.not-a-device.preset.suhina"), b"{}").unwrap();
     let found = run(&mut p, "library.search", json!({ "text": "ghost", "category": "presets" })).unwrap();
-    assert_eq!(names(&found), Vec::<String>::new(), "an unknown device's preset lists nowhere");
+    // Only this file is asked about: a preset that ships may hold the word too.
+    let listed = found["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["item"].as_str().is_some_and(|item| item.contains("not-a-device")));
+    assert!(!listed, "an unknown device's preset lists nowhere: {found}");
 }
 
 /// A Trash for tests: the files leave the library, and no real Trash is touched.
@@ -100,7 +106,9 @@ fn a_user_preset_is_deleted_with_its_browser_records() {
     run(&mut p, "library.tag", json!({ "item": key, "tag": "Fav", "on": true })).unwrap();
     p.file_library_mut().record(Group::Presets, &key).unwrap();
     let found = run(&mut p, "library.search", json!({ "text": "Home Squeeze", "category": "presets" })).unwrap();
-    assert!(names(&found).iter().any(|n| n == "Home Squeeze"), "the added folder's index lists it: {found}");
+    // The file itself, not its name: a preset that ships may have the same one.
+    let lists = |found: &Value| found["items"].as_array().unwrap().iter().any(|item| item["item"] == key);
+    assert!(lists(&found), "the added folder's index lists it: {found}");
     let before = p.get(p.active().unwrap()).unwrap().project().clone();
 
     let all = run(&mut p, "command.list", json!({})).unwrap();
@@ -129,7 +137,7 @@ fn a_user_preset_is_deleted_with_its_browser_records() {
     assert!(reopened.item_tags(&key).is_empty());
     // Search no longer lists it.
     let found = run(&mut p, "library.search", json!({ "text": "Home Squeeze", "category": "presets" })).unwrap();
-    assert!(!names(&found).iter().any(|n| n == "Home Squeeze"), "{found}");
+    assert!(!lists(&found), "{found}");
     let _ = std::fs::remove_dir_all(&settings);
 }
 
@@ -1400,7 +1408,9 @@ fn a_shipped_presets_copy_is_read_only_and_listed_once() {
     run(&mut p, "device.savePreset", json!({ "track": 3, "device": 0, "name": "Telephone Mine" })).unwrap();
     run(&mut p, "library.addFolder", json!({ "folder": library.display().to_string() })).unwrap();
     let found = run(&mut p, "library.search", json!({ "text": "telephone", "category": "presets" })).unwrap();
+    // Other presets that ship may be found too.
     let mut listed = names(&found);
+    listed.retain(|name| ["Telephone", "Telephone Mine"].contains(&name.as_str()));
     listed.sort();
     assert_eq!(listed, ["Telephone", "Telephone Mine"], "{found}");
     let copy = library.join("Presets/eq/Suhina/Telephone.eq.preset.suhina");
@@ -1427,8 +1437,71 @@ fn a_shipped_preset_saved_again_goes_to_user() {
     run(&mut p, "device.add", json!({ "track": 3, "stock": "eq/telephone" })).unwrap();
     let saved = run(&mut p, "device.savePreset", json!({ "track": 3, "device": 0, "name": "Telephone" })).unwrap();
     let own = settings.join("Presets/eq/User/Telephone.eq.preset.suhina");
-    assert_eq!(saved["preset"], own.display().to_string());
+    // As paths: Windows writes this one with both slashes.
+    assert_eq!(Path::new(saved["preset"].as_str().unwrap()), own);
     assert!(own.exists());
     assert_eq!(std::fs::read(&copy).unwrap(), before);
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
+/// A stock preset the person has as their own too, with the same name and sound, is found once,
+/// as theirs, whatever the two say about themselves. Another sound, or a search only the stock one
+/// answers, shows the stock one.
+#[test]
+fn a_search_lists_the_persons_own_in_the_place_of_the_same_stock_preset() {
+    let settings = temp("preset-twin");
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    run(&mut p, "device.add", json!({ "track": 3, "stock": "eq/telephone" })).unwrap();
+    let save = json!({ "track": 3, "device": 0, "name": "Telephone", "author": "Aino", "tags": ["mine"] });
+    let own = run(&mut p, "device.savePreset", save.clone()).unwrap()["preset"].as_str().unwrap().to_string();
+    let found = |p: &mut Projects, text: &str| -> Vec<String> {
+        let found = run(p, "library.search", json!({ "text": text, "category": "presets" })).unwrap();
+        let mut items: Vec<String> =
+            found["items"].as_array().unwrap().iter().map(|i| i["item"].as_str().unwrap().to_string()).collect();
+        items.retain(|item| item == "stock:eq/telephone" || item.ends_with("Telephone.eq.preset.suhina"));
+        items.sort();
+        items
+    };
+    assert_eq!(found(&mut p, "telephone"), std::slice::from_ref(&own));
+    assert_eq!(found(&mut p, "telephone suhina"), ["stock:eq/telephone"], "only the stock one is Suhina's");
+    run(&mut p, "device.setParam", json!({ "track": 3, "device": 0, "param": "a1Frequency", "value": 777.0 })).unwrap();
+    run(&mut p, "device.savePreset", save).unwrap();
+    assert_eq!(found(&mut p, "telephone"), [own, "stock:eq/telephone".to_string()], "another sound is another preset");
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
+/// The author given once is in the next new preset, across a restart; a preset saved again keeps
+/// its own, and an author taken away is not filled in any more.
+#[test]
+fn a_new_preset_gets_the_author_last_given() {
+    let settings = temp("preset-author");
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    run(&mut p, "device.add", json!({ "track": 3, "id": "utility" })).unwrap();
+    let save = |p: &mut Projects, name: &str| {
+        run(p, "device.savePreset", json!({ "track": 3, "device": 0, "name": name })).unwrap()["preset"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let author =
+        |p: &mut Projects, key: &str| run(p, "library.info", json!({ "item": key })).unwrap()["author"].clone();
+    let first = save(&mut p, "First");
+    assert_eq!(author(&mut p, &first), "", "nothing is made up");
+    run(&mut p, "device.setPresetDetails", json!({ "preset": first, "author": "Aino" })).unwrap();
+    let second = save(&mut p, "Second");
+    assert_eq!(author(&mut p, &second), "Aino");
+
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    run(&mut p, "device.add", json!({ "track": 3, "id": "utility" })).unwrap();
+    let third = save(&mut p, "Third");
+    assert_eq!(author(&mut p, &third), "Aino", "kept in browser.json");
+    run(&mut p, "device.setPresetDetails", json!({ "preset": third, "author": "" })).unwrap();
+    save(&mut p, "Second");
+    assert_eq!(author(&mut p, &second), "Aino", "saved again, it keeps its own");
+    let fourth = save(&mut p, "Fourth");
+    assert_eq!(author(&mut p, &fourth), "");
     let _ = std::fs::remove_dir_all(&settings);
 }

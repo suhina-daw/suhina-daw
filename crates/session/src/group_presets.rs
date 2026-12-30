@@ -209,7 +209,7 @@ pub(crate) fn save(session: &mut Session, params: &Value) -> Result<Value, Comma
     let bytes = suhina_project_file::group_preset_json(&saved, &name).map_err(|e| CommandError::new(e.to_string()))?;
     let base = session.library_base().ok_or("the library's folder is not set")?;
     let file_name = preset_file_name(&name);
-    let details = preset_folders::details_to_save(base, KIT_PRESET_FOLDER, &file_name, params)?;
+    let details = preset_folders::details_to_save(base, KIT_PRESET_FOLDER, &file_name, &session.preset_author, params)?;
     let bytes = preset_folders::with_details(&bytes, &details).map_err(CommandError::new)?;
     let folder = preset_folders::ready_user_folder(base, KIT_PRESET_FOLDER).map_err(CommandError::new)?;
     let target = folder.join(&file_name);

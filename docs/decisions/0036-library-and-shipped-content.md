@@ -155,6 +155,10 @@ stock presets stay in `presets/<device id>/`, with no such folders.
   executable, by the same `stock:<device id>/<name>` key as before, so pins and recent items hold
   and no preset is listed once from the app and once from the folder. `device.deletePreset` and
   `device.setPresetDetails` refuse a file there.
+- **The same preset in both is found once.** When one of the person's own has the name and the sound
+  (device, every parameter, file) of a stock preset, as when their own was accepted into Suhina,
+  search and quick add list theirs in its place. What the two say about themselves may differ. The
+  browser's tree lists both, each under its heading. Nothing is deleted.
 - **Presets saved before this move to `User`.** The app start moves each preset file that lies
   directly in a known device's folder, together with its `<name>.assets/` folder. A name `User`
   already holds is never written over: that preset stays where it is. So does one the filesystem

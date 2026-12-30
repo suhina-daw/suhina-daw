@@ -211,18 +211,20 @@ pub(crate) fn with_details(data: &[u8], details: &PresetDetails) -> Result<Vec<u
 
 /// The details a save writes for the preset `file_name` of `device`: the ones the command gives,
 /// and for those it leaves out the ones the preset of that name has now, so saving a sound again
-/// keeps what was written about it.
+/// keeps what was written about it. A preset of a new name gets `author`, the one the person last
+/// gave a preset.
 pub(crate) fn details_to_save(
     base: &Path,
     device: &str,
     file_name: &str,
+    author: &str,
     params: &Value,
 ) -> Result<PresetDetails, CommandError> {
     let folder = base.join("Presets").join(device);
     let had = [folder.join(USER_FOLDER).join(file_name), folder.join(file_name)]
         .iter()
         .find_map(|path| preset_file_details(path).ok())
-        .unwrap_or_default();
+        .unwrap_or_else(|| PresetDetails { author: author.to_owned(), ..PresetDetails::default() });
     given_details(params, had)
 }
 
@@ -261,23 +263,51 @@ pub(crate) fn details_json(details: &PresetDetails) -> Value {
     })
 }
 
+/// What was read from one preset file.
+#[derive(Debug, Default)]
+struct Known {
+    /// The file's time and size when it was read.
+    stamp: (Option<SystemTime>, u64),
+    details: PresetDetails,
+    /// The key of the stock preset it is the same as: the same name, device, values and file.
+    /// What the two say about themselves may differ.
+    twin: Option<&'static str>,
+}
+
+/// The stock preset that is the same as the device preset in the file at `path`.
+fn stock_twin(path: &Path) -> Option<&'static str> {
+    let file = path.file_name()?.to_str()?;
+    // Only a file named as one that ships can be one; the rest are not read for it.
+    suhina_device_registry::stock_preset_files().find(|(_, name, _)| *name == file)?;
+    let own = suhina_device_registry::preset(&read_file(path).ok()?, 1).ok()?;
+    suhina_device_registry::stock_presets().iter().find(|stock| stock.preset == own).map(|stock| stock.key)
+}
+
 /// The details of the preset files seen, so a search does not read them all at each letter typed.
 /// A file changed on disk since is read again.
 #[derive(Debug, Default)]
 pub(crate) struct DetailsCache {
-    read: HashMap<PathBuf, (Option<SystemTime>, u64, PresetDetails)>,
+    read: HashMap<PathBuf, Known>,
 }
 
 impl DetailsCache {
     /// The details in the file at `path`; none for one that does not read.
     pub(crate) fn of(&mut self, path: &Path) -> &PresetDetails {
-        let (time, size) = std::fs::metadata(path).map_or((None, 0), |meta| (meta.modified().ok(), meta.len()));
-        let fresh = self.read.get(path).is_some_and(|(t, s, _)| t.is_some() && *t == time && *s == size);
-        if !fresh {
-            let details = preset_file_details(path).unwrap_or_default();
-            self.read.insert(path.to_owned(), (time, size, details));
+        &self.known(path).details
+    }
+
+    /// The key of the stock preset the file at `path` is the same as.
+    pub(crate) fn twin(&mut self, path: &Path) -> Option<&'static str> {
+        self.known(path).twin
+    }
+
+    fn known(&mut self, path: &Path) -> &Known {
+        let stamp = std::fs::metadata(path).map_or((None, 0), |meta| (meta.modified().ok(), meta.len()));
+        let known = self.read.entry(path.to_owned()).or_default();
+        if stamp.0.is_none() || known.stamp != stamp {
+            *known = Known { stamp, details: preset_file_details(path).unwrap_or_default(), twin: stock_twin(path) };
         }
-        &self.read.entry(path.to_owned()).or_default().2
+        known
     }
 
     /// Forgets everything: a command wrote a preset, perhaps within the clock's resolution.

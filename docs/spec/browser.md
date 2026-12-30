@@ -252,7 +252,13 @@ with the part played so far brighter and a playhead.
 
 With a preset selected (a stock preset, or a `.preset.suhina` file) the strip shows its name, who
 made it (the artist name when there is one, else the author), its description and its tags. A text
-cut by the panel's width is shown whole by pointing at it.
+cut by the panel's width is shown whole by pointing at it. **Edit**, there for the person's own
+presets only, opens a field for the author, the artist name, the description and the tags (with
+commas between them), and the strip grows to hold them. A text is saved as its field is left, by
+Enter, Tab or a click elsewhere, another item in the list included; Escape in the field puts back
+what the preset has. A text that is refused stays in its field, and the status line says why.
+**Undo** takes back the last saved edit of the preset, one at a time, until Suhina is closed, and
+**Done** closes the fields. Each edit runs `device.setPresetDetails`.
 
 - **Preview selected file** (Settings › Browser › Preview selected file, on by default): selecting a sample
   or MIDI file previews it. Off, previewing takes the play button or a click on the waveform.
@@ -445,7 +451,8 @@ All and Presets holds a heading per device. The person's own, the ones in the li
 `Presets/<device>/User/` folders, are listed the same way under the device and under a heading of
 their own, *My presets*, which is there once they have saved one. Search finds both by name, author,
 artist name, description and tag, and lists each once, also when the library's folder is one of the
-browser's folders. The copies in `Presets/<device>/Suhina/` are not listed
+browser's folders. One of the person's own with the name and the sound of a stock preset is listed
+in its place. The copies in `Presets/<device>/Suhina/` are not listed
 ([ADR 0036](../decisions/0036-library-and-shipped-content.md) › Amendment: the preset folders). The device's own
 row, dragged or double-clicked, adds it at its defaults, and a preset's row adds it with that
 preset. Several devices dropped together are added in the order they were selected.

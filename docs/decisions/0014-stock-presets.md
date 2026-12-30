@@ -184,9 +184,9 @@ builds them in, so every system builds the same list; Cargo runs it again when a
   (`crates/device-registry/src/stock_preset_tests.rs`), the same for every preset of every device,
   and reported by file and field: it reads, its device is the folder's and its name the file's, it
   passes the check every shared preset passes ([preset rules](../spec/preset-rules.md)), and its
-  render is heard (a peak over -50 dBFS) and stays under full scale. An effect
-  gets four seconds of noise and a low tone at -13 dBFS, an instrument a held middle C, and a MIDI
-  effect every key, of which it must play at least one.
+  render is heard (a peak over -50 dBFS) and stays under full scale. An effect gets four seconds of
+  noise and a low tone at -13 dBFS, an instrument a held middle C, and a MIDI effect every key, of
+  which it must play at least one.
 - **A golden render of a preset is optional.** The EQ's first eight keep theirs, which guard its
   sound against an unmeant change; a new preset needs none.
 
@@ -212,6 +212,9 @@ A field that is empty is left out of the file.
 - **Every version's details are read.** The stock presets of versions 1 and 2 carry `author` and
   `tags` already, and keep their files as they are.
 - **Saving again under the same name keeps the details** unless the save gives new ones.
+- **The author is asked once.** Saving does not ask who made the preset. A preset of a new name
+  gets the author the person last gave one of their presets, kept in `browser.json`; one whose
+  author they last took away gets none.
 - **`device.setPresetDetails`** changes the details of one of the person's own presets and
   nothing else in it. A file of an earlier version is written as version 4, with its values moved
   as a reader moves them. Stock presets are read only.
