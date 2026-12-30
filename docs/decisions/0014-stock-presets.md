@@ -184,9 +184,9 @@ builds them in, so every system builds the same list; Cargo runs it again when a
   (`crates/device-registry/src/stock_preset_tests.rs`), the same for every preset of every device,
   and reported by file and field: it reads, its device is the folder's and its name the file's, it
   passes the check every shared preset passes ([preset rules](../spec/preset-rules.md)), and its
-  render is heard (a peak over -50 dBFS) and stays under full scale. An effect
-  gets four seconds of noise and a low tone at -13 dBFS, an instrument a held middle C, and a MIDI
-  effect every key, of which it must play at least one.
+  render is heard (a peak over -50 dBFS) and stays under full scale. An effect gets four seconds of
+  noise and a low tone at -13 dBFS, an instrument a held middle C, and a MIDI effect every key, of
+  which it must play at least one.
 - **A golden render of a preset is optional.** The EQ's first eight keep theirs, which guard its
   sound against an unmeant change; a new preset needs none.
 
