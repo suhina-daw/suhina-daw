@@ -1163,10 +1163,37 @@ fn make_cab(data: &AssetData, rate: f64) -> Option<Box<dyn Device>> {
 pub const MAX_PRESET_BYTES: usize = 64 * 1024;
 
 /// The file names Windows reserves for its devices, which a preset file's name may not be:
-/// the stem before any dots, any case ([ADR 0014] › 5, the review).
-const RESERVED_FILE_NAMES: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2",
-    "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+/// the stem before any dots, any case ([ADR 0014] › 5, the review). A port's number counts as a
+/// superscript 1 to 3 too.
+const RESERVED_FILE_NAMES: [&str; 28] = [
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
+    "COM\u{b9}",
+    "COM\u{b2}",
+    "COM\u{b3}",
+    "LPT\u{b9}",
+    "LPT\u{b2}",
+    "LPT\u{b3}",
 ];
 
 /// A device's values from a preset file (`docs/spec/browser.md` › Built-in effects and instruments, presets

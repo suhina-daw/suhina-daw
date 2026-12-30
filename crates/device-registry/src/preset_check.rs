@@ -195,10 +195,13 @@ fn texts(file: &Map<String, Value>, info: &DeviceInfo, faults: &mut Vec<PresetFa
         let reason = match file.get(field) {
             None if required => Some("is missing".into()),
             None => None,
-            Some(Value::String(text)) if text.trim().is_empty() => required.then(|| "is empty".into()),
-            Some(Value::String(text)) => {
-                text_fault(text, limit).or_else(|| name_fault(text, info).filter(|_| field == "name"))
-            }
+            Some(Value::String(text)) => text_fault(text, limit).or_else(|| {
+                if text.trim().is_empty() {
+                    required.then(|| "is empty".into())
+                } else {
+                    name_fault(text, info).filter(|_| field == "name")
+                }
+            }),
             Some(_) => Some("is not text".into()),
         };
         faults.extend(reason.map(|reason| PresetFault::new(field, reason)));
@@ -220,10 +223,10 @@ fn texts(file: &Map<String, Value>, info: &DeviceInfo, faults: &mut Vec<PresetFa
             tag("a tag is not text".into());
             continue;
         };
-        if text.trim().is_empty() {
-            tag("a tag is empty".into());
-        } else if let Some(reason) = text_fault(text, MAX_PRESET_TAG) {
+        if let Some(reason) = text_fault(text, MAX_PRESET_TAG) {
             tag(format!("{} {reason}", excerpt(text)));
+        } else if text.trim().is_empty() {
+            tag("a tag is empty".into());
         } else if !seen.insert(text.trim().to_lowercase()) {
             tag(format!("{} is there twice", excerpt(text)));
         }
@@ -231,11 +234,13 @@ fn texts(file: &Map<String, Value>, info: &DeviceInfo, faults: &mut Vec<PresetFa
 }
 
 /// What is wrong with a text people read, of at most `limit` characters, whichever field it is in.
+/// It is looked at as the file gives it: trimmed first, a line break on its own would not be seen,
+/// and spaces that push the text out of what the reader keeps would not be counted.
 fn text_fault(text: &str, limit: usize) -> Option<String> {
     if let Some(hidden) = text.chars().find(|c| is_hidden(*c)) {
         return Some(format!("has a control or hidden character, U+{:04X}", u32::from(hidden)));
     }
-    let count = text.trim().chars().count();
+    let count = text.chars().count();
     if count > limit {
         return Some(format!("is {count} characters, over the limit of {limit}"));
     }
@@ -277,15 +282,21 @@ fn is_address(word: &str) -> bool {
 }
 
 /// Whether a word is a path to a file. A slash alone does not make one: "mid/side" and "24/7" are
-/// honest words.
+/// honest words, and so is "/pad", but "/take.wav" names a file.
 fn is_path(word: &str) -> bool {
     let word = word.trim_start_matches(['(', '[', '<', '"', '\'']);
     let drive = matches!(word.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic());
     let parts: Vec<&str> = word.split(['/', '\\']).collect();
+    let names_a_file = |part: &str| {
+        part.rsplit_once('.')
+            .is_some_and(|(stem, ending)| !stem.is_empty() && ending.starts_with(|c: char| c.is_ascii_alphabetic()))
+    };
     drive
         || word.matches('\\').count() > 1
         || (parts.len() > 1 && (parts.contains(&"..") || matches!(parts.first(), Some(&"." | &"~"))))
-        || (word.starts_with('/') && parts.iter().filter(|part| !part.is_empty()).count() > 1)
+        || (word.starts_with('/')
+            && (parts.iter().filter(|part| !part.is_empty()).count() > 1
+                || parts.iter().any(|part| names_a_file(part))))
 }
 
 /// What is wrong with the file a preset names: only one that ships with its device is shared.

@@ -97,3 +97,24 @@ fn a_link_is_refused_and_a_files_name_is_safe_to_print() {
     assert!(said.contains("a\\u{a}::error::\\u{1b}[2J.eq.preset.suhina: format: "), "{said:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A link given itself or beside a preset is told, and nothing behind it is looked at.
+#[cfg(unix)]
+#[test]
+fn a_link_is_refused_wherever_it_is() {
+    let dir = folder("links");
+    let bad = dir.join("elsewhere");
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(bad.join("Bad.eq.preset.suhina"), "{}").unwrap();
+    let good = dir.join("eq/Good.eq.preset.suhina");
+    std::fs::copy(stock().join("eq/Telephone.eq.preset.suhina"), &good).unwrap();
+    let (to_file, to_folder) = (dir.join("File.eq.preset.suhina"), dir.join("eq/More"));
+    std::os::unix::fs::symlink(&good, &to_file).unwrap();
+    std::os::unix::fs::symlink(&bad, &to_folder).unwrap();
+    let said = |link: &Path| format!("{}: file: is a link, not a preset file\n", link.display());
+    assert_eq!(check(&[&to_file]), (Some(1), said(&to_file)));
+    assert_eq!(check(&[&to_folder]), (Some(1), said(&to_folder)));
+    assert_eq!(check(&[&dir.join("eq")]), (Some(1), said(&to_folder)));
+    assert_eq!(check(&[&good]), (Some(0), String::new()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
