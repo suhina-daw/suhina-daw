@@ -288,6 +288,29 @@ impl Projects {
         }
     }
 
+    /// After a preset's sound was saved over in Suhina: the steps that changed what the preset says
+    /// about itself go on standing for that alone, so they can still be taken back and leave the
+    /// new sound. Nothing is done when the file was not as the history knows it, or the save
+    /// changed more than the sound.
+    pub(crate) fn follow_new_sound(&mut self, path: &Path, old: &[u8], new: &[u8]) {
+        let same_details = match (details_in(old), details_in(new)) {
+            (Some(was), Some(now)) => was == now,
+            _ => false,
+        };
+        if same_details {
+            let history = &mut self.browser.preset_history;
+            resound(history.undo.iter_mut().rev(), path, old, new, true);
+            resound(history.redo.iter_mut().rev(), path, old, new, false);
+        }
+    }
+
+    /// Whether `preset.undo` would take back a change to the details of the preset `path` alone.
+    pub fn undoes_details_of(&self, path: &Path) -> bool {
+        self.browser.preset_history.undo.last().is_some_and(|step| {
+            step.moved.is_empty() && matches!(&step.files[..], [file] if file.path == path && file.after.is_some())
+        })
+    }
+
     fn step_presets(&mut self, back: bool) -> Result<Option<String>, CommandError> {
         let history = &mut self.browser.preset_history;
         let from = if back { &mut history.undo } else { &mut history.redo };
@@ -323,6 +346,59 @@ impl Projects {
     fn preset_base(&self) -> Result<PathBuf, CommandError> {
         self.library_base().map(Path::to_path_buf).ok_or_else(|| "the library's folder is not set".into())
     }
+}
+
+/// What a preset file's bytes say about the preset.
+fn details_in(data: &[u8]) -> Option<PresetDetails> {
+    crate::preset_folders::details_of(data).ok()
+}
+
+/// Gives the preset at `path` its `new` sound in every one of `steps`, the nearest first, as far
+/// as they lead on from the file as it was, `old`. `back` for the steps to undo.
+fn resound<'a>(steps: impl Iterator<Item = &'a mut Step>, path: &Path, old: &[u8], new: &[u8], back: bool) {
+    let mut path = path.to_path_buf();
+    let mut stands = old.to_vec();
+    for step in steps {
+        let moved = step.moved.iter().find(|(from, to)| path == *if back { to } else { from }).cloned();
+        let Some(file) = step.files.iter_mut().find(|file| file.path == path) else { continue };
+        let (near, far) = if back { (&mut file.after, &mut file.before) } else { (&mut file.before, &mut file.after) };
+        if near.as_ref() != Some(&stands) {
+            return;
+        }
+        let Some(sounding) = with_sound(&stands, new) else { return };
+        *near = Some(sounding);
+        let next = match moved {
+            None => far,
+            Some((from, to)) => {
+                path = if back { from } else { to };
+                let Some(file) = step.files.iter_mut().find(|file| file.path == path) else { return };
+                if back { &mut file.before } else { &mut file.after }
+            }
+        };
+        let Some(bytes) = next.take() else { return };
+        *next = Some(with_sound(&bytes, new).unwrap_or_else(|| bytes.clone()));
+        stands = bytes;
+    }
+}
+
+/// The preset `data` with the sound of `new`: its name and what it says about itself stay.
+fn with_sound(data: &[u8], new: &[u8]) -> Option<Vec<u8>> {
+    let name = serde_json::from_slice::<Value>(data).ok()?.get("name")?.as_str()?.to_owned();
+    let same = serde_json::from_slice::<Value>(new).ok()?.get("name")?.as_str() == Some(&name);
+    if same && details_in(data) == details_in(new) {
+        return Some(new.to_vec());
+    }
+    let named = if same { new.to_vec() } else { renamed(new, &name).ok()? };
+    with_details(&named, &details_in(data)?).ok()
+}
+
+/// The preset file `data` under another name.
+fn renamed(data: &[u8], name: &str) -> Result<Vec<u8>, String> {
+    let mut file: Value = serde_json::from_slice(data).map_err(|e| format!("not a preset file: {e}"))?;
+    file.as_object_mut().ok_or("not a preset file")?.insert("name".into(), json!(name));
+    let mut bytes = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }
 
 /// The collection files directly in `folder`.
@@ -708,10 +784,9 @@ fn rename(projects: &mut Projects, params: &Value) -> Result<Value, CommandError
     }
     let max = suhina_project_file::MAX_GROUP_PRESET_BYTES;
     let before = suhina_fs::read_plain(&path, max).map_err(|e| CommandError::new(e.message(&path, max)))?;
-    let mut file: Value = serde_json::from_slice(&before).map_err(|e| CommandError::new(e.to_string()))?;
-    file["name"] = json!(name);
-    let mut after = serde_json::to_vec_pretty(&file).map_err(|e| CommandError::new(e.to_string()))?;
-    after.push(b'\n');
+    // A damaged file is refused as it is, not written again.
+    crate::preset_folders::details_of(&before).map_err(|e| CommandError::new(format!("{}: {e}", preset.name)))?;
+    let after = renamed(&before, &name).map_err(CommandError::new)?;
     let mut files = vec![
         DiskChange { path: to.clone(), before: None, after: Some(after) },
         DiskChange { path: path.clone(), before: Some(before), after: None },
@@ -719,6 +794,12 @@ fn rename(projects: &mut Projects, params: &Value) -> Result<Value, CommandError
     let (old, new) = (preset_place(&base, &path), preset_place(&base, &to).ok_or("the new name has no place")?);
     for found in collection_files(&base.join("Presets").join(FOLDER)) {
         let Ok((data, mut collection)) = read_file(&found) else { continue };
+        let holds = |place: Option<&String>| collection.presets.iter().any(|entry| Some(&entry.place) == place);
+        // The missing one may come back; one place for both would make the collection unreadable.
+        if holds(old.as_ref()) && holds(Some(&new)) {
+            let why = format!("the collection {} has a missing preset called {name}", collection.name);
+            return Err(format!("{why}; take it out of the collection first, or give another name").into());
+        }
         let Some(entry) = collection.presets.iter_mut().find(|entry| Some(&entry.place) == old.as_ref()) else {
             continue;
         };

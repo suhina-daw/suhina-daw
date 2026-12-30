@@ -203,6 +203,19 @@ fn free(name: &str, ending: &str, taken: impl Fn(&str) -> bool) -> Result<String
         .ok_or_else(|| format!("there are too many called {name}"))
 }
 
+/// A new, empty folder in `root` for files being written: made by this call, so taking it away
+/// again takes nothing else.
+fn staging_folder(root: &Path) -> std::io::Result<PathBuf> {
+    for n in 0..1000 {
+        let folder = root.join(format!(".suhina-new-{n}"));
+        match std::fs::create_dir(&folder) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            made => return made.map(|()| folder),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "too many unfinished imports are left there"))
+}
+
 fn faults_of(projects: &Projects, params: &Value) -> Result<Vec<ExportFault>, CommandError> {
     let base = projects.library_base().ok_or("the library's folder is not set")?;
     let args = Args::new(params);
@@ -258,7 +271,7 @@ fn export_preset(projects: &mut Projects, params: &Value) -> Result<Value, Comma
     let base = projects.library_base().ok_or("the library's folder is not set")?;
     let path = PathBuf::from(Args::new(params).text("preset")?);
     let preset = library_preset(base, &path).map_err(CommandError::new)?;
-    let to = target(params, PRESET_ENDING)?;
+    let to = target(params, &format!(".{}{PRESET_ENDING}", preset.device))?;
     let data = shared(&path, &preset.name).map_err(|faults| refuse(&faults))?;
     suhina_fs::write_atomic(&to, data).map_err(|e| CommandError::new(format!("{}: {e}", to.display())))?;
     Ok(json!({ "path": to.display().to_string(), "name": preset.name }))
@@ -293,10 +306,8 @@ fn import(projects: &mut Projects, params: &Value) -> Result<Value, CommandError
             preset.place = format!("{IMPORTED}/{folder}/{}", preset.place);
         }
         // Written beside its place first, so a write that fails leaves no half collection.
-        let (staging, folder) = (root.join(format!("{folder}.suhina-new")), root.join(&folder));
+        let (staging, folder) = (staging_folder(&root).map_err(made)?, root.join(&folder));
         let write = || -> Result<(), String> {
-            let _ = std::fs::remove_dir_all(&staging);
-            std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
             for (name, bytes) in &files {
                 std::fs::write(staging.join(name), bytes).map_err(|e| format!("{name}: {e}"))?;
             }
@@ -363,7 +374,14 @@ pub(crate) static COMMANDS: &[CommandSpec<Projects>] = &[
     CommandSpec {
         id: "preset.export",
         label: "Check a preset and write it as a file for others",
-        params: &[PRESET, param("path", ParamType::Path(PathKind::WriteFile), "the file, ending in .preset.suhina")],
+        params: &[
+            PRESET,
+            param(
+                "path",
+                ParamType::Path(PathKind::WriteFile),
+                "the file, ending in .<device>.preset.suhina as the preset's own",
+            ),
+        ],
         kind: CHANGE,
         run: export_preset,
         policy: POLICY,

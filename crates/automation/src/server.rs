@@ -23,7 +23,7 @@ use suhina_session::{
 };
 
 use crate::attach::AppHost;
-use crate::confine::confine;
+use crate::confine::{confine, loads_preset};
 use crate::render::{LaunchStep, render_launch_script, render_wav, scene_as_arrangement};
 use crate::workspace::{Workspace, display_path};
 
@@ -765,7 +765,7 @@ fn confine_preset_device_files(
     id: &str,
     params: &Value,
 ) -> Result<(), String> {
-    if !matches!(id, "device.add" | "track.add") {
+    if !loads_preset(id) {
         return Ok(());
     }
     let Some(preset) = params.get("preset").and_then(Value::as_str) else { return Ok(()) };

@@ -193,10 +193,14 @@ fn kit_details(data: &[u8]) -> Option<PresetDetails> {
 
 /// Who made the preset in the file at `path` and what it is for.
 pub fn preset_file_details(path: &Path) -> Result<PresetDetails, String> {
-    let data = read_file(path)?;
-    match kit_details(&data) {
+    details_of(&read_file(path)?)
+}
+
+/// What the preset file `data` says about the preset; an error for bytes that are no preset.
+pub(crate) fn details_of(data: &[u8]) -> Result<PresetDetails, String> {
+    match kit_details(data) {
         Some(details) => Ok(details),
-        None => suhina_device_registry::preset_details(&data),
+        None => suhina_device_registry::preset_details(data),
     }
 }
 

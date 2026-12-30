@@ -168,8 +168,8 @@ pub use preset_trial::TriedPreset;
 pub use presets::{HeldPreset, PresetSource};
 pub use projects::{DeviceInputs, MAX_DEVICE_INPUTS};
 pub use projects::{
-    MAX_OPEN_PROJECTS, OpenOptions, ProjectId, Projects, all_commands, commands_markdown, keep_saved_trust, params_of,
-    policy, project_commands,
+    MAX_OPEN_PROJECTS, OpenOptions, ProjectId, Projects, all_commands, commands_markdown, keep_saved_trust,
+    library_preset_commands, params_of, policy, project_commands,
 };
 pub use rack::{
     BlockCounts, Hosted, LoadedPlugin, OfflineDevice, OfflinePlugins, ParamTexts, PluginEnv, PluginProgress,
@@ -502,6 +502,9 @@ pub struct Session {
     pub(crate) preset_trial: Option<preset_trial::PresetTrial>,
     /// Counts the changes of `preset_trial`, for what a view keeps of it.
     pub(crate) preset_trials: u64,
+    /// The first object id no tried preset has used. What is added to the project during a trial
+    /// gets ids from here, and the project's own counter is not moved by trying alone.
+    pub(crate) trial_ids: u32,
     /// The take lane heard in place of its track's clips (`take.solo`, #989): its track and its
     /// index in `arrangement.takes`. Not saved, not an undo step.
     pub(crate) take_solo: Option<(suhina_model::TrackId, usize)>,
@@ -541,6 +544,8 @@ pub struct Session {
     /// The author a preset saved under a new name gets when the save gives none: the one the
     /// person last gave a preset (`Projects` hands it over before each save).
     pub(crate) preset_author: String,
+    /// The file the last save of a preset replaced, as it was, for the presets' history.
+    pub(crate) replaced_preset: Option<(PathBuf, Vec<u8>)>,
 }
 
 /// Whether `track` records audio from an input: an audio track on a regular mixer strip (a return
@@ -610,6 +615,8 @@ impl Session {
             sample_audition: None,
             preset_trial: None,
             preset_trials: 0,
+            trial_ids: 0,
+            replaced_preset: None,
             take_solo: None,
             selection: selection::Selection::default(),
             arrangement_shown: false,
@@ -2568,10 +2575,12 @@ impl Session {
             }
         }
         // A preset being tried runs its file though the project does not have it.
-        if let Some((path, id)) =
-            self.preset_trial.as_ref().and_then(|trial| crate::device_files::named_file(trial.device()))
-        {
-            need.insert(path.to_string(), id.to_string());
+        if let Some(trial) = &self.preset_trial {
+            for (_, device) in suhina_model::walk_devices(std::slice::from_ref(trial.device())) {
+                if let Some((path, id)) = crate::device_files::named_file(device) {
+                    need.insert(path.to_string(), id.to_string());
+                }
+            }
         }
         need
     }

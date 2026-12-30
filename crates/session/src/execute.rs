@@ -12,6 +12,7 @@ use suhina_model::Project;
 use crate::commands::Args;
 use crate::commands::{self, CommandKind, CommandSpec, Policy, commands};
 use crate::history::{Gesture, Replacing};
+use crate::preset_trial::Edit;
 use crate::{CommandError, Session, unknown_command};
 
 /// What [`Session::prepare`] works out before a command runs.
@@ -27,6 +28,8 @@ struct Prepared<'a> {
     /// A call that joins an open gesture whose last change was this command on this target: it
     /// runs on the project as it was before that run of calls began.
     replaces: bool,
+    /// The edit put a tried preset on the track first, so the player needs the whole graph.
+    keeps: bool,
 }
 
 impl Session {
@@ -59,12 +62,19 @@ impl Session {
 
     fn run(&mut self, id: &str, params: &Value) -> Result<Value, CommandError> {
         self.pending_disk_changes.clear();
-        // Changing the device a preset is tried in keeps the preset: what is heard is what the
-        // person changes.
-        if self.preset_trial.is_some() && commands().iter().any(|c| c.id == id && c.kind == CommandKind::EDIT) {
-            crate::preset_trial::keep_if_named(self, params)?;
+        let mut prepared = self.prepare(id, params)?;
+        let mut kept = None;
+        if self.preset_trial.is_some() && prepared.spec.kind == CommandKind::EDIT {
+            match crate::preset_trial::before_edit(self, id, params)? {
+                Edit::Runs => {}
+                Edit::Done(value) => return Ok(value),
+                Edit::Keeps(put) => {
+                    kept = Some(put);
+                    self.history.gesture = None;
+                    (prepared.joins, prepared.replaces, prepared.keeps) = (false, false, true);
+                }
+            }
         }
-        let prepared = self.prepare(id, params)?;
         let spec = prepared.spec;
         match spec.kind {
             CommandKind::HISTORY => {
@@ -117,13 +127,27 @@ impl Session {
                         if let Err(error) = self.flush_pending_disk_changes() {
                             self.pending_disk_changes.clear();
                             self.project = before;
+                            if let Some(kept) = kept {
+                                kept.take_back(self);
+                            }
                             return Err(error);
+                        }
+                        match kept {
+                            Some(kept) if self.project == before && self.pending_disk_changes.is_empty() => {
+                                kept.take_back(self);
+                                return Ok(value);
+                            }
+                            Some(kept) => kept.settle(self),
+                            None => {}
                         }
                         self.commit(&prepared, before).map(|()| value)
                     }
                     Err(e) => {
                         self.pending_disk_changes.clear();
                         self.project = before;
+                        if let Some(kept) = kept {
+                            kept.take_back(self);
+                        }
                         Err(e)
                     }
                 }
@@ -186,7 +210,7 @@ impl Session {
         };
         commands::check_params(id, spec.params, params)?;
         let target = replace_target(spec, params);
-        let mut prepared = Prepared { spec, gesture, target, joins: false, replaces: false };
+        let mut prepared = Prepared { spec, gesture, target, joins: false, replaces: false, keeps: false };
         match spec.kind {
             // Undo and redo end the gesture first, then undo or redo it as one step.
             CommandKind::HISTORY => self.history.gesture = None,
@@ -232,6 +256,10 @@ impl Session {
         if prepared.spec.id.starts_with("device.") && crate::clip_ara::drop_false_hosts(self) {
             mended = Some(self.project.clone());
         }
+        // What is added while a preset is tried gets no id of the tried device's.
+        let counter = self.project.next_id;
+        let apart = if self.preset_trial.is_some() { counter.max(self.trial_ids) } else { counter };
+        self.project.next_id = apart;
         let mut value = (prepared.spec.run)(self, params)?;
         // The Launcher's columns follow the tracks' order, so a moved track takes its strip and
         // clip slots with it in surface programs and the window alike.
@@ -250,6 +278,9 @@ impl Session {
         }
         // A lane, clip, scene or device the command added without an id gets one now.
         self.project.assign_ids()?;
+        if self.project.next_id == apart {
+            self.project.next_id = counter;
+        }
         // A macro mapping whose device was removed or left its group goes with it.
         self.project.drop_lost_mappings();
         // Any modulation mapping an edit or pruning removed may still have host echoes in flight.
@@ -348,6 +379,7 @@ impl Session {
         // new graph.
         let thawed = self.drop_stale_freezes();
         let sent = !thawed
+            && !prepared.keeps
             && (unheard
                 || match (changes.is_empty(), mixer.is_empty(), self.sync.player.as_mut()) {
                     (false, _, Some(player)) => {

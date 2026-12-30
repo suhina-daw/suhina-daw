@@ -1501,6 +1501,13 @@ fn put_details(out: &mut Value, details: &suhina_device_registry::PresetDetails)
 /// next new preset gets.
 pub(crate) fn preset_written(projects: &mut Projects, saved: &Value, params: &Value) {
     projects.browser.preset_details.clear();
+    let replaced = projects.sessions_mut().find_map(|session| session.replaced_preset.take());
+    if let Some((path, old)) = replaced
+        && saved["preset"].as_str().is_some_and(|saved| Path::new(saved) == path)
+        && let Ok(new) = suhina_fs::read_plain(&path, suhina_project_file::MAX_GROUP_PRESET_BYTES)
+    {
+        projects.follow_new_sound(&path, &old, &new);
+    }
     if Args::new(params).has("author")
         && let Some(path) = saved["preset"].as_str()
     {

@@ -168,12 +168,14 @@ pub(crate) fn fingerprint(device: &Device) -> Option<String> {
                 hash.update([0]);
                 hash.update(value.to_le_bytes());
             }
-            // The file a device runs, by its name: where it lies is this computer's.
+            // The file a device runs, as the project names it: by its place in the library when it
+            // is there, so two files of one name are told apart and a library that moved is not
+            // a change.
             if suhina_device_registry::is_file_device(id)
                 && let Some(file) = device.state.as_deref().and_then(|state| std::str::from_utf8(state).ok())
             {
                 hash.update([1]);
-                hash.update(file_name(file).as_bytes());
+                hash.update(file.replace('\\', "/").as_bytes());
             }
             // An Instrument preset holds its model and which source it plays, not where that is.
             if id == "instrument" {
@@ -300,10 +302,13 @@ fn named_device(session: &Session, params: &Value) -> Result<(TrackId, Vec<usize
 /// must not take a saved preset away.
 pub(crate) fn save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let name = suhina_device_registry::check_preset_name(Args::new(params).text("name")?)?.to_owned();
-    crate::preset_trial::keep_if_named(session, params)?;
+    crate::preset_trial::kept_for(session, params, |session| save_named(session, params, &name))
+}
+
+fn save_named(session: &mut Session, params: &Value, name: &str) -> Result<Value, CommandError> {
     let (track, path, device) = named_device(session, params)?;
     let id = preset_device_id(&device).ok_or("a preset is saved from a built-in device or a drum kit")?;
-    let taken = session.own_preset_named(id, &name);
+    let taken = session.own_preset_named(id, name);
     if let Some(taken) = &taken
         && !Args::new(params).flag("replace")?
     {
@@ -317,7 +322,10 @@ pub(crate) fn save(session: &mut Session, params: &Value) -> Result<Value, Comma
 /// `device.updatePreset`: writes the device's sound into the own preset it holds, and keeps what
 /// the preset says about itself.
 pub(crate) fn update(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
-    crate::preset_trial::keep_if_named(session, params)?;
+    crate::preset_trial::kept_for(session, params, |session| update_named(session, params))
+}
+
+fn update_named(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let (track, path, device) = named_device(session, params)?;
     let held = session.held_preset_of(&device).ok_or("the device holds no preset")?;
     if !held.own {
@@ -328,7 +336,12 @@ pub(crate) fn update(session: &mut Session, params: &Value) -> Result<Value, Com
         .into());
     }
     let target = held.source.path(session.library_base()).ok_or("the preset's file is missing")?;
-    write(session, params, &track, &path, Some(&target))
+    let mut params = params.clone();
+    // A preset that keeps its sample beside it goes on keeping one.
+    if crate::instrument_presets::is_collected(&target) {
+        params["collect"] = json!(true);
+    }
+    write(session, &params, &track, &path, Some(&target))
 }
 
 /// Writes the device at `path` as a preset, over `target` when there is one, whose details are
@@ -344,7 +357,11 @@ fn write(
     if let Some(target) = target {
         params["name"] = json!(shown(target));
     }
+    let max = suhina_project_file::MAX_GROUP_PRESET_BYTES;
+    let had = target.and_then(|target| Some((target.to_path_buf(), suhina_fs::read_plain(target, max).ok()?)));
+    session.replaced_preset = None;
     let mut saved = crate::devices::save_preset(session, &params)?;
+    session.replaced_preset = had;
     let file = PathBuf::from(saved["preset"].as_str().ok_or("the preset was not saved")?);
     let name = saved["name"].as_str().unwrap_or_default().to_owned();
     let source = PresetSource::of_file(session.library_base(), &file);

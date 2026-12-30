@@ -187,6 +187,107 @@ fn several_presets_change_together_and_one_step_takes_it_back() {
 }
 
 #[test]
+fn a_new_sound_leaves_the_changes_to_the_details_to_be_taken_back() {
+    let (_dir, mut projects) = library("preset-resound");
+    let one = save(&mut projects, "One");
+    save(&mut projects, "Two");
+    let track = track(&mut projects);
+    let device = json!({ "track": track, "device": 0 });
+    let sound = |projects: &mut Projects, value: f64| {
+        let params = json!({ "track": track, "device": 0, "param": "output", "value": value });
+        run(projects, "device.setParam", params).unwrap();
+    };
+    run(&mut projects, "device.savePreset", json!({ "track": track, "device": 0, "name": "One", "replace": true }))
+        .unwrap();
+    let artist = read(&one)["artist"].clone();
+    run(&mut projects, "preset.editMany", json!({ "presets": [one], "artist": "Me" })).unwrap();
+    let renamed = run(&mut projects, "preset.rename", json!({ "preset": one, "name": "Better" })).unwrap();
+    let better = renamed["preset"].as_str().unwrap().to_owned();
+    run(&mut projects, "preset.editMany", json!({ "presets": [better], "addTags": ["late"] })).unwrap();
+    run(&mut projects, "preset.undo", json!({})).unwrap();
+    sound(&mut projects, -4.0);
+    run(&mut projects, "device.updatePreset", device).unwrap();
+
+    let undo = |projects: &mut Projects| run(projects, "preset.undo", json!({})).unwrap();
+    let redo = |projects: &mut Projects| run(projects, "preset.redo", json!({})).unwrap();
+    undo(&mut projects);
+    assert_eq!((&read(&one)["name"], &read(&one)["artist"]), (&json!("One"), &json!("Me")));
+    undo(&mut projects);
+    assert_eq!((&read(&one)["artist"], &read(&one)["params"]["output"]), (&artist, &json!(-4.0)));
+    (0..3).for_each(|_| drop(redo(&mut projects)));
+    let last = read(&better);
+    assert_eq!((&last["name"], &last["artist"]), (&json!("Better"), &json!("Me")));
+    assert!(last["tags"].as_array().unwrap().contains(&json!("late")));
+    assert_eq!(last["params"]["output"], -4.0, "the new sound is in every step");
+
+    // A file changed elsewhere before the save is not taken for one the history knows.
+    edit(&better, |file| file["description"] = json!("by hand"));
+    sound(&mut projects, 5.0);
+    run(&mut projects, "device.updatePreset", json!({ "track": track, "device": 0 })).unwrap();
+    assert!(run(&mut projects, "preset.undo", json!({})).is_err());
+    assert_eq!(read(&better)["description"], "by hand");
+}
+
+#[test]
+fn a_rename_leaves_a_damaged_preset_and_a_missing_ones_place_alone() {
+    let (_dir, mut projects) = library("preset-rename-refused");
+    let (one, two) = (save(&mut projects, "One"), save(&mut projects, "Two"));
+    for broken in ["[]", "null", "\"text\"", "{}", "{"] {
+        std::fs::write(&two, broken).unwrap();
+        assert!(run(&mut projects, "preset.rename", json!({ "preset": two, "name": "New" })).is_err(), "{broken}");
+        assert_eq!(std::fs::read_to_string(&two).unwrap(), broken);
+        assert!(!Path::new(&two.replace("Two", "New")).exists() && projects.preset_steps().0.is_none(), "{broken}");
+    }
+    std::fs::remove_file(&two).unwrap();
+    let two = save(&mut projects, "Two");
+    let set = run(&mut projects, "collection.create", json!({ "name": "Night", "presets": [one, two] })).unwrap();
+    let night = set["collection"].as_str().unwrap().to_owned();
+    std::fs::remove_file(&two).unwrap();
+    let (list, made) = (std::fs::read(&night).unwrap(), projects.preset_changes_made());
+    let refused = run(&mut projects, "preset.rename", json!({ "preset": one, "name": "Two" })).unwrap_err();
+    assert!(refused.contains("Night"), "{refused}");
+    assert!(Path::new(&one).exists() && !Path::new(&two).exists());
+    assert_eq!((std::fs::read(&night).unwrap(), projects.preset_changes_made()), (list, made));
+
+    run(&mut projects, "preset.rename", json!({ "preset": one, "name": "Three" })).unwrap();
+    let names: Vec<_> = collections(&mut projects)[0]["presets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|preset| (preset["name"].as_str().unwrap().to_owned(), preset["missing"] == true))
+        .collect();
+    assert_eq!(names, [("Three".to_owned(), false), ("Two".to_owned(), true)]);
+    run(&mut projects, "preset.undo", json!({})).unwrap();
+    assert!(Path::new(&one).exists());
+}
+
+#[test]
+fn an_import_leaves_a_folder_that_was_there_alone() {
+    let (dir, mut projects) = library("import-staging");
+    let one = save(&mut projects, "One");
+    let zip = |projects: &mut Projects, name: &str| {
+        let made = run(projects, "collection.create", json!({ "name": name, "presets": [one] })).unwrap();
+        let path = dir.join(format!("{name}.collection.zip"));
+        run(projects, "collection.export", json!({ "collection": made["collection"], "path": path })).unwrap();
+        path
+    };
+    let (first, second) = (zip(&mut projects, "Night.suhina-new"), zip(&mut projects, "Night"));
+    let (_other_dir, mut other) = library("import-staging-other");
+    let there = run(&mut other, "preset.import", json!({ "path": first })).unwrap();
+    let list = there["collection"].as_str().unwrap();
+    let bytes = std::fs::read(list).unwrap();
+    for name in ["Night", "Night 2"] {
+        let got = run(&mut other, "preset.import", json!({ "path": second })).unwrap();
+        assert!(got["collection"].as_str().unwrap().replace('\\', "/").contains(&format!("Imported/{name}/")));
+        assert_eq!(std::fs::read(list).unwrap(), bytes);
+        assert!(Path::new(there["presets"][0].as_str().unwrap()).is_file());
+    }
+    assert_eq!(collections(&mut other).len(), 3);
+    let left = std::fs::read_dir(other.library_base().unwrap().join("Presets/Imported")).unwrap().count();
+    assert_eq!(left, 3, "nothing half made is left");
+}
+
+#[test]
 fn a_renamed_preset_is_followed_by_its_collections_and_devices() {
     let (_dir, mut projects) = library("preset-rename");
     let one = save(&mut projects, "One");
@@ -252,7 +353,17 @@ fn a_collection_opens_on_another_computer_as_it_was() {
     let file = dir.join("One.eq.preset.suhina");
     run(&mut projects, "preset.export", json!({ "preset": one, "path": file })).unwrap();
     assert_eq!(std::fs::read(&file).unwrap(), std::fs::read(&one).unwrap());
+    // A name the receiving computer would refuse is refused before anything is written.
+    for name in ["Gift.preset.suhina", "Gift.reverb.preset.suhina"] {
+        let to = dir.join(name);
+        std::fs::write(&to, "there before").unwrap();
+        assert!(run(&mut projects, "preset.export", json!({ "preset": one, "path": to })).is_err(), "{name}");
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "there before");
+    }
+    let gift = dir.join("Gift.eq.preset.suhina");
+    run(&mut projects, "preset.export", json!({ "preset": one, "path": gift })).unwrap();
     let first = run(&mut other, "preset.import", json!({ "path": file })).unwrap();
+    assert_eq!(run(&mut other, "preset.import", json!({ "path": gift })).unwrap()["presets"], first["presets"]);
     assert_eq!(run(&mut other, "preset.import", json!({ "path": file })).unwrap()["presets"], first["presets"]);
 }
 

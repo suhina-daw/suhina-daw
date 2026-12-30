@@ -1904,9 +1904,13 @@ fn device_list(devices: &[Device], params: &Value) -> Result<Vec<Vec<usize>>, Co
         Args::new(params).value("devices").and_then(Value::as_array).ok_or("devices must be a list of device paths")?;
     let mut out: Vec<Vec<usize>> = Vec::with_capacity(list.len());
     for value in list {
-        let path = crate::device_groups::parse_path(value)
-            .filter(|p| p.len() % 2 == 1 && device_at(devices, p).is_some())
-            .ok_or("each device must be a device index or path on the track, as in track.devices")?;
+        let path = if value.is_object() {
+            device_path(devices, &json!({ "device": value }), "device")?
+        } else {
+            crate::device_groups::parse_path(value)
+                .filter(|p| p.len() % 2 == 1 && device_at(devices, p).is_some())
+                .ok_or("each device must be a device index or path on the track, as in track.devices")?
+        };
         if !out.contains(&path) {
             out.push(path);
         }

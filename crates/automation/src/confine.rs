@@ -17,6 +17,11 @@ use suhina_session::{ParamType, PathKind};
 
 use crate::workspace::{Workspace, display_path};
 
+/// Whether the command `id` reads the files that the preset in its `preset` parameter names.
+pub(crate) fn loads_preset(id: &str) -> bool {
+    matches!(id, "device.add" | "track.add" | "preset.try")
+}
+
 /// `params` with every path a command reads checked against the read root and made real
 /// (`docs/spec/browser.md` › Commands), found by the type of each parameter
 /// ([`ParamType::Path`]): files, folders, library items and places. The files and folders a
@@ -74,7 +79,7 @@ pub fn confine(workspace: &Workspace, id: &str, mut params: Value, source: Optio
             PathKind::WriteFile | PathKind::WriteFolder => {}
         }
     }
-    if matches!(id, "device.add" | "track.add" | "preset.try")
+    if loads_preset(id)
         && let Some(preset) = params.get("preset").and_then(Value::as_str)
     {
         for reference in suhina_session::instrument_preset_references(Path::new(preset))? {

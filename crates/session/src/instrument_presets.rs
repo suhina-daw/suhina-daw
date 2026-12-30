@@ -48,6 +48,14 @@ pub fn instrument_preset_references(path: &Path) -> Result<Vec<InstrumentPresetR
     Ok(references)
 }
 
+/// Whether the preset at `path` keeps its sample in a folder beside it.
+pub(crate) fn is_collected(path: &Path) -> bool {
+    suhina_fs::read_plain(path, suhina_device_registry::MAX_PRESET_BYTES)
+        .ok()
+        .and_then(|data| suhina_device_registry::preset(&data, 1).ok()?.instrument?.sample)
+        .is_some_and(|sample| sample.scope == PresetSourceScope::Preset)
+}
+
 /// Installs only verified audio; a path already decoded as different bytes is not replaced
 /// underneath other devices. An explicit new source should use another file or reopen.
 fn install_audio(

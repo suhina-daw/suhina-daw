@@ -195,6 +195,8 @@ fn a_tried_preset_is_heard_and_leaves_the_project_alone() {
     run(&mut session, "transport.play", json!({})).unwrap();
     assert!(peak(&mut renderer) > 0.01, "the track plays");
     let before = session.project().clone();
+    let saved = |session: &Session| suhina_project_file::to_json(session.project());
+    let file = saved(&session);
     let steps = session.undo_steps();
 
     let tried = run(&mut session, "preset.try", json!({ "track": 1, "preset": preset })).unwrap();
@@ -203,10 +205,12 @@ fn a_tried_preset_is_heard_and_leaves_the_project_alone() {
     assert!(peak(&mut renderer) < 0.001, "the silent preset is heard");
     assert_eq!(session.undo_steps(), steps, "a trial is no undo step");
     assert_eq!(session.project().channels, before.channels, "the project keeps the old sound");
+    assert_eq!(saved(&session), file, "and nothing of the trial is in its file");
 
     run(&mut session, "preset.endTry", json!({})).unwrap();
     peak(&mut renderer);
     assert!(peak(&mut renderer) > 0.01, "the old sound is back");
+    assert_eq!(saved(&session), file);
     assert_eq!(run(&mut session, "preset.tryState", json!({})).unwrap()["active"], false);
     assert_eq!(run(&mut session, "preset.endTry", json!({})).unwrap()["ended"], false);
 }
@@ -235,6 +239,147 @@ fn changing_a_tried_device_keeps_the_preset_in_a_step_of_its_own() {
     assert_eq!(param_of(&session, track, param), one, "the preset as it was tried");
     run(&mut session, "edit.undo", json!({})).unwrap();
     assert_eq!(session.project().channels, plain, "and the old sound");
+}
+
+/// A session with the preset Lift (+3 dB) tried on a plain EQ.
+fn trying_lift(name: &str) -> (TempDir, Session, u64) {
+    let (dir, mut session, track) = library(name);
+    set(&mut session, track, "output", 3.0);
+    let saved = run(&mut session, "device.savePreset", json!({ "track": track, "device": 0, "name": "Lift" })).unwrap();
+    run(&mut session, "device.remove", json!({ "track": track, "device": 0 })).unwrap();
+    run(&mut session, "device.add", json!({ "track": track, "id": "eq" })).unwrap();
+    run(&mut session, "preset.try", json!({ "track": track, "preset": saved["preset"] })).unwrap();
+    (dir, session, track)
+}
+
+#[test]
+fn only_an_edit_that_goes_through_and_is_heard_keeps_a_trial() {
+    let (_dir, mut session, track) = trying_lift("preset-try-keeps-not");
+    let plain = session.project().channels.clone();
+    let steps = session.undo_steps();
+    let device = json!({ "track": track, "device": 0 });
+    let with = |extra: Value| {
+        let mut params = device.clone();
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        params
+    };
+    for (id, bad) in [
+        ("device.setParam", with(json!({ "param": "nothing", "value": 1.0 }))),
+        ("device.setParam", with(json!({ "param": "output" }))),
+        ("device.savePreset", with(json!({ "name": "lift" }))),
+        ("device.savePreset", with(json!({ "name": "a/b" }))),
+    ] {
+        assert!(run(&mut session, id, bad.clone()).is_err(), "{id} {bad}");
+        assert!(session.tried_preset().is_some(), "{id} {bad}: the trial goes on");
+        assert_eq!((session.undo_steps(), &session.project().channels), (steps, &plain), "{id} {bad}");
+    }
+    // The value it has already changes nothing.
+    run(&mut session, "device.setParam", with(json!({ "param": "output", "value": 3.0 }))).unwrap();
+    assert!(session.tried_preset().is_some());
+    run(&mut session, "device.setCollapsed", with(json!({ "collapsed": true }))).unwrap();
+    assert!(session.tried_preset().is_some(), "folding the panel is not about the sound");
+    run(&mut session, "preset.endTry", json!({})).unwrap();
+    assert_eq!(session.project().channels, plain);
+
+    // Taking the device away is taking the project's own away.
+    for (id, params) in
+        [("device.remove", device.clone()), ("device.removeMany", json!({ "track": track, "devices": [0] }))]
+    {
+        let stock = suhina_device_registry::stock_presets().iter().find(|s| s.preset.device == "eq").unwrap();
+        run(&mut session, "preset.try", json!({ "track": track, "stock": stock.key })).unwrap();
+        run(&mut session, id, params).unwrap();
+        assert!(session.tried_preset().is_none());
+        run(&mut session, "edit.undo", json!({})).unwrap();
+        assert_eq!(session.project().channels, plain, "{id}: undo brings the plain EQ back");
+    }
+}
+
+#[test]
+fn a_tried_instrument_before_other_devices_leaves_their_places() {
+    let dir = TempDir::new("preset-try-shift");
+    let mut session = Session::new(blank_project());
+    session.set_library_base(dir.to_path_buf());
+    let id = suhina_model::TrackId(1);
+    for value in [3.0, -4.0] {
+        let at = session.project().channel_of_track(id).unwrap().devices.len();
+        run(&mut session, "device.add", json!({ "track": 1, "id": "eq" })).unwrap();
+        run(&mut session, "device.setParam", json!({ "track": 1, "device": at, "param": "output", "value": value }))
+            .unwrap();
+    }
+    let outputs = |session: &Session| -> Vec<f64> {
+        let devices = &session.project().channel_of_track(id).unwrap().devices;
+        devices.iter().filter_map(|d| d.params.iter().rev().find(|p| p.id == "output")).map(|p| p.value).collect()
+    };
+    let stock = suhina_device_registry::stock_presets().iter().find(|s| s.preset.device == "fm-synth").unwrap();
+    let tried = run(&mut session, "preset.try", json!({ "track": 1, "stock": stock.key })).unwrap();
+    assert_eq!((tried["device"].as_u64(), session.devices_with_trial(id).unwrap().len()), (Some(0), 3));
+    let synth = json!({ "id": tried["device_id"] });
+
+    // An index is the project's, as track.devices gives it, and an id is the same device always.
+    let first = session.project().channel_of_track(id).unwrap().devices[0].id.0;
+    run(&mut session, "device.setParam", json!({ "track": 1, "device": 0, "param": "output", "value": 2.0 })).unwrap();
+    let named = json!({ "track": 1, "device": { "id": first }, "param": "output", "value": 1.0 });
+    run(&mut session, "device.setParam", named).unwrap();
+    assert_eq!(outputs(&session), [1.0, -4.0]);
+    assert!(session.tried_preset().is_some(), "another device's edit leaves the trial");
+
+    // What is added meanwhile gets an id of its own, and the trial's device keeps its id when kept.
+    run(&mut session, "device.add", json!({ "track": 1, "id": "eq" })).unwrap();
+    run(&mut session, "device.setCollapsed", json!({ "track": 1, "device": synth, "collapsed": true })).unwrap();
+    assert!(session.tried_preset().is_some());
+    let kept = run(&mut session, "preset.keep", json!({})).unwrap();
+    assert_eq!(kept["device"], 0);
+    let devices = &session.project().channel_of_track(id).unwrap().devices;
+    let ids: std::collections::HashSet<_> = devices.iter().map(|device| device.id).collect();
+    assert_eq!((devices.len(), ids.len(), json!(devices[0].id.0)), (4, 4, synth["id"].clone()));
+    assert!(session.project().collapsed_devices.contains(&devices[0].id), "it is folded still");
+    let text = suhina_project_file::to_json(session.project());
+    let opened = suhina_project_file::from_json(&text).unwrap();
+    assert_eq!(opened.channels, session.project().channels);
+
+    // Taken away while it is only tried, there is nothing to undo.
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    run(&mut session, "preset.try", json!({ "track": 1, "stock": stock.key })).unwrap();
+    let steps = session.undo_steps();
+    let synth = run(&mut session, "preset.tryState", json!({})).unwrap()["device_id"].clone();
+    run(&mut session, "device.removeMany", json!({ "track": 1, "devices": [{ "id": synth }] })).unwrap();
+    assert!(session.tried_preset().is_none());
+    assert_eq!((session.undo_steps(), outputs(&session)), (steps, vec![1.0, -4.0]));
+}
+
+#[test]
+fn a_device_that_runs_another_file_of_the_same_name_has_changed() {
+    let (dir, mut session, track) = library("preset-held-file");
+    let made = json!({ "track": track, "id": "nam-cab-loader" });
+    for folder in ["A", "B"] {
+        let path = dir.join("Sounds").join(folder).join("cab.wav");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut wav = hound::WavWriter::create(&path, spec).unwrap();
+        (0..64).for_each(|i| wav.write_sample(if i == 0 { 9000i16 } else { 0 }).unwrap());
+        wav.finalize().unwrap();
+    }
+    run(&mut session, "device.add", made).unwrap();
+    let file = |session: &mut Session, folder: &str| {
+        let path = dir.join("Sounds").join(folder).join("cab.wav");
+        run(session, "device.setNamFile", json!({ "track": track, "device": 1, "path": path })).unwrap();
+    };
+    let state = |session: &mut Session| {
+        let state = run(session, "device.presetState", json!({ "track": track, "device": 1 })).unwrap();
+        (state["changed"] == true, state["can_update"] == true)
+    };
+    file(&mut session, "A");
+    run(&mut session, "device.savePreset", json!({ "track": track, "device": 1, "name": "Cab" })).unwrap();
+    assert_eq!(state(&mut session), (false, false));
+    file(&mut session, "B");
+    assert_eq!(state(&mut session), (true, true));
+    file(&mut session, "A");
+    assert_eq!(state(&mut session), (false, false));
 }
 
 #[test]

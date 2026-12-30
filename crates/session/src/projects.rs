@@ -245,6 +245,12 @@ pub fn project_commands() -> &'static [CommandSpec<Projects>] {
     PROJECT_COMMANDS
 }
 
+/// The commands on the person's presets and collections, which need no project (`preset.export`,
+/// `collection.create` ...).
+pub fn library_preset_commands() -> impl Iterator<Item = &'static str> {
+    crate::collections::COMMANDS.iter().chain(crate::preset_export::COMMANDS).map(|command| command.id)
+}
+
 /// What saving `session`'s project keeps in the person's `library`: the audio and the devices'
 /// files (NAM models and IRs) it plays are trusted from then on, so the project opens with them
 /// again even from outside its folder, and the folders its audio came from outside its own are
