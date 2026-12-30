@@ -188,3 +188,31 @@ fn the_stock_presets_unpack_read_only_and_a_changed_file_stays() {
     assert!(user_preset(&base, &theirs).unwrap_err().contains("came with Suhina"));
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// A link in the place of one of the library's folders is not followed: the start replaces nothing
+/// behind it, and a save says so instead of writing a preset the browser would not list.
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_is_not_written_through() {
+    let base = temp("linked");
+    let (_, name, _) = suhina_device_registry::stock_preset_files().find(|(device, ..)| *device == "eq").unwrap();
+    let own = at(&base, "Presets/eq/User");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join(name), b"the person's").unwrap();
+    let mut permissions = std::fs::metadata(own.join(name)).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(own.join(name), permissions).unwrap();
+    std::os::unix::fs::symlink(&own, at(&base, "Presets/eq/Suhina")).unwrap();
+    unpack_stock_presets(&base);
+    assert_eq!(std::fs::read(own.join(name)).unwrap(), b"the person's");
+    assert_eq!(std::fs::read_dir(&own).unwrap().count(), 1, "no copy landed in User");
+    assert!(at(&base, "Presets/fm-synth/Suhina").is_dir(), "the other devices' copies are made");
+
+    let elsewhere = at(&base, "elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, at(&base, "Presets/utility")).unwrap();
+    assert!(ready_user_folder(&base, "utility").unwrap_err().contains("link"));
+    unpack_stock_presets(&base);
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+    let _ = std::fs::remove_dir_all(&base);
+}

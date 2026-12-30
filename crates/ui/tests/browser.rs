@@ -4456,3 +4456,115 @@ fn a_presets_details_are_edited_in_the_strip() {
     let _ = std::fs::remove_dir_all(&folder);
     let _ = std::fs::remove_dir_all(&library_base);
 }
+
+/// A refused text waits in its field when another preset is selected and holds the fields open at
+/// Done; each preset's edits are taken back on their own; a search is run again as the fields close.
+#[test]
+fn a_presets_edits_are_its_own_and_a_refused_text_is_kept() {
+    let (settings, folder) = (temp("preset-edits-settings"), temp("preset-edits"));
+    pack(&folder);
+    let mut harness = window_at_size(&settings, &folder, TALL, true);
+    let library_base = temp("preset-edits-library");
+    let own = library_base.join("Presets").join("fm-synth").join("User");
+    std::fs::create_dir_all(&own).unwrap();
+    let write = |name: &str| {
+        let path = own.join(format!("{name}.fm-synth.preset.suhina"));
+        std::fs::write(&path, suhina_device_registry::write_preset_file("fm-synth", name, None, &[]).unwrap()).unwrap();
+        path
+    };
+    let (aamu, ilta) = (write("Aamu"), write("Ilta"));
+    let details = |path: &std::path::Path| suhina_session::preset_file_details(path).unwrap();
+    harness.state_mut().set_library_base(library_base.clone());
+    harness.state_mut().projects_mut().test_set_preset_trash(fake_preset_trash);
+    harness.run();
+    let click = |harness: &mut Harness<'_, App>, label: &str| {
+        harness.get_by_label(label).click();
+        harness.run();
+    };
+    let write_in = |harness: &mut Harness<'_, App>, label: &str, text: &str| {
+        harness.get_by_label(label).click();
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run();
+        harness.get_by_label(label).type_text(text);
+        harness.run();
+    };
+    click(&mut harness, &row("My presets"));
+    click(&mut harness, &row("FM Synth"));
+
+    // Refused, left, and still there to shorten.
+    let long = "x".repeat(33);
+    click(&mut harness, &row("Aamu"));
+    click(&mut harness, "Edit preset details");
+    write_in(&mut harness, "Preset tags", &long);
+    click(&mut harness, &row("Ilta"));
+    click(&mut harness, "Edit preset details");
+    assert_ne!(harness.get_by_label("Preset tags").value().unwrap_or_default(), long, "it is Aamu's text");
+    click(&mut harness, &row("Aamu"));
+    click(&mut harness, "Edit preset details");
+    click(&mut harness, "Close preset details");
+    assert!(harness.query_by_label("Preset tags").is_some(), "Done keeps the fields open on it");
+    assert!(matches!(harness.state().status(), Status::Error(_)), "and says why again");
+    assert!(details(&aamu).tags.is_empty() && details(&ilta).tags.is_empty());
+    harness.get_by_label("Preset tags").click();
+    harness.run();
+    harness.key_press(egui::Key::End);
+    harness.key_press(egui::Key::Backspace);
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(details(&aamu).tags, ["x".repeat(32)]);
+    click(&mut harness, "Undo preset details");
+    assert!(details(&aamu).tags.is_empty());
+    assert!(harness.query_by_label("Undo preset details").is_none(), "it was saved once");
+
+    // Aamu's edit is taken back though Ilta was edited after it.
+    write_in(&mut harness, "Preset author", "Aino");
+    click(&mut harness, &row("Ilta"));
+    click(&mut harness, "Edit preset details");
+    write_in(&mut harness, "Preset author", "Liisa");
+    click(&mut harness, &row("Aamu"));
+    click(&mut harness, "Edit preset details");
+    click(&mut harness, "Undo preset details");
+    assert_eq!((details(&aamu).author.as_str(), details(&ilta).author.as_str()), ("", "Liisa"));
+    click(&mut harness, &row("Ilta"));
+    click(&mut harness, "Edit preset details");
+    click(&mut harness, "Undo preset details");
+    assert_eq!(details(&ilta).author, "");
+
+    // In a search the preset stays listed while it is edited, and is found anew after Done.
+    click(&mut harness, &row("Aamu"));
+    click(&mut harness, "Edit preset details");
+    write_in(&mut harness, "Preset tags", "aurorafixture");
+    click(&mut harness, "Close preset details");
+    harness.state_mut().browser.search = "aurorafixture".into();
+    harness.run();
+    click(&mut harness, &row("Aamu"));
+    click(&mut harness, "Edit preset details");
+    write_in(&mut harness, "Preset tags", "duskfixture");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(details(&aamu).tags, ["duskfixture"]);
+    assert!(harness.query_by_label(&row("Aamu")).is_some(), "not while its fields are open");
+    click(&mut harness, "Close preset details");
+    assert!(harness.query_by_label(&row("Aamu")).is_none(), "the old tag finds it no more");
+    harness.state_mut().browser.search = "duskfixture".into();
+    harness.run();
+    assert!(harness.query_by_label(&row("Aamu")).is_some());
+
+    // Deleted and made again under its name, it is another preset: there is nothing to undo.
+    harness.get_by_label(&row("Aamu")).click_secondary();
+    harness.run();
+    click(&mut harness, "Delete");
+    click(&mut harness, "Delete Aamu?");
+    assert!(!aamu.exists());
+    write("Aamu");
+    harness.state_mut().browser.search = "aamu".into();
+    harness.run();
+    click(&mut harness, &row("Aamu"));
+    click(&mut harness, "Edit preset details");
+    assert!(harness.query_by_label("Undo preset details").is_none());
+    for folder in [settings, folder, library_base] {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}

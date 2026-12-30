@@ -1237,6 +1237,25 @@ fn delete_preset(projects: &mut Projects, params: &Value) -> Result<Value, Comma
     }))
 }
 
+/// What a search in a list (pinned, recent, a color tag) looks through besides the item's name: its
+/// path, and for a preset what it says about itself, as the search of everything does.
+fn path_and_details(projects: &mut Projects, found: &Found, path: String, words: &[String]) -> String {
+    // With nothing searched for, no file is read.
+    if words.is_empty() {
+        return path;
+    }
+    match &found.item {
+        Item::Stock(key) => match suhina_device_registry::stock_preset(key) {
+            Some(stock) => format!("{path} {}", stock.details.search_text()),
+            None => path,
+        },
+        Item::File(file) if path.ends_with(".preset.suhina") => {
+            format!("{path} {}", projects.preset_details(file).search_text())
+        }
+        _ => path,
+    }
+}
+
 /// [`search_items`] up to where it looks through the files.
 pub fn prepare_search(
     projects: &mut Projects,
@@ -1259,7 +1278,8 @@ pub fn prepare_search(
             let Some(item) = Item::parse(&key) else { continue };
             let Some((found, path)) = describe(projects, item) else { continue };
             if fits(&found, category)
-                && suhina_library::rank(&words, &found.name, &path).is_some()
+                && suhina_library::rank(&words, &found.name, &path_and_details(projects, &found, path, &words))
+                    .is_some()
                 && tagged(projects.file_library_mut(), &key)
             {
                 out.push(found);
