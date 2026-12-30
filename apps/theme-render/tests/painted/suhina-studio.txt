@@ -2,12 +2,12 @@
 # digest`, written by `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted`
 # (tests/painted.rs).
 agent-dialog suhina-studio 289dac52a4dd6d5f
-arrangement suhina-studio 84ab764de1b9fa67
-arrangement-scrolled suhina-studio c76e996c9d96373d
+arrangement suhina-studio c12cc2334c3e0e97
+arrangement-scrolled suhina-studio 362a2f64fc763711
 browser suhina-studio eda366458375bbca
 browser-plug-ins suhina-studio b0141f25d59e6920
 browser-search suhina-studio eaeb1f70287fc608
-clip-audio suhina-studio 3d13d296e0f8b64b
+clip-audio suhina-studio 097e68e9e1fab8ff
 clip-midi suhina-studio 8314ab042097fee4
 color-menu-saved suhina-studio 88c4bface0abf3ea
 color-picker suhina-studio 099bcd9deb0071a1
@@ -36,7 +36,7 @@ expanded-vinyl-distortion suhina-studio 22f6c4170f2bf4e1
 expanded-viola suhina-studio 9d4607d83432f5f6
 expanded-violin suhina-studio c9a3785152e5245d
 export-dialog suhina-studio ad650ae1cf9ab060
-grid-menu suhina-studio 2ee8e219304c0a4b
+grid-menu suhina-studio 17f5f028831d86c9
 instrument-instrument suhina-studio c9fa28e5307c99f8
 instrument-sampler suhina-studio e86fed6d68f068d0
 launcher suhina-studio d6a0e087c2004e98
@@ -47,7 +47,7 @@ launcher-toggles suhina-studio bbeac38e0540da5d
 menu suhina-studio 5895588c23de0296
 missing-files suhina-studio 4d46cc401c4edf4e
 new-theme-dialog suhina-studio 96917ca5218250d1
-piano-roll suhina-studio 7255f5d740b7dc01
+piano-roll suhina-studio cfda211c7cc7da19
 project-dialog suhina-studio e33f21be326035f0
 quantize-menu suhina-studio f46b1dc7ed78d5c6
 quick-add suhina-studio c80f478a1fa38eee
