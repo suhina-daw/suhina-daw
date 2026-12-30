@@ -391,17 +391,61 @@ fn staged(path: &Path) -> Result<std::path::PathBuf, std::io::Error> {
     Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free name for the writing"))
 }
 
+/// A Windows reader can briefly hold the staged file or the destination without delete
+/// sharing. Retry only the atomic filesystem operation, never the encode or fallback copy.
+fn commit_file(operation: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        retry_file_commit(operation, std::thread::sleep)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut operation = operation;
+        operation()
+    }
+}
+
+#[cfg(any(windows, test))]
+fn retry_file_commit(
+    mut operation: impl FnMut() -> std::io::Result<()>,
+    mut wait: impl FnMut(std::time::Duration),
+) -> std::io::Result<()> {
+    // At most 746 ms of waiting, and none on an uncontended export.
+    for delay in [2, 8, 32, 64, 128, 256, 256] {
+        match operation() {
+            // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => wait(std::time::Duration::from_millis(delay)),
+            result => return result,
+        }
+    }
+    operation()
+}
+
 /// Swaps the staged file in over whatever is at `path`: one rename, so the reader of `path`
 /// sees either the old file or the new one, and a symlink at the destination is replaced
 /// itself, not written through.
 fn rename_over(stage: &Path, path: &Path) -> Result<(), std::io::Error> {
-    std::fs::rename(stage, path)
+    commit_file(|| std::fs::rename(stage, path))
+}
+
+/// On Windows, avoid linking the destination and then deleting the staging name.
+/// A handle on the shared file can leave deletion pending across an immediate overwrite.
+/// A no-replace move publishes the file without that second name.
+#[cfg(windows)]
+fn link_in_place(stage: &Path, path: &Path) -> std::io::Result<()> {
+    commit_file(|| {
+        let mut file = tempfile::TempPath::try_from_path(stage)?;
+        // The caller owns cleanup across retries, including a failed move.
+        file.disable_cleanup(true);
+        file.persist_noclobber(path).map_err(|failure| failure.error)
+    })
 }
 
 /// Puts the staged file in place where nothing was: a hard link lands in one step and is
 /// refused when something is already there, and a symlink at the name is refused as itself.
 /// Where the filesystem has no hard links, a file created with `create_new` takes it the same
 /// way, without the atomic landing.
+#[cfg(not(windows))]
 fn link_in_place(stage: &Path, path: &Path) -> Result<(), std::io::Error> {
     match std::fs::hard_link(stage, path) {
         Ok(()) => Ok(()),
