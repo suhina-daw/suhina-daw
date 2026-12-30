@@ -2541,10 +2541,19 @@ fn utility_sliders_focus_on_click_and_drag_from_the_value() {
 }
 
 #[test]
-fn utility_mid_side_shows_signed_percentages_without_rounding_away_tenths() {
+fn utility_balance_and_mid_side_round_half_steps_like_the_arrow_keys() {
     let mut graph = utility_graph();
     let canvas = graph.canvas.as_ref().unwrap();
-    for (stored, expected) in [(-1., "-100%"), (-0.515, "-51.5%"), (0., "0%"), (0.5, "50%"), (1., "100%")] {
+    graph.parameters.iter_mut().find(|p| p.id == "balance").unwrap().value = 0.005;
+    for (stored, expected) in [
+        (-1., "-100%"),
+        (-0.5155, "-51.6%"),
+        (-0.515, "-51.5%"),
+        (0., "0%"),
+        (0.0015, "0.2%"),
+        (0.5, "50%"),
+        (1., "100%"),
+    ] {
         graph.parameters.iter_mut().find(|p| p.id == "midSide").unwrap().value = stored;
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(Default::default(), |ui| {
@@ -2569,6 +2578,7 @@ fn utility_mid_side_shows_signed_percentages_without_rounding_away_tenths() {
             })
             .collect();
         assert!(texts.contains(&expected), "{expected}: {texts:?}");
+        assert!(texts.contains(&"C"), "half a Balance unit still rounds to center: {texts:?}");
     }
 }
 
@@ -2578,8 +2588,11 @@ fn utility_arrows_start_from_the_readout_after_a_continuous_edit_and_clamp_at_th
     let canvas = graph.canvas.as_ref().unwrap();
     for (id, from, keypress, expected) in [
         ("balance", 0.023, egui::Key::ArrowRight, 0.07),
+        ("balance", 0.005, egui::Key::ArrowRight, 0.05),
         ("balance", 0.125, egui::Key::ArrowRight, 0.17),
         ("balance", -0.981, egui::Key::ArrowLeft, -1.),
+        ("midSide", -0.5155, egui::Key::ArrowRight, -0.506),
+        ("midSide", 0.0015, egui::Key::ArrowRight, 0.012),
         ("midSide", -0.515, egui::Key::ArrowRight, -0.505),
         ("midSide", 0.999, egui::Key::ArrowUp, 1.),
         ("bassMonoFrequency", 120.28, egui::Key::ArrowDown, 115.),

@@ -8,7 +8,7 @@ use crate::kit::widgets::{Action, fixed};
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 use serde_json::json;
 use std::{cell::RefCell, sync::Arc};
-use suhina_device_sdk::{DeviceGraph, ui::*};
+use suhina_device_sdk::{ArrowUnit, DeviceGraph, ui::*};
 use suhina_engine::model::TrackId;
 
 /// An `.sd` device's state read into its graph, kept per state so a panel parses it once.
@@ -2406,6 +2406,12 @@ fn key_share(p: &GraphParameter, share: f64, step: f64) -> f64 {
     }
 }
 
+// Round once in the same units for the readout and the next arrow press. Formatting
+// value * 100 to one decimal can otherwise round a half step the other way.
+fn percent_tenths(value: f64) -> f64 {
+    (value * 1000.).round_ties_even()
+}
+
 fn normalized(p: &GraphParameter, log: bool) -> f64 {
     normalized_value(p, p.value, log)
 }
@@ -2501,7 +2507,12 @@ fn paint_scaled(
                             }
                             TextFormat::Seconds => format!("{text}{} s", fixed(value, 2)),
                             TextFormat::Percent => {
-                                let number = fixed(value * 100., (*decimals).min(3));
+                                let shown = if *decimals == 1 && p.ui.arrow_unit == Some(ArrowUnit::TenthPercent) {
+                                    percent_tenths(value) / 10.
+                                } else {
+                                    value * 100.
+                                };
+                                let number = fixed(shown, (*decimals).min(3));
                                 let percent = if number.contains('.') {
                                     number.trim_end_matches('0').trim_end_matches('.')
                                 } else {
@@ -2511,7 +2522,7 @@ fn paint_scaled(
                             }
                             TextFormat::Decibels => format!("{text}{} dB", fixed(value, 1)),
                             TextFormat::Ratio => format!("{text}{}:1", fixed(value, *decimals)),
-                            TextFormat::Balance if value.abs() < 0.005 => format!("{text}C"),
+                            TextFormat::Balance if value.abs() <= 0.005 => format!("{text}C"),
                             TextFormat::Balance => {
                                 format!("{text}{} {}", fixed(value.abs() * 100., 0), if value < 0. { "L" } else { "R" })
                             }
@@ -4483,17 +4494,15 @@ pub(crate) fn show_scaled(
                 && let Some(unit) = p.ui.arrow_unit
             {
                 use crate::kit::widgets::ArrowSteps;
-                use suhina_device_sdk::ArrowUnit;
                 let steps = ArrowSteps::get(ui.ctx());
                 let shift = fine < 1.;
-                let (scale, amount) = match unit {
-                    ArrowUnit::Whole => (1., steps.whole(shift)),
-                    ArrowUnit::Percent => (100., steps.whole(shift)),
-                    ArrowUnit::TenthPercent => (1000., steps.tenths(shift)),
+                // Count whole displayed ticks so a preceding drag leaves no hidden fraction.
+                let (start, scale, amount) = match unit {
+                    ArrowUnit::Whole => (p.value.round_ties_even(), 1., steps.whole(shift)),
+                    ArrowUnit::Percent => ((p.value * 100.).round_ties_even(), 100., steps.whole(shift)),
+                    ArrowUnit::TenthPercent => (percent_tenths(p.value), 1000., steps.tenths(shift)),
                 };
-                // Match fixed() at half ticks too. Count whole displayed ticks before
-                // converting back, so a preceding drag leaves no hidden fraction.
-                let ticks = (p.value * scale).round_ties_even() + f64::from(key_delta) * f64::from(amount);
+                let ticks = start + f64::from(key_delta) * f64::from(amount);
                 value = (ticks / scale).clamp(p.min, p.max);
             }
             if response.double_clicked() {

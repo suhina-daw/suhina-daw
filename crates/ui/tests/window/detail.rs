@@ -48,6 +48,21 @@ fn utility_arrow_steps_use_displayed_units_and_follow_settings() {
     check(&mut h, "Balance value", Key::ArrowDown, -0.04, -0.06);
     check(&mut h, "Mid/Side value", Key::ArrowUp, -0.006, -0.004);
     check(&mut h, "Bass Mono Frequency", Key::ArrowRight, 124., 126.);
+
+    // At a half step the readout rounds to -51.6%. A custom 0.2 point step must reach -51.4%.
+    h.get_by_label("Mid/Side").click();
+    h.run();
+    h.event(egui::Event::Text("-51.55".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(value(&h, "Mid/Side"), -0.5155);
+    // Enter ends number entry. Click again to focus the slider for arrow edits.
+    h.get_by_label("Mid/Side").click();
+    h.run();
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+    h.run();
+    assert_eq!(value(&h, "Mid/Side"), -0.514);
 }
 
 #[test]
