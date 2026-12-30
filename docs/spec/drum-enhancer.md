@@ -97,9 +97,9 @@ stereo-linked):
    `G = 1 + 2.68·c^0.24`. At small signals the band is lifted by the factor `G`, which gives
    about +6.6 dB (50 %) and +11.3 dB (100 %) over Drive; the observed device's small-signal
    gain is +8.5 and +13.3 dB including its default +2 dB, and its −12 dBFS sweep measures +6.0
-   and +9.8 dB. At larger levels the band saturates with odd harmonics only. Frequencies below
-   the band pass unchanged, and the single section per edge keeps the band from cancelling the
-   direct signal at the edges. The stage is skipped at Crunch 0.
+   and +9.8 dB. At larger levels the band saturates with odd harmonics only. Outside the band
+   the level dips by at most about 1 dB at Crunch 50 % and 2 dB at 100 %. The stage is skipped
+   at Crunch 0.
 5. **Damp.** A first-order low-pass (6 dB/octave) with its −3 dB corner at Damp (500 Hz–20 kHz,
    prewarped bilinear design). Retuned every 16 frames while it glides and once when settled.
 6. **Transients.** A first-order low-pass at 100 Hz splits each side into low and high
