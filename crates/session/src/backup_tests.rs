@@ -238,7 +238,7 @@ fn backups_follow_a_settings_folder_that_moved() {
     assert_ne!(backup, other);
     std::fs::rename(&before, &backup).unwrap();
     let places = [(before, backup.clone())];
-    std::fs::write(new.join(JOURNAL), merged_journal(&old, &new, &places).unwrap()).unwrap();
+    std::fs::write(new.join(JOURNAL), merged_journal(&old, &new, &places).unwrap().unwrap()).unwrap();
     projects.backups_moved_to(new.clone(), &places);
     assert_eq!(projects.get(id).and_then(|s| s.last_backup().cloned()).map(|b| b.path), Some(backup.clone()));
     let mut next_run = Projects::new();
@@ -265,11 +265,11 @@ fn merged_journals_keep_one_entry_a_project_within_the_limit() {
         file: None,
         backup: PathBuf::from(backup),
     };
-    assert_eq!(merged_journal(&old, &new, &[]), None, "nothing to add");
+    assert_eq!(merged_journal(&old, &new, &[]), Ok(None), "nothing to add");
     let theirs: Vec<Entry> = (0..256).map(|n| entry("theirs", n, "there")).chain([entry("ours", 1, "stale")]).collect();
     save_journal(Some(&new.join(JOURNAL)), &theirs[1..]);
     save_journal(Some(&old.join(JOURNAL)), &[entry("ours", 1, "fresh"), entry("ours", 2, "other")]);
-    let merged = parse_journal(&merged_journal(&old, &new, &[("fresh".into(), "moved".into())]).unwrap());
+    let merged = parse_journal(&merged_journal(&old, &new, &[("fresh".into(), "moved".into())]).unwrap().unwrap());
     assert_eq!(merged.len(), MAX_ENTRIES);
     assert_eq!(merged.first(), Some(&theirs[2]));
     assert_eq!(merged[MAX_ENTRIES - 2..], [entry("ours", 1, "moved"), entry("ours", 2, "other")]);

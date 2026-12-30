@@ -499,11 +499,12 @@ pub fn moved_place(path: &Path) -> Result<PathBuf, String> {
 
 /// The journal of the backups folder `to` once the backups of the folder `from` are in it too: the
 /// entries it has, then those of `from`, each naming its backup where `places` (old path, new
-/// path) says it went. `None` when `from` has no entry to add.
-pub fn merged_journal(from: &Path, to: &Path, places: &[(PathBuf, PathBuf)]) -> Option<String> {
+/// path) says it went. `None` when `from` has no entry to add; an error when the journal would be
+/// too large to be read again, so neither folder loses its own.
+pub fn merged_journal(from: &Path, to: &Path, places: &[(PathBuf, PathBuf)]) -> Result<Option<String>, String> {
     let mut moved = read_journal(&from.join(JOURNAL));
     if moved.is_empty() {
-        return None;
+        return Ok(None);
     }
     for entry in &mut moved {
         follow(&mut entry.backup, places);
@@ -513,7 +514,11 @@ pub fn merged_journal(from: &Path, to: &Path, places: &[(PathBuf, PathBuf)]) -> 
     entries.append(&mut moved);
     // Past the limit the first ones go, as when the backup thread adds one.
     entries.drain(..entries.len().saturating_sub(MAX_ENTRIES));
-    Some(journal_text(&entries))
+    let text = journal_text(&entries);
+    if text.len() as u64 > MAX_JOURNAL {
+        return Err(format!("the lists of backups in {} and {} are too large to join", from.display(), to.display()));
+    }
+    Ok(Some(text))
 }
 
 /// Changes `path` to where `places` (old path, new path) says it went; one not there stays.

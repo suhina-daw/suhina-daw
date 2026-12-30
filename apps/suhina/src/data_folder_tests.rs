@@ -252,6 +252,60 @@ fn a_journal_that_cannot_be_written_stops_the_move() {
     let _clean = std::fs::remove_dir_all(&base);
 }
 
+/// Two journals that can each be read, but not once they are joined, stop the move, and both
+/// stay as they were.
+#[test]
+fn journals_too_large_to_join_stop_the_move() {
+    let base = fresh("large-journals");
+    let (from, to) = (base.join("from"), base.join("to"));
+    // 128 entries of about 4.5 KiB each: under the reader's 1 MiB, and over it together.
+    let long = |folder: &Path, run: &str| {
+        let entries: Vec<_> = (0..128).map(|n| entry(run, n, &folder.join("x".repeat(4500)))).collect();
+        journal(&entries)
+    };
+    let (ours, theirs) = (long(&from, "ours"), long(&to, "theirs"));
+    assert!(ours.len() < 1024 * 1024 && theirs.len() < 1024 * 1024 && ours.len() + theirs.len() > 1024 * 1024);
+    put(&from, "backups/journal.json", &ours);
+    put(&to, "backups/journal.json", &theirs);
+    let mut switched = false;
+    let refused = move_data(&from, &to, false, true, || {
+        switched = true;
+        Ok(())
+    });
+    assert!(refused.unwrap_err().contains("too large to join") && !switched);
+    assert_eq!(text(from.join("backups/journal.json")), ours);
+    assert_eq!(text(to.join("backups/journal.json")), theirs);
+    let _clean = std::fs::remove_dir_all(&base);
+}
+
+/// Makes `link` a link to the folder `target`: a junction on Windows, which needs no rights.
+fn link_folder(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).output();
+        assert!(made.unwrap().status.success());
+    }
+}
+
+/// A themes folder that is itself a link is left alone when another one is chosen: nothing in
+/// the folder it names is moved or deleted.
+#[test]
+fn a_themes_folder_that_is_a_link_keeps_what_it_names() {
+    let base = fresh("linked-root");
+    let (themes, elsewhere, to) = (base.join("themes"), base.join("elsewhere"), base.join("to"));
+    put(&elsewhere, "night/theme.css", ":root {}");
+    put(&elsewhere, "notes.txt", "mine");
+    link_folder(&elsewhere, &themes);
+    assert!(themes.is_dir() && !is_folder(&themes));
+    assert!(move_data(&themes, &to, true, false, || Ok(())).unwrap_err().contains("is a link"));
+    assert_eq!(text(elsewhere.join("night/theme.css")), ":root {}");
+    assert_eq!(text(elsewhere.join("notes.txt")), "mine");
+    assert!(themes.is_dir() && !to.exists());
+    let _clean = std::fs::remove_dir_all(&base);
+}
+
 /// A theme folder that is a link stays where it is when the folder moves, and what it points
 /// at is never touched; the rest moves.
 #[cfg(unix)]

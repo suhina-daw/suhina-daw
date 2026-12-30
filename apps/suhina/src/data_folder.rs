@@ -42,6 +42,11 @@ pub fn point(default: &Path, folder: Option<&Path>) -> Result<(), String> {
     }
 }
 
+/// Whether `path` is a folder itself, not a link to one: what a link names is never moved.
+pub fn is_folder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
 /// What a move did.
 #[derive(Debug)]
 pub struct Moved {
@@ -71,6 +76,9 @@ pub fn move_data(
 ) -> Result<Moved, String> {
     if from == to || to.starts_with(from) {
         return Err(format!("{} is inside the folder it would move from", to.display()));
+    }
+    if only_themes && !is_folder(from) {
+        return Err(format!("{} is a link or not there, so nothing in it moves", from.display()));
     }
     let stamp = suhina_session::backup::file_stamp_now();
     let name = from.file_name().map_or_else(|| "suhina".into(), |n| n.to_string_lossy().into_owned());
@@ -187,7 +195,7 @@ fn copy_over(from: &Path, to: &Path, folders: &[&str], made: &mut Copied) -> Res
 fn move_journal(from: &Path, to: &Path, made: &mut Copied) -> Result<(), String> {
     use suhina_session::backup::{JOURNAL, SETTINGS_SUBFOLDER, merged_journal};
     let (from, to) = (from.join(SETTINGS_SUBFOLDER), to.join(SETTINGS_SUBFOLDER));
-    let Some(text) = merged_journal(&from, &to, &made.files) else { return Ok(()) };
+    let Some(text) = merged_journal(&from, &to, &made.files)? else { return Ok(()) };
     let journal = to.join(JOURNAL);
     if !made.files.iter().any(|(_, copy)| *copy == journal) {
         let before = std::fs::read(&journal).map_err(|e| format!("could not read {}: {e}", journal.display()))?;
@@ -200,7 +208,7 @@ fn move_journal(from: &Path, to: &Path, made: &mut Copied) -> Result<(), String>
 /// again, and stays where it is. Returns why the first of those stayed. A file still being written
 /// (its name starts with a dot) is left to its writer.
 fn move_cache(from: &Path, to: &Path) -> Result<(), String> {
-    if !std::fs::symlink_metadata(from).is_ok_and(|m| m.is_dir()) {
+    if !is_folder(from) {
         return Ok(());
     }
     std::fs::create_dir_all(to).map_err(|e| format!("could not make {}: {e}", to.display()))?;
@@ -241,7 +249,7 @@ fn remove_file(path: &Path) -> Result<(), String> {
 /// Removes `folder` with what is in it, keeping every path in `keep` and the folders that hold one.
 /// A link in the folder's place stays.
 fn remove_folder(folder: &Path, keep: &[PathBuf]) -> Result<(), String> {
-    if !std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()) {
+    if !is_folder(folder) {
         return Ok(());
     }
     remove_except(folder, keep)?;
@@ -302,7 +310,7 @@ fn copy_file(from: &Path, to: &Path) -> Result<bool, String> {
 /// Copies the folder `from` into `to`. An entry it cannot read stops the copy, before anything
 /// is removed; a link is not followed or copied, and stays where it is.
 fn copy_tree(from: &Path, to: &Path, made: &mut Copied) -> Result<(), String> {
-    if !std::fs::symlink_metadata(from).is_ok_and(|m| m.is_dir()) {
+    if !is_folder(from) {
         return Ok(());
     }
     made.make_folder(to)?;

@@ -197,12 +197,12 @@ fn main() -> ExitCode {
     ];
     let copied: Vec<String> =
         old_folders.into_iter().filter_map(|(old, new)| suhina_plugins::library::adopt_old_folder(old, new)).collect();
-    let (mut settings, mut settings_warnings) = load_settings();
+    let (mut settings, mut settings_warnings) = load_settings(data_dir().as_deref());
     // The settings folder is named outside the settings (`data_folder`).
     settings.data_folder =
         default_data_dir().and_then(|d| data_folder::pointed(&d)).map_or_else(String::new, |f| f.display().to_string());
     settings_warnings.extend(copied);
-    let (keymap, keymap_warnings) = load_keymap();
+    let (keymap, keymap_warnings) = load_keymap(data_dir().as_deref());
     settings_warnings.extend(keymap_warnings);
     let renderer = args.renderer.unwrap_or(match settings.graphics {
         Graphics::Gpu => eframe::Renderer::Wgpu,
@@ -264,14 +264,7 @@ fn main() -> ExitCode {
         window.app.set_window_frame(title_bar, corner);
     }
     window.app.projects_mut().set_audio_system(std::sync::Arc::new(suhina_output::DeviceOutput::new()));
-    window.app.projects_mut().set_output_choice(settings.output_choice());
-    // Each audio device keeps its input and its default track input (Settings › Audio,
-    // `audio.setTrackInput`): new audio tracks hear the chosen device's.
-    window.app.projects_mut().set_device_inputs(settings.device_inputs());
-    // The MIDI controllers, every port on but the ones the settings turn off (Settings › MIDI,
-    // `midi.*`, ADR 0017).
-    window.app.projects_mut().set_midi_mpe(settings.midi_mpe.clone());
-    window.app.projects_mut().set_midi_inputs_off(settings.midi_inputs_off.clone());
+    use_device_settings(&mut window.app, &settings);
     let midi_warnings = window.app.projects_mut().set_midi_system(std::sync::Arc::new(suhina_midi::Midi::new()));
     if let Some(start_up) = window.start_up.as_mut() {
         start_up.warnings.extend(midi_warnings);
@@ -678,7 +671,7 @@ impl Window {
             if let Err(e) = save_settings(&settings) {
                 self.app.set_status(Status::Error(e));
             }
-            self.move_data_folder(settings.data_folder.trim());
+            self.move_data_folder(ui.ctx(), settings.data_folder.trim());
         }
         if let Some(keymap) = self.app.take_changed_keymap()
             && let Err(e) = save_file(KEYMAP_FILE, &keymap.to_json())
@@ -920,7 +913,7 @@ impl Window {
     /// Settings › Projects and backups › Settings folder changed (the person confirmed the move): a backup of
     /// Suhina's data is made beside it, the data moves into the folder chosen (what is there
     /// already is kept) and is used from now on; empty moves it back to the default.
-    fn move_data_folder(&mut self, chosen: &str) {
+    fn move_data_folder(&mut self, ctx: &eframe::egui::Context, chosen: &str) {
         if chosen == self.data_folder {
             return;
         }
@@ -948,7 +941,7 @@ impl Window {
         // start again, in the folder that is then in use: the themes in `sync_themes`.
         let old_themes = from.join(THEMES_FOLDER);
         // A link stays where it is, and so does a Themes folder setting that names it.
-        let themes_ride = std::fs::symlink_metadata(&old_themes).is_ok_and(|m| m.is_dir());
+        let themes_ride = data_folder::is_folder(&old_themes);
         let moved = if self.app.projects_mut().pause_backups(MOVE_WAIT) {
             if self.themes_folder.as_ref() == Some(&old_themes) {
                 self.release_themes();
@@ -971,7 +964,7 @@ impl Window {
         self.folder_moved = true;
         match moved {
             Ok(data_folder::Moved { backup, files, left }) => {
-                self.recent.set_file(Some(to.join(RECENT_FILE)));
+                let settings_kept = self.use_kept_files(ctx, &to, &files);
                 self.app.projects_mut().backups_moved_to(to.join(suhina_session::backup::SETTINGS_SUBFOLDER), &files);
                 crash_log::set_folder(to.join(CRASHES_FOLDER));
                 self.app.set_default_themes_folder(to.join(THEMES_FOLDER));
@@ -983,9 +976,10 @@ impl Window {
                 if extensions_rides {
                     self.app.projects_mut().set_extensions_root(&to.join("extensions"));
                 }
-                // The settings were moved with the rest; they are written there whole now.
+                // The settings were moved with the rest; they are written there whole now, unless
+                // the folder had its own.
                 let settings = self.app.settings().clone();
-                if let Err(e) = save_settings(&settings) {
+                if !settings_kept && let Err(e) = save_settings(&settings) {
                     self.app.set_status(Status::Error(e));
                     return;
                 }
@@ -999,6 +993,40 @@ impl Window {
                 self.app.set_status(Status::Error(error));
             }
         }
+    }
+
+    /// Uses the settings, keys and recent projects the folder `to` had before the move that made
+    /// the copies `files`, as the next start would: they were kept, and the ones in use would be
+    /// written over them at the next change. Whether `to` had settings.
+    fn use_kept_files(&mut self, ctx: &eframe::egui::Context, to: &Path, files: &[(PathBuf, PathBuf)]) -> bool {
+        let kept = |name: &str| {
+            let file = to.join(name);
+            file.is_file() && !files.iter().any(|(_, copy)| *copy == file)
+        };
+        if kept(RECENT_FILE) {
+            self.recent = recent::Recent::load(Some(to.join(RECENT_FILE)));
+        } else {
+            self.recent.set_file(Some(to.join(RECENT_FILE)));
+        }
+        let mut warnings = Vec::new();
+        if kept(KEYMAP_FILE) {
+            let (keymap, unread) = load_keymap(Some(to));
+            self.app.set_keymap(keymap);
+            warnings.extend(unread);
+        }
+        let settings_kept = kept(SETTINGS_FILE);
+        if settings_kept {
+            let (mut settings, unread) = load_settings(Some(to));
+            settings.data_folder.clone_from(&self.data_folder);
+            // An output that is open stays; the next one opens on the device they name.
+            use_device_settings(&mut self.app, &settings);
+            self.app.set_settings(ctx, settings);
+            warnings.extend(unread);
+        }
+        for warning in warnings {
+            eprintln!("warning: {warning}");
+        }
+        settings_kept
     }
 
     /// Writes out the themes edited and ends their worker, so nothing writes in their folder;
@@ -1016,7 +1044,8 @@ impl Window {
         // themes go to the new one before it is read.
         if let Some((from, to)) = self.app.take_theme_move()
             && from != to
-            && from.is_dir()
+            // A folder that is a link stays where it is, with its themes.
+            && data_folder::is_folder(&from)
         {
             match data_folder::move_data(&from, &to, true, false, || Ok(())) {
                 Ok(data_folder::Moved { backup, files, left }) => {
@@ -1370,13 +1399,22 @@ fn mac_window_frame() -> (f32, u8) {
     if major.is_some_and(|major| major >= 26) { (32.0, 16) } else { (28.0, 10) }
 }
 
-fn settings_path() -> Option<PathBuf> {
-    data_dir().map(|dir| dir.join(SETTINGS_FILE))
+/// Gives the projects the audio device, its inputs and the MIDI ports of `settings`.
+fn use_device_settings(app: &mut App, settings: &Settings) {
+    let projects = app.projects_mut();
+    projects.set_output_choice(settings.output_choice());
+    // Each audio device keeps its input and its default track input (Settings › Audio,
+    // `audio.setTrackInput`): new audio tracks hear the chosen device's.
+    projects.set_device_inputs(settings.device_inputs());
+    // The MIDI controllers, every port on but the ones the settings turn off (Settings › MIDI,
+    // `midi.*`, ADR 0017).
+    projects.set_midi_mpe(settings.midi_mpe.clone());
+    projects.set_midi_inputs_off(settings.midi_inputs_off.clone());
 }
 
-/// The saved settings, or the defaults when there are none yet.
-fn load_settings() -> (Settings, Vec<String>) {
-    let text = match settings_path().map(std::fs::read_to_string) {
+/// The settings saved in `folder`, or the defaults when there are none yet.
+fn load_settings(folder: Option<&Path>) -> (Settings, Vec<String>) {
+    let text = match folder.map(|folder| std::fs::read_to_string(folder.join(SETTINGS_FILE))) {
         Some(Ok(text)) => Some(text),
         Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
             return (Settings::default(), vec![format!("could not read the settings: {e}")]);
@@ -1398,10 +1436,9 @@ fn save_settings(settings: &Settings) -> Result<(), String> {
     save_file(SETTINGS_FILE, &settings.to_text())
 }
 
-/// The saved keymap over the default keys, or the defaults when there is none yet.
-fn load_keymap() -> (Keymap, Vec<String>) {
-    let path = data_dir().map(|dir| dir.join(KEYMAP_FILE));
-    match path.map(std::fs::read_to_string) {
+/// The keymap saved in `folder` over the default keys, or the defaults when there is none yet.
+fn load_keymap(folder: Option<&Path>) -> (Keymap, Vec<String>) {
+    match folder.map(|folder| std::fs::read_to_string(folder.join(KEYMAP_FILE))) {
         Some(Ok(text)) => Keymap::from_json(&text),
         Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
             (Keymap::default(), vec![format!("could not read the keymap: {e}")])
@@ -1419,9 +1456,11 @@ fn save_file(name: &str, text: &str) -> Result<(), String> {
 
 /// Writes `text` to `path` whole or not at all: into a file beside it, then renamed over it, so a
 /// crash or a full disk while writing never leaves the settings half written (they would then be
-/// read as defaults).
+/// read as defaults). A link stays, and the file it names is written.
 fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
-    suhina_fs::write_atomic(path, text)
+    let linked = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
+    let target = linked.then(|| std::fs::canonicalize(path).ok()).flatten();
+    suhina_fs::write_atomic(target.as_deref().unwrap_or(path), text)
 }
 
 #[cfg(test)]

@@ -2242,6 +2242,7 @@ impl App {
     pub fn themes_folder_moved(&mut self, from: &Path) {
         if Path::new(self.settings.themes_folder.trim()) == from {
             self.settings.themes_folder.clear();
+            self.settings_changed = true;
         }
     }
 

@@ -78,3 +78,55 @@ fn a_project_blocked_by_a_native_panel_is_not_remembered() {
     assert!(matches!(window.app.status(), Status::Error(message) if message.contains("control panel")));
     std::fs::remove_file(path).unwrap();
 }
+
+/// Settings, keys and recent projects the new folder had are kept, and are the ones in use after
+/// the move: the ones of the old folder are not written over them.
+#[test]
+fn what_the_new_settings_folder_had_is_kept_and_used() {
+    let folder = std::env::temp_dir().join(format!("suhina-kept-settings-{}", std::process::id()));
+    let _gone = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let theirs = Settings { theme: "day".into(), ..Settings::default() }.to_text();
+    std::fs::write(folder.join(SETTINGS_FILE), &theirs).unwrap();
+    std::fs::write(folder.join(RECENT_FILE), "their project\n").unwrap();
+    let ctx = eframe::egui::Context::default();
+    let mut window = window(App::new());
+    window.app.set_settings(&ctx, Settings { theme: "night".into(), ..Settings::default() });
+    window.data_folder = folder.display().to_string();
+    assert!(window.use_kept_files(&ctx, &folder, &[]));
+    assert_eq!(window.app.settings().theme, "day");
+    assert_eq!(window.app.settings().data_folder, window.data_folder);
+    assert!(window.app.take_changed_settings().is_none(), "nothing to write over them");
+    assert_eq!(std::fs::read_to_string(folder.join(SETTINGS_FILE)).unwrap(), theirs);
+    assert_eq!(load_settings(Some(&folder)).0.theme, "day", "and at the next start");
+    // The files the move copied are the ones in use already.
+    window.app.set_settings(&ctx, Settings { theme: "night".into(), ..Settings::default() });
+    let copied = [(PathBuf::from("old"), folder.join(SETTINGS_FILE))];
+    assert!(!window.use_kept_files(&ctx, &folder, &copied));
+    assert_eq!(window.app.settings().theme, "night");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Saving over a settings file that is a link writes the file it names and keeps the link, so a
+/// move of the settings folder still finds it.
+#[cfg(unix)]
+#[test]
+fn a_linked_settings_file_is_written_through_its_link() {
+    let folder = std::env::temp_dir().join(format!("suhina-linked-settings-{}", std::process::id()));
+    let _gone = std::fs::remove_dir_all(&folder);
+    let from = folder.join("from");
+    std::fs::create_dir_all(&from).unwrap();
+    let (target, link) = (folder.join("mine.txt"), from.join(SETTINGS_FILE));
+    std::fs::write(&target, "theme = day\n").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let is_link = || std::fs::symlink_metadata(&link).is_ok_and(|m| m.is_symlink());
+    write_whole(&link, "theme = night\n").unwrap();
+    assert!(is_link());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "theme = night\n");
+    for (to, switched) in [("refused", Err("no pointer".to_string())), ("moved", Ok(()))] {
+        let moved = data_folder::move_data(&from, &folder.join(to), false, true, || switched.clone());
+        assert_eq!(moved.is_ok(), switched.is_ok());
+        assert!(is_link() && target.is_file());
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
