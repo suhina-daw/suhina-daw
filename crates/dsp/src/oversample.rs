@@ -150,15 +150,31 @@ impl StereoOversampler2x {
         Self { left: Oversampler2x::new(), right: Oversampler2x::new() }
     }
 
+    /// The two high-rate stereo samples for one base-rate stereo frame, interpolated without
+    /// passing through the decimation filter.
+    #[inline]
+    pub fn high_rate(&mut self, x: [f64; 2]) -> [[f64; 2]; 2] {
+        let (left_a, left_b) = self.left.interpolate(x[0]);
+        let (right_a, right_b) = self.right.interpolate(x[1]);
+        [[left_a, right_a], [left_b, right_b]]
+    }
+
+    /// One base-rate stereo sample from two high-rate stereo samples, through the decimation
+    /// filter.
+    #[inline]
+    pub fn low_rate(&mut self, high: [[f64; 2]; 2]) -> [f64; 2] {
+        let [a, b] = high;
+        [self.left.decimate(a[0], b[0]), self.right.decimate(a[1], b[1])]
+    }
+
     /// Feeds one stereo sample, runs `process` on the two high-rate stereo samples, and returns
     /// one stereo sample at the base rate.
     #[inline]
     pub fn process(&mut self, x: [f64; 2], mut process: impl FnMut([f64; 2]) -> [f64; 2]) -> [f64; 2] {
-        let (left_a, left_b) = self.left.interpolate(x[0]);
-        let (right_a, right_b) = self.right.interpolate(x[1]);
-        let a = process([left_a, right_a]);
-        let b = process([left_b, right_b]);
-        [self.left.decimate(a[0], b[0]), self.right.decimate(a[1], b[1])]
+        let [a, b] = self.high_rate(x);
+        let a = process(a);
+        let b = process(b);
+        self.low_rate([a, b])
     }
 
     pub fn reset(&mut self) {

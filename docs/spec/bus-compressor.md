@@ -103,8 +103,9 @@ Every continuous control glides over 20 ms; choices take effect at once.
    signal after Makeup and Soft clip (0 % is the exact input). Oversampling on runs the whole wet
    path at twice the sample rate through `StereoOversampler2x` (half-band FIR pair, 31 base-rate
    frames of latency); the dry path is delayed by the same 31 frames so Dry/Wet stays aligned, and
-   the device reports 31 frames of latency while Oversampling is on, 0 otherwise. The key is
-   held over the two high-rate frames.
+   the device reports 31 frames of latency while Oversampling is on, 0 otherwise. The external
+   key passes through its own matching interpolation filter, so it stays aligned with the input
+   for the blend and Listen.
 
 ### Readouts
 

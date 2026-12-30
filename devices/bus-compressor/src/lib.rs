@@ -453,6 +453,9 @@ pub struct BusCompressor {
     eq_key: [f64; 5],
     eq_fitted: bool,
     oversampler: StereoOversampler2x,
+    /// Interpolates an external key at the same high-rate times as the input, keeping the blend
+    /// and Listened key aligned with the wet path.
+    key_oversampler: StereoOversampler2x,
     /// Delayed dry signal for Dry/Wet when oversampling adds latency.
     dry_delay: [[f32; StereoOversampler2x::LATENCY as usize]; 2],
     dry_at: usize,
@@ -509,6 +512,7 @@ impl BusCompressor {
             eq_key: [0.0; 5],
             eq_fitted: false,
             oversampler: StereoOversampler2x::new(),
+            key_oversampler: StereoOversampler2x::new(),
             dry_delay: [[0.0; StereoOversampler2x::LATENCY as usize]; 2],
             dry_at: 0,
             meter_reduction: 0.0,
@@ -620,6 +624,7 @@ impl BusCompressor {
         self.sidechain_eq = [Biquad::default(); 2];
         self.eq_fitted = false;
         self.oversampler.reset();
+        self.key_oversampler.reset();
         self.dry_delay = [[0.0; StereoOversampler2x::LATENCY as usize]; 2];
         self.dry_at = 0;
         let base = self.sample_rate;
@@ -757,6 +762,9 @@ impl BusCompressor {
         let oversample = self.params.on(param::OVERSAMPLE);
         let listen = self.params.on(param::SIDECHAIN_LISTEN);
         let key_frames = key.map(|k| k.as_chunks::<2>().0);
+        if key_frames.is_none() {
+            self.key_oversampler.reset();
+        }
         let frames_slice = buffer.as_chunks_mut::<2>().0;
         for (index, frame) in frames_slice.iter_mut().enumerate() {
             let input = [finite_input(frame[0]), finite_input(frame[1])];
@@ -776,10 +784,11 @@ impl BusCompressor {
                 eq_gain: f64::from(self.eq_gain.next_value()),
             };
             let wet = if oversample {
-                let mut oversampler = self.oversampler;
-                let out = oversampler.process(input, |high| self.process_core(high, key_frame, controls));
-                self.oversampler = oversampler;
-                out
+                let input = self.oversampler.high_rate(input);
+                let key = key_frame.map(|key| self.key_oversampler.high_rate(key));
+                let a = self.process_core(input[0], key.map(|[key, _]| key), controls);
+                let b = self.process_core(input[1], key.map(|[_, key]| key), controls);
+                self.oversampler.low_rate([a, b])
             } else {
                 self.process_core(input, key_frame, controls)
             };
@@ -876,6 +885,7 @@ impl Device for BusCompressor {
         if index == param::OVERSAMPLE {
             self.detector_env = 0.0;
             self.oversampler.reset();
+            self.key_oversampler.reset();
             self.dry_delay = [[0.0; StereoOversampler2x::LATENCY as usize]; 2];
             self.dry_at = 0;
             self.sidechain_eq = [Biquad::default(); 2];

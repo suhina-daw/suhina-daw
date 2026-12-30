@@ -710,6 +710,41 @@ fn sidechain_eq_works_at_high_base_rates_with_oversampling() {
 }
 
 #[test]
+fn a_correlated_key_at_half_mix_aligns_with_scaled_own_input_when_oversampling() {
+    let settings = [
+        (param::OVERSAMPLE, 1.0),
+        (param::SIDECHAIN_LISTEN, 1.0),
+        (param::SIDECHAIN_MIX, 0.5),
+        (param::SIDECHAIN_GAIN, 0.0),
+    ];
+    let input = sine_both(1_000.0, db_to_gain_f64(-12.0), 4_800, SR);
+    let mut keyed = input.clone();
+    bus(&settings).process_keyed(&ProcessContext::default(), &input, &mut keyed);
+    let gain = std::f64::consts::SQRT_2;
+    let mut reference = sine_both(1_000.0, db_to_gain_f64(-12.0) * gain, 4_800, SR);
+    bus(&settings).process(&ProcessContext::default(), &mut reference);
+    let worst = keyed.iter().zip(&reference).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(worst < 1e-5, "key and own signals are not aligned: {worst}");
+}
+
+#[test]
+fn a_keyed_listen_output_with_oversampling_has_the_full_latency() {
+    let mut c = bus(&[
+        (param::OVERSAMPLE, 1.0),
+        (param::SIDECHAIN_LISTEN, 1.0),
+        (param::SIDECHAIN_MIX, 1.0),
+        (param::SIDECHAIN_GAIN, 0.0),
+    ]);
+    let mut key = vec![0.0f32; 256 * 2];
+    key[0] = 0.5;
+    key[1] = 0.5;
+    let mut output = vec![0.0f32; 256 * 2];
+    c.process_keyed(&ProcessContext::default(), &key, &mut output);
+    let first = output.as_chunks::<2>().0.iter().position(|[left, _]| left.abs() > 0.1).unwrap_or(usize::MAX);
+    assert_eq!(first, StereoOversampler2x::LATENCY as usize);
+}
+
+#[test]
 fn the_attack_slew_cap_scales_with_the_sample_period() {
     let measure = |rate: f64| {
         let mut c = BusCompressor::new();

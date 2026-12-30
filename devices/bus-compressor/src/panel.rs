@@ -158,7 +158,6 @@ fn stepped_dial(id: &str, label: &str, bounds: [f32; 4], values: &[&str]) -> Cus
 }
 
 /// One continuous dial cell with its label and a readout box below.
-#[allow(clippy::too_many_arguments)]
 fn value_dial(
     id: &str,
     label: &str,
@@ -166,8 +165,7 @@ fn value_dial(
     center_y: f32,
     radius: f32,
     decimals: usize,
-    suffix: &str,
-    scale_to_percent: bool,
+    format: TextFormat,
 ) -> CustomControl {
     let w = bounds[2];
     let h = bounds[3];
@@ -183,14 +181,12 @@ fn value_dial(
     ];
     drawing.extend(pointer(id, center, 2.0, radius * 0.8));
     drawing.push(rect([4.0, box_y, w - 8.0, 18.0], DISPLAY, 3.0));
-    let raw = UiValue::parameter(id, false);
-    let value = if scale_to_percent { mul(raw, 100.0.into()) } else { raw };
-    drawing.push(Draw::Value {
+    drawing.push(Draw::Text {
         align: TextAlign::Center,
+        format,
         position: [(w / 2.0).into(), (box_y + 4.0).into()],
-        value,
-        prefix: String::new(),
-        suffix: suffix.into(),
+        text: String::new(),
+        parameter: Some(id.into()),
         color: TEXT,
         size: 9.0,
         decimals,
@@ -382,8 +378,16 @@ fn compact() -> DeviceUi {
 
     // Center top: meter; center bottom: Threshold and Makeup.
     ui.controls.push(meter([114.0, 4.0, 202.0, 84.0]));
-    ui.controls.push(value_dial("threshold", "Threshold", [114.0, 88.0, 99.0, 80.0], 34.0, 16.0, 1, " dB", false));
-    ui.controls.push(value_dial("makeup", "Makeup", [215.0, 88.0, 99.0, 80.0], 34.0, 16.0, 2, " dB", false));
+    ui.controls.push(value_dial(
+        "threshold",
+        "Threshold",
+        [114.0, 88.0, 99.0, 80.0],
+        34.0,
+        16.0,
+        1,
+        TextFormat::Number,
+    ));
+    ui.controls.push(value_dial("makeup", "Makeup", [215.0, 88.0, 99.0, 80.0], 34.0, 16.0, 2, TextFormat::Number));
 
     // Right column: Clip LED and Soft, then Range and Dry/Wet.
     ui.controls.extend(clip_indicator());
@@ -400,8 +404,8 @@ fn compact() -> DeviceUi {
         drawing: Vec::new(),
         visible_when: None,
     });
-    ui.controls.push(value_dial("range", "Range", [322.0, 26.0, 134.0, 66.0], 27.0, 14.0, 1, " dB", false));
-    ui.controls.push(value_dial("mix", "Dry/Wet", [322.0, 94.0, 134.0, 70.0], 29.0, 15.0, 0, " %", true));
+    ui.controls.push(value_dial("range", "Range", [322.0, 26.0, 134.0, 66.0], 27.0, 14.0, 1, TextFormat::Number));
+    ui.controls.push(value_dial("mix", "Dry/Wet", [322.0, 94.0, 134.0, 70.0], 29.0, 15.0, 0, TextFormat::Percent));
     ui
 }
 
