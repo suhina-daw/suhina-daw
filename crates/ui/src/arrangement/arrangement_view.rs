@@ -1055,18 +1055,30 @@ fn show_lanes(
             && response.clicked()
             && let Some(pointer) = response.interact_pointer_pos()
         {
-            if let Some(RowClick::Ruler(start)) = previous {
-                if !timeline.running
-                    && let Some(start) = start
-                {
-                    fit_song = true;
-                    actions.push(Action::new("transport.setStart", json!({ "beats": start })));
+            let seek = match previous {
+                Some(PreviousClick::Earlier(RowClick::Ruler(start))) => {
+                    if !timeline.running
+                        && let Some(start) = start
+                    {
+                        fit_song = true;
+                        actions.push(Action::new("transport.setStart", json!({ "beats": start })));
+                    }
+                    None
                 }
-            } else {
+                Some(PreviousClick::ThisFrame { first, second }) if ruler.contains(first) && ruler.contains(second) => {
+                    // No seek has been sent yet, so a stopped fit has nothing to restore.
+                    fit_song = !timeline.running;
+                    timeline.running.then_some(first)
+                }
+                _ => {
+                    let start = (!timeline.running).then_some(timeline.start_beat);
+                    state.row_click = Some((RowClick::Ruler(start), pointer, ui.input(|i| i.time)));
+                    Some(pointer)
+                }
+            };
+            if let Some(at) = seek {
                 // Seek immediately so the engine can still meet the next launch boundary.
-                let start = (!timeline.running).then_some(timeline.start_beat);
-                state.row_click = Some((RowClick::Ruler(start), pointer, ui.input(|i| i.time)));
-                let beat = beat_at(pointer.x, ui.input(|i| i.modifiers.alt), state);
+                let beat = beat_at(at.x, ui.input(|i| i.modifiers.alt), state);
                 actions.push(Action::new("transport.jump", json!({ "beats": beat })));
             }
         }

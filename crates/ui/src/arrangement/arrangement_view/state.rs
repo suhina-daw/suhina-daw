@@ -13,16 +13,40 @@ pub(super) enum RowClick {
     Brace,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum PreviousClick {
+    Earlier(RowClick),
+    // egui gives the widget one clicked response for the whole frame. Check both
+    // releases against the control before treating that response as a pair.
+    ThisFrame { first: Pos2, second: Pos2 },
+}
+
 impl ArrangementViewState {
-    pub(super) fn take_row_click(&mut self, ui: &Ui) -> Option<RowClick> {
-        let (clicked, at, now) = ui.input(|i| (i.pointer.any_click(), i.pointer.interact_pos(), i.time));
-        if !clicked {
+    pub(super) fn take_row_click(&mut self, ui: &Ui) -> Option<PreviousClick> {
+        if !ui.input(|i| i.pointer.any_click()) {
             return None;
         }
-        let (target, pos, then) = self.row_click.take()?;
+        let previous = self.row_click.take();
         let (delay, reach) =
             ui.ctx().options(|o| (o.input_options.max_double_click_delay, o.input_options.max_click_dist));
-        (now - then < delay && pos.distance(at?) < reach).then_some(target)
+        ui.input(|i| {
+            let mut releases = i.events.iter().rev().filter_map(|event| match event {
+                egui::Event::PointerButton { pos, button, pressed: false, .. } => Some((*button, *pos)),
+                _ => None,
+            });
+            let primary = egui::PointerButton::Primary;
+            let (button, second) = releases.next()?;
+            if button != primary {
+                return None;
+            }
+            if let Some((button, first)) = releases.next() {
+                let pair = i.pointer.button_double_clicked(primary) || i.pointer.button_triple_clicked(primary);
+                return (pair && button == primary && first.distance(second) < reach)
+                    .then_some(PreviousClick::ThisFrame { first, second });
+            }
+            let (target, pos, then) = previous?;
+            (i.time - then < delay && pos.distance(second) < reach).then_some(PreviousClick::Earlier(target))
+        })
     }
 }
 

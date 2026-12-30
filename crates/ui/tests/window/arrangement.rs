@@ -4023,3 +4023,99 @@ fn clicks_on_adjoining_rows_are_independent_in_either_order() {
         }
     }
 }
+
+// A busy window can deliver both presses and releases before the next frame.
+fn two_clicks_in_one_frame(h: &mut Harness<'static, App>, first: egui::Pos2, second: egui::Pos2) {
+    h.hover_at(first);
+    h.step();
+    for pos in [first, second] {
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+    }
+    h.step();
+}
+
+#[test]
+fn ruler_clicks_in_one_frame_fit_without_moving_the_start() {
+    let (mut h, mut renderer) = ruler_with_player();
+    let ruler = h.get_by_label("Ruler").rect();
+    let at = |x| egui::pos2(ruler.left() + x, ruler.center().y);
+    h.hover_at(at(64.));
+    h.step();
+    h.drag_at(at(64.));
+    h.drop_at(at(64.));
+    h.step();
+    render_a_block(&mut renderer);
+    h.run_steps(20);
+    assert_eq!(renderer.monitor().start_beat(), 8.);
+
+    let before = h.state().arrangement().beat_width;
+    two_clicks_in_one_frame(&mut h, at(128.), at(130.));
+    render_a_block(&mut renderer);
+    assert_eq!(renderer.monitor().start_beat(), 8.);
+    assert_ne!(h.state().arrangement().beat_width, before);
+}
+
+#[test]
+fn ruler_clicks_in_one_frame_seek_to_the_first_click_during_playback() {
+    let (mut h, mut renderer) = ruler_with_player();
+    h.state_mut().projects_mut().execute("launcher.setQuantization", &json!({"value": "none"})).unwrap();
+    h.state_mut().projects_mut().execute("transport.play", &json!({})).unwrap();
+    render_a_block(&mut renderer);
+    let width = h.state().arrangement().beat_width;
+    let ruler = h.get_by_label("Ruler").rect();
+    // Straddle the midpoint between grid lines at beats 12 and 16.
+    let middle = egui::pos2(ruler.left() + 14. * width, ruler.center().y);
+    let offset = egui::vec2(1., 0.);
+    two_clicks_in_one_frame(&mut h, middle - offset, middle + offset);
+    render_a_block(&mut renderer);
+    let beat = renderer.monitor().beat();
+    assert!((12.0..12.01).contains(&beat), "{beat}");
+    assert_eq!(h.state().arrangement().beat_width, width);
+}
+
+#[test]
+fn brace_clicks_in_one_frame_must_both_hit_the_brace() {
+    let (mut h, mut renderer) = ruler_with_player();
+    h.state_mut().run(&Action::new("transport.setLoop", json!({"start":4.0,"end":12.0,"enabled":true})));
+    render_a_block(&mut renderer);
+    h.run_steps(8);
+    let b = h.get_by_label("Loop brace").rect();
+    let at = |x| egui::pos2(b.left() + x, b.center().y);
+    // At 8 points per beat the left grip starts at x = 32 - 10.
+    two_clicks_in_one_frame(&mut h, at(20.), at(23.));
+    assert!(h.state().session().unwrap().project().transport.loop_enabled);
+    two_clicks_in_one_frame(&mut h, at(64.), at(65.));
+    let transport = &h.state().session().unwrap().project().transport;
+    assert!(!transport.loop_enabled);
+    assert_eq!(transport.loop_range.map(|r| (r.start, r.end)), Some((4., 12.)));
+}
+
+#[test]
+fn adjoining_row_clicks_in_one_frame_are_not_a_double_click() {
+    let (mut h, mut renderer) = ruler_with_player();
+    h.state_mut().run(&Action::new("transport.setLoop", json!({"start":4.0,"end":12.0,"enabled":true})));
+    render_a_block(&mut renderer);
+    h.run_steps(8);
+    let r = h.get_by_label("Ruler").rect();
+    let b = h.get_by_label("Loop brace").rect();
+    let ruler = egui::pos2(r.left() + 64., r.bottom() - 2.);
+    let brace = egui::pos2(ruler.x, b.top() + 2.);
+    let width = h.state().arrangement().beat_width;
+    two_clicks_in_one_frame(&mut h, ruler, brace);
+    render_a_block(&mut renderer);
+    assert!(h.state().session().unwrap().project().transport.loop_enabled);
+    assert_eq!(renderer.monitor().start_beat(), 4.);
+    h.run_steps(20);
+    two_clicks_in_one_frame(&mut h, brace, ruler);
+    render_a_block(&mut renderer);
+    assert_eq!(renderer.monitor().start_beat(), 8.);
+    assert_eq!(h.state().arrangement().beat_width, width);
+}

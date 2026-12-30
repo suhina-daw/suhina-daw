@@ -390,9 +390,10 @@ Right-click the bar ruler and choose **Show all clips** to fit the song horizont
 moving playback or the start marker. While stopped, double-clicking the bar ruler also fits
 the song and restores the marker to its position before the first click. During playback
 the first click sends the seek immediately, subject to launch quantization. The second
-click of a double-click does nothing during playback. Both clicks must land on the same control.
-A click on the brace and a click on the ruler each act separately. These clicks and the fitting menu
-also work on a time-signature change line.
+click of a double-click does nothing during playback. Both clicks must land on the same control,
+even when the window receives both clicks in one frame. In that case, while stopped, the ruler
+fits the song without moving the marker at all. A click on the brace and a click on the ruler
+each act separately. These clicks and the fitting menu also work on a time-signature change line.
 
 ## Time selection
 
