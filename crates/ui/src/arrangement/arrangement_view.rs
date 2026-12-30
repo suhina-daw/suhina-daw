@@ -537,15 +537,6 @@ fn show_lanes(
     } else {
         inside
     };
-    // A pulled-up editor reserves exactly the rulers and one full lane (focus_height).
-    let elapsed_strip = if focus.is_none() && area.height() > 180.0 && timeline.tempo.is_some() {
-        let bottom = area.bottom();
-        area.max.y -= elapsed::HEIGHT;
-        Some(Rect::from_x_y_ranges(area.x_range(), egui::Rangef::new(area.bottom(), bottom)))
-    } else {
-        None
-    };
-    let painter = ui.painter_at(area);
     // The playhead's look, `playhead { color; width }`, taken before anything else in the view:
     // the style tree holds a bounded number of elements a frame (ADR 0031), and zoomed far out
     // the clips of a large project fill it, so the playhead, drawn last over them, got no style
@@ -570,7 +561,7 @@ fn show_lanes(
         let headers = egui::Rangef::new(area.right() - state.header_width, area.right());
         (headers, egui::Rangef::new(area.left(), headers.min - 1.0))
     };
-    let time = Rect::from_x_y_ranges(time_x, area.y_range());
+    let mut time = Rect::from_x_y_ranges(time_x, area.y_range());
     let ruler = Rect::from_min_size(time.min, Vec2::new(time.width(), RULER));
     let loop_row =
         Rect::from_min_size(Pos2::new(time.left(), ruler.bottom() + 1.0), Vec2::new(time.width(), loop_row_height()));
@@ -607,10 +598,26 @@ fn show_lanes(
             } else {
                 0.0
             };
-    // They take at most half the room under the rulers, so the track lanes never vanish under
-    // them in a short view.
+    // Leave the focused lane intact and keep the fixed rows inside their half of the view.
+    let room = area.bottom() - marker_row.bottom() - 1.0;
+    let elapsed_strip = if focus.is_none()
+        && timeline.tempo.is_some()
+        && area.height() > 180.0
+        && room - elapsed::HEIGHT >= 2.0 * fixed_height
+    {
+        let bottom = area.bottom();
+        area.max.y -= elapsed::HEIGHT;
+        time.max.y = area.max.y;
+        Some(Rect::from_x_y_ranges(area.x_range(), egui::Rangef::new(area.bottom(), bottom)))
+    } else {
+        None
+    };
+    let painter = ui.painter_at(area);
+    // A short view may need more than half the space for returns and Main.
+    // Give them their full height if at least one minimum-height track still fits.
     let room = (area.bottom() - marker_row.bottom() - 1.0).max(0.0);
-    let fixed_top = (area.bottom() - fixed_height.min(room / 2.0)).max(marker_row.bottom() + 1.0);
+    let reserved = if room >= fixed_height + MIN_LANE + 1.0 { fixed_height } else { room / 2.0 };
+    let fixed_top = (area.bottom() - reserved).max(marker_row.bottom() + 1.0);
     let fixed = Rect::from_min_max(Pos2::new(area.left(), fixed_top), area.max);
     let lanes_area =
         Rect::from_min_max(Pos2::new(area.left(), marker_row.bottom() + 1.0), Pos2::new(area.right(), fixed_top - 1.0));
@@ -1040,20 +1047,25 @@ fn show_lanes(
     let row_response = ui.interact(marker_row, Id::unique("arrangement-marker-row"), Sense::click());
     row_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Markers"));
     let mut fit_song = false;
+    // A primary click elsewhere breaks the pair, even when the two rows are only a pixel apart.
+    let previous = state.take_row_click(ui);
     for response in [&ruler_response, &row_response].into_iter().chain(handles.iter()) {
-        // A signature handle is part of the ruler. The marker row only shares its marker menu.
         let on_ruler = response.id != row_response.id;
-        if on_ruler && response.clicked() {
-            if response.double_clicked() {
+        if on_ruler
+            && response.clicked()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            if let Some(RowClick::Ruler(start)) = previous {
                 if !timeline.running
-                    && let Some(start) = state.ruler_previous_start.take()
+                    && let Some(start) = start
                 {
                     fit_song = true;
                     actions.push(Action::new("transport.setStart", json!({ "beats": start })));
                 }
-            } else if let Some(pointer) = response.interact_pointer_pos() {
-                // Waiting for a second click can miss a launch boundary. Only the engine schedules seeks.
-                state.ruler_previous_start = (!timeline.running).then_some(timeline.start_beat);
+            } else {
+                // Seek immediately so the engine can still meet the next launch boundary.
+                let start = (!timeline.running).then_some(timeline.start_beat);
+                state.row_click = Some((RowClick::Ruler(start), pointer, ui.input(|i| i.time)));
                 let beat = beat_at(pointer.x, ui.input(|i| i.modifiers.alt), state);
                 actions.push(Action::new("transport.jump", json!({ "beats": beat })));
             }
@@ -1102,7 +1114,7 @@ fn show_lanes(
             }
         });
     }
-    loop_brace(ui, timeline, state, actions, loop_row, &x_of);
+    loop_brace(ui, timeline, state, actions, loop_row, &x_of, previous);
     marker_flags(ui, timeline, state, actions, marker_row, &x_of);
     // Back to arrangement, while tracks play launched clips instead of their arrangement
     // clips: it returns every track to its arrangement clips and the lanes light up again.

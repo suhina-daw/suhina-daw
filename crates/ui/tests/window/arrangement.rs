@@ -3997,3 +3997,29 @@ fn double_clicking_a_time_signature_fits_and_restores_the_start_marker() {
     assert_ne!(h.get_by_label(clip).rect().width(), before);
     assert_eq!(renderer.monitor().start_beat(), 8.0);
 }
+
+#[test]
+fn clicks_on_adjoining_rows_are_independent_in_either_order() {
+    for brace_first in [false, true] {
+        for gap in [2., 9.] {
+            let (mut h, mut renderer) = ruler_with_player();
+            h.state_mut().run(&Action::new("transport.setLoop", json!({"start":4.0,"end":12.0,"enabled":true})));
+            render_a_block(&mut renderer);
+            h.run_steps(8);
+            let r = h.get_by_label("Ruler").rect();
+            let b = h.get_by_label("Loop brace").rect();
+            let ruler = egui::pos2(r.left() + 64., r.bottom() - gap);
+            let brace = egui::pos2(ruler.x, b.top() + gap);
+            for at in if brace_first { [brace, ruler] } else { [ruler, brace] } {
+                h.hover_at(at);
+                h.step();
+                h.drag_at(at);
+                h.drop_at(at);
+                h.step();
+                render_a_block(&mut renderer);
+            }
+            assert!(h.state().session().unwrap().project().transport.loop_enabled);
+            assert_eq!(renderer.monitor().start_beat(), if brace_first { 8. } else { 4. });
+        }
+    }
+}

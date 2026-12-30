@@ -65,7 +65,7 @@ there were more. ARA's first version refuses such overlaps for the clips it edit
 
 ## Elapsed time
 
-When there is room and the arrangement has a tempo map, a clock ruler
+When a tempo map is available and the fixed rows still fit in half the space below the rulers, a clock ruler
 below the tracks shares the bar ruler's horizontal scroll and zoom. Its ticks follow the tempo
 map, including ramps. The readout follows playback or the start position, and follows the
 pointer over the ticks. Hours appear after an hour, and the detailed readout includes
@@ -390,7 +390,8 @@ Right-click the bar ruler and choose **Show all clips** to fit the song horizont
 moving playback or the start marker. While stopped, double-clicking the bar ruler also fits
 the song and restores the marker to its position before the first click. During playback
 the first click sends the seek immediately, subject to launch quantization. The second
-click of a double-click does nothing during playback. These clicks and the fitting menu
+click of a double-click does nothing during playback. Both clicks must land on the same control.
+A click on the brace and a click on the ruler each act separately. These clicks and the fitting menu
 also work on a time-signature change line.
 
 ## Time selection
