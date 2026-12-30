@@ -2022,6 +2022,49 @@ fn an_eqs_spectral_way_is_stored_and_has_no_lane() {
     }
 }
 
+/// A Bus Compressor's oversampling sets its 31 frames of delay, so it is stored like a value but
+/// cannot have an automation lane; changing it takes a new graph, whose compensation follows.
+#[test]
+fn a_bus_compressors_oversampling_is_stored_and_has_no_lane() {
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "bus-compressor" })).unwrap();
+    run(&mut session, "device.setParam", json!({ "track": "Keys", "device": 0, "param": "oversample", "value": 1 }))
+        .unwrap();
+    let keys = session.project().tracks.iter().find(|t| t.name == "Keys").and_then(|t| t.channel);
+    let channel = session.project().channels.iter().find(|c| Some(c.id) == keys).unwrap();
+    let stored = channel.devices[0].params.iter().find(|p| p.id == "oversample").map(|p| p.value);
+    assert_eq!(stored, Some(1.0));
+    let refused = run(
+        &mut session,
+        "device.setAutomation",
+        json!({ "track": "Keys", "device": 0, "param": "oversample", "points": [[0, 0], [4, 1]] }),
+    );
+    assert!(refused.as_ref().is_err_and(|e| e.contains("cannot be automated")), "{refused:?}");
+
+    let mut renderer = suhina_engine::Renderer::stopped(
+        session.project(),
+        &suhina_engine::AudioPool::new(),
+        48_000,
+        suhina_session::devices(),
+    )
+    .unwrap();
+    assert_eq!(renderer.latency(), 31, "stored oversampling starts at its delay");
+    session.attach_player(suhina_session::Player::new(renderer.controller(), None));
+    run(&mut session, "device.setParam", json!({ "track": "Keys", "device": 0, "param": "oversample", "value": 0 }))
+        .unwrap();
+    let mut out = vec![0.0f32; 256 * 2];
+    for _ in 0..8 {
+        renderer.process(&mut out);
+    }
+    assert_eq!(renderer.latency(), 0, "the new graph has no oversampling delay");
+    run(&mut session, "device.setParam", json!({ "track": "Keys", "device": 0, "param": "oversample", "value": 1 }))
+        .unwrap();
+    for _ in 0..8 {
+        renderer.process(&mut out);
+    }
+    assert_eq!(renderer.latency(), 31, "turning it back on compensates the graph again");
+}
+
 #[test]
 fn faust_effects_load_into_tracks_with_their_source() {
     let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust", std::process::id()));

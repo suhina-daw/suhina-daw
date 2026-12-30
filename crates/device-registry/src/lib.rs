@@ -190,6 +190,12 @@ pub const ENTRIES: [Entry; 25] = [
         file: None,
     },
     Entry {
+        info: &suhina_device_bus_compressor::INFO,
+        make: |rate| boxed(suhina_device_bus_compressor::BusCompressor::with_rate(rate)),
+        layout: LayoutSource::Rust(suhina_device_bus_compressor::layout),
+        file: None,
+    },
+    Entry {
         info: &suhina_device_multiband::INFO,
         make: |rate| boxed(suhina_device_multiband::Multiband::with_rate(rate)),
         layout: LayoutSource::Json(include_str!("../../../devices/multiband/panel.json")),

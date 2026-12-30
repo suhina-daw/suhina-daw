@@ -15,7 +15,7 @@ use suhina_model::automation::{
 use suhina_model::{AutomationLane, AutomationPoint, DeviceKind, Entry, IdList, PointId, TrackId};
 
 use crate::commands::{Args, device_channel, to_db, track_or_main_id};
-use crate::devices::{device_index, is_plugin, plugin_param_id, plugin_value, sd_graph};
+use crate::devices::{automation_refusal, device_index, is_plugin, plugin_param_id, plugin_value, sd_graph};
 use crate::named::{Miss, Named, find_one};
 use crate::{CommandError, Session};
 
@@ -75,6 +75,9 @@ pub(crate) fn target(session: &Session, params: &Value) -> Result<Target, Comman
                 DeviceKind::Builtin(id) => {
                     let info = suhina_device_registry::info(id)
                         .ok_or_else(|| format!("{id:?} is not a device this version knows"))?;
+                    if let Some(reason) = automation_refusal(id, param) {
+                        return Err(reason.into());
+                    }
                     let spec = info
                         .param_index(param)
                         .and_then(|i| info.params.get(i))

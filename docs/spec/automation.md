@@ -46,6 +46,11 @@ MCP) and drawn and edited in the Arrangement view (#420, [below](#in-the-arrange
 The main channel's volume, pan and mute have lanes too ([ADR 0004](../decisions/0004-built-in-devices.md)
 › Amendment: a chain on the main channel). Send levels have none yet.
 
+Some built-in parameters have no lane, and every automation command refuses them: the EQ's passing
+audition parameters (`audition`, `auditionLevel`, `auditionKind`), and parameters that decide a
+device's delay when the graph is built (the EQ's `spectralWay` and `spectralResolution`, the Bus
+Compressor's `oversample`), which a lane could not move while the project plays.
+
 ## Lanes and points
 
 A lane belongs to what it automates: mixer lanes to the track's channel

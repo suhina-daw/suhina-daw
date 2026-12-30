@@ -69,7 +69,7 @@ pub use first_order::{FirstOrder, FirstOrderCoefficients};
 pub use follower::AttackRelease;
 pub use iir_oversample::{IirOversampler2x, IirOversampler4x};
 pub use multimode::{Circuit, Multimode, MultimodeSettings, Response};
-pub use oversample::Oversampler2x;
+pub use oversample::{Oversampler2x, StereoOversampler2x};
 pub use resampler::{HALF_TAPS as RESAMPLER_HALF_TAPS, Resampler};
 pub use smooth::{Glide, OnePole, Smoother, time_constant};
 pub use spectral_dynamics::SpectralDynamics;
@@ -93,9 +93,9 @@ pub(crate) fn usable_sample_rate(sample_rate: f64) -> f64 {
 }
 
 /// Highest rate filter coefficients are designed for: Suhina's devices run up to 384 kHz, and
-/// above that f64 cookbook terms like `1 - cos(w0)` cancel to zero. A higher finite rate uses
-/// the same 48 kHz fallback as an unusable one.
-pub(crate) const MAX_FILTER_SAMPLE_RATE: f64 = 384_000.0;
+/// oversampled stages up to twice that; above 768 kHz f64 cookbook terms like `1 - cos(w0)` lose
+/// too much precision. A higher finite rate uses the same 48 kHz fallback as an unusable one.
+pub(crate) const MAX_FILTER_SAMPLE_RATE: f64 = 768_000.0;
 
 /// A sample rate a filter formula can still resolve, or 48 kHz when the rate is unusable or
 /// above [`MAX_FILTER_SAMPLE_RATE`].

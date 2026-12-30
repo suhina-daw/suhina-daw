@@ -313,6 +313,38 @@ fn a_manual_change_turns_a_lane_off_until_it_is_on_again() {
 }
 
 #[test]
+fn delay_setting_parameters_cannot_get_a_lane_when_adding_a_point() {
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": 1, "id": "bus-compressor" })).unwrap();
+    let refused = run(
+        &mut session,
+        "automation.addPoint",
+        json!({ "track": 1, "device": 0, "param": "oversample", "beat": 0, "value": 1 }),
+    );
+    assert!(refused.as_ref().is_err_and(|e| e.contains("cannot be automated")), "{refused:?}");
+    assert!(session.project().channels[0].devices[0].automation.is_empty());
+    let refused = run(
+        &mut session,
+        "automation.insertShape",
+        json!({ "track": 1, "device": 0, "param": "oversample", "start": 0, "end": 4, "shape": "ramp_up" }),
+    );
+    assert!(refused.as_ref().is_err_and(|e| e.contains("cannot be automated")), "{refused:?}");
+    assert!(session.project().channels[0].devices[0].automation.is_empty());
+
+    // The shared check covers the EQ's delay-setting parameters and passing audition too.
+    run(&mut session, "device.add", json!({ "track": 1, "id": "eq" })).unwrap();
+    for param in ["spectralWay", "spectralResolution", "audition"] {
+        let refused = run(
+            &mut session,
+            "automation.addPoint",
+            json!({ "track": 1, "device": 1, "param": param, "beat": 0, "value": 1 }),
+        );
+        assert!(refused.as_ref().is_err_and(|e| e.contains("cannot be automated")), "{param}: {refused:?}");
+    }
+    assert!(session.project().channels[0].devices[1].automation.is_empty());
+}
+
+#[test]
 fn device_set_automation_takes_built_in_devices() {
     let mut session = Session::new(project());
     run(&mut session, "device.add", json!({ "track": 1, "id": "utility" })).unwrap();
