@@ -40,6 +40,7 @@ project.
   file by its absolute path, a voice in a preset bank by `<path>#<n>` (1–32), a built-in effect or instrument
   by `device:<id>`, a plug-in by `plugin:<spec>` (the spec `plugin.list` gives), a preset that
   ships with Suhina by `stock:<device id>/<name>`.
+- **Collection:** a named list of presets ([presets](presets.md)), listed while Presets is chosen.
 - **Folder:** a folder the user added to the browser. Only added folders are listed; there are
   none at first.
 - **Place:** what the sidebar offers: Pinned, the Recent groups and the folders.

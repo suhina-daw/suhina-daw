@@ -209,6 +209,10 @@ impl App {
         }
         let from_view = preset_view::shown(&self.browser);
         hand_over(&mut self.browser, &mut self.preset_views.browser, from_view);
+        // The browser goes on with another list: there is one preset view.
+        if from_view {
+            browser_view::choose_category(&mut self.browser, Category::All);
+        }
         self.preset_views.window = true;
         self.settings.preset_window = true;
         self.settings_changed = true;
@@ -228,6 +232,11 @@ impl App {
     /// Draws the preset view in its own window while it has one, as the sample map's.
     pub(super) fn preset_window(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         if !self.preset_views.window {
+            return;
+        }
+        // Choosing Presets in the browser takes the view back, as its Sample map button does the map.
+        if preset_view::shown(&self.browser) {
+            self.close_preset_window();
             return;
         }
         let tools = self.preset_tools(true);

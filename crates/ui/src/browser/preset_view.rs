@@ -391,6 +391,8 @@ pub(super) fn strip_height(state: &BrowserState, plain: f32) -> f32 {
         + match subject(state) {
             Some(Subject::Collection(_)) => lines(4.0),
             Some(Subject::Several(_)) => lines(3.0),
+            // Nothing selected, nothing shown.
+            None if one_preset(state).is_none() => 0.0,
             None => plain,
         }
 }

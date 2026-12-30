@@ -8,6 +8,9 @@ covers:
   - crates/session/src/presets.rs
   - crates/session/src/collections.rs
   - crates/session/src/preset_export.rs
+  - crates/ui/src/browser/preset_view.rs
+  - crates/ui/src/app/preset_views.rs
+  - crates/ui/src/detail/detail_view/preset_header.rs
   - crates/session/src/preset_trial.rs
 ---
 
@@ -85,9 +88,8 @@ Under the list, the view shows what is selected and only that:
 | Nothing | nothing |
 
 **Text is saved at once**, when a field is left or Enter is pressed. There is no Save, Revert or
-Apply. The status line says what changed, and Undo takes it back while it is the newest change:
-the newest of the last change to the presets and the last edit of the project is what Undo takes
-back.
+Apply. The status line says what changed. Undo and Redo go through the changes to presets and the
+edits of the project together, in the order they were made.
 
 **Several at once:** Artist shows the presets' common artist, or *Several* when they differ;
 typing one sets it on all of them. Tags shows every tag any of them has; one only some of them have
@@ -121,7 +123,9 @@ off, the track sounds as before.
   collections. Dropping one that is already there changes nothing.
 - A preset that is no longer in its place is shown in the collection by its name and device, dimmed
   and marked *missing*. It is taken out only by hand.
-- Renaming a preset in Suhina keeps it in its collections. Deleting a collection leaves its presets.
+- **+ Collection** makes one, with the person's own presets that are selected in it. A preset's
+  right-click menu has **Add to collection** and, in a collection, **Take out of the collection**.
+- Renaming a preset in Suhina (a name field in its right-click menu) keeps it in its collections. Deleting a collection leaves its presets.
 - Changes to a collection are undone like the details of a preset.
 
 ## Export and import
@@ -132,7 +136,8 @@ off, the track sounds as before.
   nothing is written until there are none. A preset that needs a file which does not ship with
   Suhina cannot be exported, and the fault names the file.
 - A missing preset in a collection is a fault: take it out, or put its file back.
-- **Opening one:** File › Import presets…, or dropping the file on the window. The presets go into
+- **Opening one:** File › Import presets…, or dropping the file from the system's file manager on the
+  window. The presets go into
   `Presets/Imported/<collection's name>/`, never among the person's own; a single preset goes into
   `Presets/Imported/`. A folder that is there already is not written over: the next one gets a
   number.
