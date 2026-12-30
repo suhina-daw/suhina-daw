@@ -172,6 +172,13 @@ fn a_preset_says_its_name_its_author_and_a_tag() {
         one(&changed(|file| file[field] = 7.into()), field, "is not text");
     }
     one(&changed(|file| file["description"] = Value::Null), "description: ", "is not text");
+    for empty in ["", "  "] {
+        assert_eq!(
+            changed(|file| file["artist"] = empty.into()),
+            Vec::<String>::new(),
+            "an optional text may be empty"
+        );
+    }
     one(&changed(|file| drop(file.as_object_mut().unwrap().remove("tags"))), "tags: ", "at least one");
     one(&changed(|file| file["tags"] = json!([])), "tags: ", "at least one");
     one(&changed(|file| file["tags"] = "warm".into()), "tags: ", "not a list");
@@ -180,6 +187,13 @@ fn a_preset_says_its_name_its_author_and_a_tag() {
     one(&changed(|file| file["tags"] = json!(["Warm", "warm "])), "tags: ", "twice");
     for name in ["../Mine", "con.warm", "Mine.", "a:b"] {
         one(&changed(|file| file["name"] = name.into()), "name: ", "");
+    }
+    for name in ["COM\u{b9}", "com\u{b2}", "COM\u{b3}", "LPT\u{b9}", "LPT\u{b2}", "lpt\u{b3}.x", "COM1", "nul"] {
+        one(&changed(|file| file["name"] = name.into()), "name: ", "cannot be a file's name");
+        assert!(crate::check_preset_name(name).is_err(), "{name}: not saved either");
+    }
+    for name in ["COM10", "LPT"] {
+        assert_eq!(changed(|file| file["name"] = name.into()), Vec::<String>::new(), "{name}");
     }
     for name in ["Reverb", "reverb "] {
         one(&changed(|file| file["name"] = name.into()), "name: ", "a device's own");
@@ -198,6 +212,15 @@ fn a_text_over_its_limit_is_refused() {
     }
     assert_eq!(changed(|file| file["tags"] = json!([long(32)])), Vec::<String>::new());
     one(&changed(|file| file["tags"] = json!([long(33)])), "tags: ", "over the limit");
+    // The reader cuts a text before it takes the spaces off, so what is only spaces up to there is lost.
+    for (field, text) in [("author", format!("{}Aino", " ".repeat(128))), ("artist", " ".repeat(65))] {
+        one(&changed(|file| file[field] = text.into()), field, "over the limit");
+    }
+    one(&changed(|file| file["tags"] = json!([format!("{}warm", " ".repeat(64))])), "tags: ", "over the limit");
+    let mut file = good("utility");
+    (file["author"], file["tags"]) = (long(64).into(), json!([long(32)]));
+    let read = crate::PresetDetails::read(&file);
+    assert_eq!((read.author, read.tags), (long(64), vec![long(32)]), "what passes is kept");
     let tags = |count: usize| Value::from((0..count).map(|n| n.to_string()).collect::<Vec<_>>());
     assert_eq!(changed(|file| file["tags"] = tags(8)), Vec::<String>::new());
     one(&changed(|file| file["tags"] = tags(9)), "tags: ", "over the limit of 8");
@@ -217,13 +240,27 @@ fn a_path_or_a_web_address_in_a_text_is_refused_and_honest_text_is_not() {
             let faults = changed(|file| set(file, address));
             assert!(faults.len() == 1 && faults[0].contains("web address"), "{address}: {faults:?}");
         }
-        for path in ["C:\\Users\\me", "d:/sounds", "\\\\server\\share", "/home/me/a.wav", "~/a.wav", "../a", "x/../y"] {
+        for path in [
+            "C:\\Users\\me",
+            "d:/sounds",
+            "\\\\server\\share",
+            "/home/me/a.wav",
+            "~/a.wav",
+            "../a",
+            "x/../y",
+            "/take.wav",
+            "(/take.wav)",
+        ] {
             let faults = changed(|file| set(file, path));
             assert!(faults.len() == 1 && faults[0].contains("file's path"), "{path}: {faults:?}");
         }
         for honest in [
             "mid/side",
             "24/7",
+            "kick /snare",
+            "/pad.",
+            "1 /1.5",
+            "</b>",
             "and/or/both",
             "1/4",
             "w/ delay",
@@ -259,6 +296,11 @@ fn a_control_or_hidden_character_is_refused_in_every_text() {
             one(&changed(|file| file[field] = format!("a{hidden}b").into()), field, "hidden character");
         }
         one(&changed(|file| file["tags"] = json!([format!("a{hidden}b")])), "tags: ", "hidden character");
+        // On its own too, where trimming would leave nothing to look at.
+        for field in ["name", "author", "artist", "description"] {
+            one(&changed(|file| file[field] = hidden.to_string().into()), field, "hidden character");
+        }
+        one(&changed(|file| file["tags"] = json!([hidden.to_string()])), "tags: ", "hidden character");
     }
 }
 

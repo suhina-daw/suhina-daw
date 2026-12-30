@@ -17,6 +17,8 @@ const USAGE: &str = "usage: suhina-cli preset check [--no-file-limit] <file or f
        suhina-cli preset [--library <folder>] <command> ['<parameters as JSON>']";
 /// The ending of the files a folder is searched for.
 const ENDING: &str = ".preset.suhina";
+/// What is said of a link: it could lead out of what was sent.
+const LINK: &str = "is a link, not a preset file";
 
 /// `preset <command>`, such as `collection.list`: runs one of the commands that change or read the
 /// person's presets on their library, as the window does, and prints its answer as JSON. `None`
@@ -108,7 +110,9 @@ fn check(args: &[String]) -> Result<(usize, Vec<String>), String> {
     for path in given {
         let shown = printable(&path.to_string_lossy());
         let before = found.files.len() + found.faults.len();
-        if path.is_dir() {
+        if path.is_symlink() {
+            found.faults.push(line(path, "file", LINK));
+        } else if path.is_dir() {
             found.search(path, limit);
             if found.files.len() + found.faults.len() == before {
                 return Err(format!("{shown}: no {ENDING} file in this folder"));
@@ -164,10 +168,11 @@ impl Found {
                 let path = entry.path();
                 // The entry's own kind: a link is neither a file nor a folder here.
                 match entry.file_type() {
+                    Ok(kind) if kind.is_symlink() => self.faults.push(line(&path, "file", LINK)),
                     Ok(kind) if kind.is_dir() => inside.push(path),
                     _ if !entry.file_name().to_string_lossy().ends_with(ENDING) => {}
                     Ok(kind) if kind.is_file() => self.files.push(path),
-                    Ok(_) => self.faults.push(line(&path, "file", "is a link, not a preset file")),
+                    Ok(_) => self.faults.push(line(&path, "file", "is not a file")),
                     Err(e) => self.faults.push(line(&path, "file", &e.to_string())),
                 }
                 if limit.is_some_and(|limit| self.files.len() > limit) {

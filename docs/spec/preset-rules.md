@@ -32,8 +32,8 @@ suhina-cli preset check <file or folder>...
 - It exits with 0 when every file passes, 1 when one has a fault and 2 when it is used wrong: no
   file given, one that does not exist, an unknown option, or a folder with no preset in it.
 - A folder is searched with the folders in it for files that end in `.preset.suhina`. Other files
-  are passed over, and a link is a fault. A file given by its own path is checked whatever it is
-  called.
+  are passed over. A link is a fault, whatever it is called and also when it is given itself. A file
+  given by its own path is checked whatever it is called.
 - More than 20 files at once are refused, since that is the most one submission holds.
   `--no-file-limit` lifts this, for a folder of presets that are already in, such as `presets/`.
 
@@ -56,14 +56,15 @@ number (`\u{202e}`).
   are not shared yet. A modal profile, which is inside the preset, passes.
 - **Texts:** a missing name or author, no tag, the same tag twice, a text over its limit, and in any
   text a control or hidden character, a web address or a file's path. A slash alone is not a path,
-  so the tag "mid/side" passes. The name must also be good for a file's name on every system and
-  have a letter from a to z or a digit, which its key is made of. It is not a device's own name in
-  any letter case, since the two would look the same in a list; the website takes the names from the
-  rules file's devices.
+  so the tag "mid/side" and the word "/pad" pass, and "/take.wav" does not. The name must also be
+  good for a file's name on every system and have a letter from a to z or a digit, which its key is
+  made of. It is not a device's own name in any letter case, since the two would look the same in a
+  list; the website takes the names from the rules file's devices.
 
-Lengths are counted in Unicode characters. The hidden characters are listed by number in
-`HIDDEN_RANGES`, the same list as the website's, because each program's own Unicode tables differ. It
-holds every character that saving a preset takes out of its texts, and more, such as private-use ones.
+Lengths are counted in Unicode characters, with any spaces at the ends. The hidden characters are
+listed by number in `HIDDEN_RANGES`, the same list as the website's, because each program's own
+Unicode tables differ. It holds every character that saving a preset takes out of its texts, and
+more, such as private-use ones.
 
 The check does not look at a file's own name or its place, and does not render it. The build and
 the stock presets' test do that for the files in `presets/`.
