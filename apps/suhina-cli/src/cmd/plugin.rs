@@ -259,7 +259,7 @@ pub(crate) fn plugin_spec(library: &mut suhina_plugins::library::Library, name: 
     if ["clap:", "vst3:", "vst2:", "au:", "au3:", "test:"].iter().any(|p| name.starts_with(p)) {
         return Ok(name.to_string());
     }
-    let found = library.catalog().find(name).ok_or_else(|| {
+    let found = library.catalog().for_insert(name).ok_or_else(|| {
         format!("no plug-in {name:?} in the catalog; `suhina-cli plugins scan` looks for installed ones")
     })?;
     eprintln!("{} by {} ({})", found.name, found.vendor, found.path.display());

@@ -286,9 +286,7 @@ impl App {
 
     pub(super) fn settings_contents(&mut self, ui: &mut Ui, panel: Rect) -> bool {
         if self.plugins.manager.open {
-            if !self.plugins_read {
-                self.read_plugins();
-            }
+            self.read_plugin_manager();
             // The column widths as last dragged, from the UI settings.
             if !self.plugins.manager.widths_read {
                 self.plugins.manager.widths = self.settings.plugin_manager_columns.clone();
@@ -328,9 +326,6 @@ impl App {
 
     /// The Settings page, applying each change as it is made.
     pub(super) fn settings_page(&mut self, ui: &mut Ui) -> bool {
-        if !self.plugins_read {
-            self.read_plugins();
-        }
         let themes = self.themes.view(&self.settings.theme);
         self.about.projects_default = self.default_folders.0.display().to_string();
         self.about.templates_default = self.default_folders.1.display().to_string();
@@ -374,6 +369,9 @@ impl App {
         let sources = Sources {
             about: &self.about,
             plugins: &mut self.plugins,
+            read_plugins: &mut |plugins, section| {
+                Self::read_plugin_section(&mut self.projects, &mut self.status, plugins, section);
+            },
             themes: &themes,
             keymap: &mut self.keymap,
             tag_limit,
@@ -447,6 +445,7 @@ impl App {
             self.projects.set_implicit_tones(self.settings.implicit_tones);
             motion::set_enabled(ui.ctx(), self.settings.animations);
             crate::kit::widgets::set_drag_hides_pointer(ui.ctx(), self.settings.drag_hides_pointer);
+            self.settings.arrow_steps.install(ui.ctx());
             self.arrangement.headers_left = headers_left(self.settings.track_headers);
             self.arrangement.returns_hidden = self.settings.view.returns_hidden;
             self.arrangement.waveform_zoom = self.settings.view.waveform_zoom as f32 / 100.0;

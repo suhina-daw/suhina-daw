@@ -59,7 +59,7 @@ fn canonical_profile_and_both_source_scopes_round_trip() {
 #[test]
 fn unknown_or_malformed_state_never_turns_into_a_default_instrument() {
     for (pointer, bad) in [
-        ("/version", json!(3)),
+        ("/version", json!(suhina_device_registry::PRESET_VERSION + 1)),
         ("/version", json!(1)),
         ("/params/model_revision", json!(1)),
         ("/params/model_revision", json!(99)),

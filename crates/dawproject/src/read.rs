@@ -631,7 +631,7 @@ impl<'c> Reader<'c> {
                     self.warn(format!("device {name}: VST2 plug-in without a decimal id skipped"));
                     return None;
                 };
-                DeviceKind::Vst2 { id }
+                DeviceKind::Vst2 { id, inputs: None }
             }
             "Vst3Plugin" => {
                 let Some(id) = node.attribute("deviceID").map(vst3_id).filter(|id| id.len() == 32) else {

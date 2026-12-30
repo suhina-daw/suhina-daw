@@ -54,7 +54,7 @@ mod sweep;
 
 pub use doorbell::{Watch, a_wait_failed, wait_any};
 pub use events::{Event, EventKind, MAX_EVENTS};
-pub use keyboard::{keys_to_engine, pointer_on_screen, set_keys_to_engine, take_keyboard_back};
+pub use keyboard::{editor_window_at, keys_to_engine, pointer_on_screen, set_keys_to_engine, take_keyboard_back};
 pub use source::{AudioSource, MAX_SOURCE_FRAMES};
 pub use sweep::sweep_leftovers;
 

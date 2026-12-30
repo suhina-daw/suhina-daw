@@ -6,7 +6,6 @@ exclude = [
     "third_party/cpal",
     "third_party/nam-rs",
     "third_party/viola-ex-machina-synth",
-    "third_party/zbus",
 ]
 
 [patch.crates-io]
@@ -15,8 +14,6 @@ cpal = { path = "third_party/cpal" }
 asio-sys = { path = "third_party/asio-sys" }
 # The fast tanh and sigmoid NeuralAmpModelerCore uses (third_party/nam-rs/VENDORED.md).
 nam-rs = { path = "third_party/nam-rs" }
-# D-Bus header extensions (RUSTSEC-2026-0724). Remove with the zbus 6 migration (#616).
-zbus = { path = "third_party/zbus" }
 
 [workspace.package]
 version = "0.0.1"

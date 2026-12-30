@@ -59,3 +59,47 @@ pub fn pointer_on_screen() -> Option<(i32, i32)> {
     #[cfg(not(windows))]
     None
 }
+
+/// Also recognize native windows created by the plug-in itself, including popups with
+/// no parent and a class name chosen by the vendor. Only query the process at the hit.
+pub fn editor_window_at(point: (i32, i32), is_host: impl FnOnce(u32) -> bool) -> bool {
+    #[cfg(not(windows))]
+    let _ = (point, is_host);
+    #[cfg(windows)]
+    {
+        let (x, y) = point;
+        use windows_sys::Win32::{
+            Foundation::POINT,
+            UI::WindowsAndMessaging::{
+                GA_PARENT, GetAncestor, GetClassNameW, GetWindowThreadProcessId, WindowFromPoint,
+            },
+        };
+        // SAFETY: a point passed by value. The opaque handle is used only by window queries.
+        // Follow child controls to the host editor, stopping at its top-level window.
+        let mut window = unsafe { WindowFromPoint(POINT { x, y }) };
+        if !window.is_null() {
+            let mut pid = 0;
+            // SAFETY: the handle is opaque and the PID output is a writable local.
+            unsafe { GetWindowThreadProcessId(window, &mut pid) };
+            if pid != 0 && pid != std::process::id() && is_host(pid) {
+                return true;
+            }
+        }
+        for _ in 0..32 {
+            if window.is_null() {
+                break;
+            }
+            let mut name = [0u16; 128];
+            // SAFETY: writable buffer with the stated length. Invalid handles yield zero.
+            let count = unsafe { GetClassNameW(window, name.as_mut_ptr(), 128) };
+            if count > 0
+                && name.get(..count as usize).is_some_and(|s| s.iter().copied().eq("SuhinaPluginEditor".encode_utf16()))
+            {
+                return true;
+            }
+            // SAFETY: GA_PARENT excludes owners. No returned handle is dereferenced.
+            window = unsafe { GetAncestor(window, GA_PARENT) };
+        }
+    }
+    false
+}

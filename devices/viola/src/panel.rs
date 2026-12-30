@@ -247,15 +247,9 @@ fn compact() -> DeviceUi {
         "articulation",
         "Articulation",
         [176.0, row, 104.0, 20.0],
-        "Detache, Martele, Spiccato, Tremolo or Retake stroke style",
+        "Arco, Martele, Spiccato or Tremolo stroke style",
     );
-    menu(
-        &mut ui,
-        "harmonic",
-        "Harmonic",
-        [288.0, row, 96.0, 20.0],
-        "Natural or artificial harmonic node state (octave, twelfth or fifteenth)",
-    );
+    toggle(&mut ui, "harmonic", "Harmonic", [288.0, row, 96.0, 20.0], "Emphasize every fourth partial");
     let row = 112.0;
     menu(
         &mut ui,
@@ -344,17 +338,11 @@ fn expanded() -> DeviceUi {
         "articulation",
         "Articulation",
         [180.0, row, 110.0, 24.0],
-        "Detache, Martele, Spiccato, Tremolo or Retake stroke style",
+        "Arco, Martele, Spiccato or Tremolo stroke style",
     );
     graphic(&mut ui, "Expression value", [298.0, row, 122.0, 24.0], expression_display(122.0, 24.0));
     let row = 172.0;
-    menu(
-        &mut ui,
-        "harmonic",
-        "Harmonic",
-        [8.0, row, 112.0, 24.0],
-        "Natural or artificial harmonic node state (octave, twelfth or fifteenth)",
-    );
+    toggle(&mut ui, "harmonic", "Harmonic", [8.0, row, 112.0, 24.0], "Emphasize every fourth partial");
     menu(
         &mut ui,
         "expression_cc",

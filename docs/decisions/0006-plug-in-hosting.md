@@ -4,7 +4,7 @@ read_when: plug-in, plugin host, CLAP, VST3, VST2, sandbox, out of process, IPC,
 type: decision
 status: accepted
 built: yes
-last_verified: 2026-12-09
+last_verified: 2026-12-29
 covers:
   - crates/ipc/**
   - crates/plugins/**
@@ -115,8 +115,10 @@ workspace forbids.
 7. **Formats.** CLAP first, through `clack-host`, then VST3, through the `vst3` bindings, on the
    same boundary. Audio Units on macOS are hosted on the same boundary as
    [ADR 0041](0041-audio-unit-hosting.md) decides, through `objc2-audio-toolbox`. The link goes
-   through a plug-in's main audio ports by one channel rule, every other port gets silent buffers
-   with the channels it declared, and CLAP and VST3 have a test plug-in built into the host
+   through a plug-in's main audio ports by [one channel rule, including the stereo average
+   `(L + R) / 2` for a mono main input](../spec/plugin-hosting.md#formats). A
+   [sidechain](../spec/sidechain.md#plug-in-buses) carries its own signal. Other ports get silent
+   buffers with the channels they declared. CLAP and VST3 have a test plug-in built into the host
    (`test:clap`, `test:vst3`) so the whole path is tested without a plug-in installed.
    *Amended 2026-12-04, see Amendment: Audio Unit hosting.*
 8. **VST2: through a VST3 that declares it replaces it, else the plug-in itself.** A project

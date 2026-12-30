@@ -617,7 +617,6 @@ pub struct App {
     waveforms: std::sync::Arc<crate::kit::waveform::Waveforms>,
     /// The plug-in library as Settings shows it, and a scan running in the background.
     plugins: PluginsView,
-    plugins_read: bool,
     scan: Option<RunningScan>,
     rendering_ara: Option<RenderingAra>,
     ara_cache: ara_cache::Cache,
@@ -1023,7 +1022,6 @@ impl App {
             touched_lanes: Vec::new(),
             waveforms: std::sync::Arc::default(),
             plugins: PluginsView::default(),
-            plugins_read: false,
             scan: None,
             rendering_ara: None,
             ara_cache: ara_cache::Cache::default(),
@@ -1971,6 +1969,7 @@ impl App {
         self.projects.set_implicit_tones(settings.implicit_tones);
         motion::set_enabled(ctx, settings.animations);
         crate::kit::widgets::set_drag_hides_pointer(ctx, settings.drag_hides_pointer);
+        settings.arrow_steps.install(ctx);
         self.arrangement.headers_left = headers_left(settings.track_headers);
         self.arrangement.returns_hidden = settings.view.returns_hidden;
         self.arrangement.waveform_zoom = settings.view.waveform_zoom as f32 / 100.0;
@@ -4216,6 +4215,7 @@ impl App {
         suhina_plugins::trace::timed("sample map analysis poll", || self.projects.poll_sound_map());
         self.frame_trace.mark("sample map analysis");
         let dropped = self.dropped_files(ui);
+        let manual = self.map_window.drag.is_none() && drops::manual_handoff(ui, self.browser.drag.as_deref());
         let device_keyboard = crate::detail::device_canvas::owns_keyboard(ui.ctx());
         if !self.color_window_owns_keyboard(ui.ctx()) && !device_keyboard {
             keys_for_shortcuts(ui.ctx());
@@ -4458,6 +4458,7 @@ impl App {
             (false, false) => Some((dropped, true)),
             (false, true) => Some((self.hovered_files(ui), false)).filter(|(items, _)| !items.is_empty()),
         };
+        let over_editor;
         // No files from the system over the window: the next drag starts with the keys as they are.
         if system.is_none() {
             self.system_separate = None;
@@ -4496,6 +4497,24 @@ impl App {
                 });
             }
             self.frame_trace.mark("browser");
+            // Include a drag begun this frame. Suppress lane probes as well as dispatch.
+            over_editor = (self.browser.drag.is_some() || system.is_some())
+                && self.window.is_some()
+                && if self.browser.drag.is_some() {
+                    drops::browser_over_editor(
+                        ui,
+                        self.map_window.drag,
+                        suhina_plugins::over_plugin_editor,
+                        suhina_plugins::plugin_editor_at,
+                    )
+                } else {
+                    drops::system_over_editor(
+                        ui,
+                        system.as_ref().is_some_and(|(_, dropped)| *dropped),
+                        suhina_plugins::over_plugin_editor,
+                        suhina_plugins::plugin_editor_at,
+                    )
+                };
             self.detail_drop = None;
             self.sample_drops.clear();
             self.pad_drops.clear();
@@ -4616,7 +4635,11 @@ impl App {
             self.begin_clip_carry(ui.ctx());
             // A drag from the browser, or files from the system: the views say what is under the
             // pointer.
-            let dragged = self.browser.drag.clone().or_else(|| system.as_ref().map(|(items, _)| items.clone()));
+            let dragged = if over_editor {
+                None
+            } else {
+                self.browser.drag.clone().or_else(|| system.as_ref().map(|(items, _)| items.clone()))
+            };
             let dropped = dragged.as_deref().map(|items| self.carried_files(items)).unwrap_or_default();
             // The tracks a drop turns to its first file's kind, for the files to be drawn there.
             let empty_tracks = if dropped.is_empty() {
@@ -5037,11 +5060,11 @@ impl App {
                 .unwrap_or_default();
             drop_overlay(ui, view_area);
         }
-        self.browser_drag(ui);
+        self.browser_drag(ui, over_editor, manual);
         self.tag_drag(ui);
         self.device_drag(ui);
         if let Some((items, dropped)) = system {
-            self.system_drag(ui, items, dropped);
+            self.system_drag(ui, items, dropped, over_editor);
         }
         self.frame_trace.mark("views");
         self.sync_pad_controller(ui.ctx(), true);

@@ -282,7 +282,7 @@ fn imported_gain(name: &str) -> Device {
         enabled: true,
     };
     let ids = format!("0\t{name}\t{:016x}\n", lane.fingerprint());
-    let mut device = Device::new("Gain", DeviceKind::Vst2 { id: 0x4761_696E });
+    let mut device = Device::new("Gain", DeviceKind::Vst2 { id: 0x4761_696E, inputs: None });
     device.params = vec![DeviceParam::new("0", 0.25)];
     device.automation = vec![lane];
     device.extensions.0.push(Extension { format: "als".into(), key: "ParameterIds".into(), data: ids.into_bytes() });

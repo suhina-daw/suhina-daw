@@ -141,6 +141,7 @@ fn settings_survive_a_round_trip() {
         bent_width: 100,
         animations: false,
         drag_hides_pointer: false,
+        arrow_steps: crate::kit::widgets::ArrowSteps { whole: 10, whole_shift: 2, tenths: 5, tenths_shift: 2 },
         setting_descriptions: crate::settings::Descriptions::Icon,
         track_headers: Some(Side::Left),
         graphics: Graphics::OpenGl,
@@ -231,6 +232,19 @@ fn settings_survive_a_round_trip() {
     };
     assert_eq!(Settings::from_text(&settings.to_text()), (settings, Vec::new()));
     assert_eq!(Settings::from_text(&Settings::default().to_text()).0, Settings::default());
+}
+
+#[test]
+fn arrow_steps_keep_their_defaults_for_missing_or_invalid_values() {
+    let defaults = Settings::default().arrow_steps;
+    assert_eq!((defaults.whole, defaults.whole_shift, defaults.tenths, defaults.tenths_shift), (5, 1, 10, 1));
+    let (old, warnings) = Settings::from_text("animations = off");
+    assert_eq!(old.arrow_steps, defaults);
+    assert!(warnings.is_empty());
+    let bad = "arrow_whole = 0.1\narrow_whole_shift = 0\narrow_percent = NaN\narrow_percent_shift = -1";
+    let (settings, warnings) = Settings::from_text(bad);
+    assert_eq!(settings.arrow_steps, defaults);
+    assert_eq!(warnings.len(), 4);
 }
 
 #[test]

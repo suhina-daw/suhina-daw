@@ -3,7 +3,7 @@ description: The plug-in manager and the plug-in folders: every plug-in and ever
 read_when: plug-in manager, which plug-in opens a preset, plugin.setPresetPlugin, owned plug-ins, mark as owned, plugin.setOwned, manage plug-ins, switch a plug-in off, disable plug-in, blocklist, plug-in folders, VST2 folder, folder format, scan again, failed plug-ins, incompatible architecture, Intel plug-in on Apple silicon, plugin.setEnabled, plugin.setFolderEnabled, plugin.scanFile, Audio Unit, AU, AUv3
 type: spec
 status: current
-last_verified: 2026-12-25
+last_verified: 2026-12-30
 covers:
   - crates/ui/src/settings/plugin_manager.rs
   - crates/ui/src/settings/plugin_manager_tests.rs
@@ -23,6 +23,11 @@ takes the Settings dialog's place, larger than it where the window has room, unt
 agent and `suhina-cli plugins` do the same. Every color, font and surface in it comes from the
 current theme: switching the theme changes the manager with the rest of the app.
 
+Settings reads the scan counts and folders when their sections appear, including in search
+results and in a separate Settings window. Only the manager requests the full list and its
+preset choices. After a scan, the next view of each section shows the current folders, counts
+or rows. Switching a plug-in off or on refreshes both the count and the manager's choices.
+
 ## Layout
 
 - **Top bar:** the title and how many plug-ins were found on the left; **Scan for new** (drawn
@@ -39,7 +44,8 @@ current theme: switching the theme changes the manager with the rest of the app.
   found). A type or a vendor leaves the files out, since they have neither. At the bottom
   **Scan locations**, which
   shows the folders scans look in in the table's place (below), and **Reset filters**, which
-  shows every row again (the search too). The
+  shows every row again (the search too); both keep their place, and the lines above them scroll
+  where the window is too short for all. The
   counts beside the shelves follow the type, format and vendor filters and the search, so a
   shelf never says more rows than it shows.
 - **In the middle:** the search field; under it, when files failed or are built for another
@@ -86,7 +92,7 @@ one table (a file that loads and holds no plug-ins is not in it):
 | Column | What it shows |
 |---|---|
 | (checkbox) | A plug-in's switch: on (the default) or switched off; greyed out while a scan runs, since the scan's result replaces the list. Files have none. The heading's checkbox picks every row shown, or none. |
-| **Name** | The plug-in's name; for a file's row, the file's name. |
+| **Name** | The reported name, with `(Stereo)` and `(Mono)` to distinguish a matching pair of builds ([plug-in hosting](plugin-hosting.md) › Scanning); for a file's row, the file's name. |
 | **Vendor**, **Type**, **Version** | From the scan; the type is *Instrument* or *Effect*. |
 | **Format** | VST3, CLAP, VST2 (where the host's `vst2` feature is on) or, on macOS, AU; for a file, from its extension. |
 | **Status** | A mark and a word: *Ready*, *Disabled*, *Failed* or *Wrong architecture* (the two last with a warning mark, in the theme's recording and warning colors). |
@@ -179,9 +185,11 @@ A preset file can be for more than one installed plug-in: the `.fxp` files of a 
 installed both as VST2 and as VST3, or the presets of a plug-in with a later version beside it.
 The selected plug-in's panel then has a drop-down for each such type, **.fxp and .fxb presets open
 in**, listing those plug-ins with their formats. It decides which one a preset dropped on a track
-adds. The first in the list is the default: a VST3 before a VST2. A type only one plug-in opens has
-no drop-down, and a plug-in switched off is not offered; when the one chosen is switched off or
-gone, the default opens the presets again.
+adds. A saved choice takes priority. By default a VST3 comes before a VST2, except that a
+program of parameter values prefers VST2. When both VST2 builds of the same product open
+the same `.fxp` or `.fxb`, stereo comes before mono regardless of file order.
+The drop-down appears only when two or more enabled plug-ins can open the same type.
+If the chosen plug-in is disabled or missing, Suhina uses the default again.
 
 `plugin.setPresetPlugin { type, plugin }` sets it (`suhina-cli plugins preset-plugin <type>
 [<plug-in>]`), without `plugin` back to the default. `plugin.list` gives each plug-in's `presets`:

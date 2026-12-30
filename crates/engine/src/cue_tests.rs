@@ -40,6 +40,20 @@ fn master(volume: f64) -> Channel {
 }
 
 #[test]
+fn an_offline_cue_renders_the_whole_arrangement_even_when_looping() {
+    let mut p = cued(project(vec![note(1.0, 0.5, 69)], 2.0, vec![]));
+    p.transport.loop_enabled = true;
+    p.transport.loop_range = Some(LoopRange { start: 0.0, end: 0.5 });
+    let alone = render_offline(&p, SR, 512, suhina_device_registry::factory()).unwrap();
+    assert!(peak(&alone) > 0.1, "the note after the loop must be audible");
+    let (main, cue) = render_both(&p, 1.0, true);
+    for output in [main, cue] {
+        assert_eq!(output.len(), alone.len());
+        assert!(max_diff(&output, &alone) < 1e-6);
+    }
+}
+
+#[test]
 fn a_cued_track_is_heard_on_the_cue_and_the_main_mix_does_not_change() {
     let plain = project(vec![note(0.0, 1.0, 69)], 1.0, vec![]);
     let alone = render_offline(&plain, SR, 512, suhina_device_registry::factory()).unwrap();

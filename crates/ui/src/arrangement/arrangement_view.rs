@@ -591,18 +591,24 @@ fn show_lanes(
     };
     // Each return its own height (a row by default, its bottom edge dragged to change it), the
     // main track a row.
-    let fixed_height =
-        returns.iter().map(|l| state.return_height(l.track) + 1.0 + state.below(l.track, timeline)).sum::<f32>()
-            + if main_volume_db.is_some() {
-                state.main_height + 1.0 + state.automation.height(TrackId::MAIN, &timeline.automation)
-            } else {
-                0.0
-            };
+    let returns_height =
+        returns.iter().map(|l| state.return_height(l.track) + 1.0 + state.below(l.track, timeline)).sum::<f32>();
+    let main_rows = if main_volume_db.is_some() {
+        state.main_height + 1.0 + state.automation.height(TrackId::MAIN, &timeline.automation)
+    } else {
+        0.0
+    };
+    let fixed_height = returns_height + main_rows;
     // They take at most half the room under the rulers, so the track lanes never vanish under
     // them in a short view.
     let room = (area.bottom() - marker_row.bottom() - 1.0).max(0.0);
     let fixed_top = (area.bottom() - fixed_height.min(room / 2.0)).max(marker_row.bottom() + 1.0);
     let fixed = Rect::from_min_max(Pos2::new(area.left(), fixed_top), area.max);
+    // Main keeps the bottom of them; the returns have the room above it and scroll there when it is
+    // too short for them all, so no lane lies over another one (#1798).
+    let returns_bottom = (fixed.bottom() - main_rows).max(fixed.top());
+    let returns_area = Rect::from_min_max(fixed.min, Pos2::new(fixed.right(), returns_bottom));
+    let returns_past = (returns_height - returns_area.height()).max(0.0);
     let lanes_area =
         Rect::from_min_max(Pos2::new(area.left(), marker_row.bottom() + 1.0), Pos2::new(area.right(), fixed_top - 1.0));
     let bar_beats = if timeline.bar_beats > 0.0 { timeline.bar_beats } else { 4.0 };
@@ -671,8 +677,14 @@ fn show_lanes(
             let steps = if wheel.y == 0.0 { wheel.x } else { wheel.y };
             let factor = (steps * LANE_ZOOM_PER_POINT).exp();
             if steps != 0.0 && pointer.y > fixed.top() {
-                // Over the returns and the main track, which do not scroll: their own rows.
-                state.zoom_fixed(&returns, timeline, factor, pointer.y - fixed.top(), lanes_area.height());
+                // Over the returns and the main track, which the tracks' scroll leaves alone: their
+                // own rows.
+                let offset = if pointer.y < returns_area.bottom() {
+                    pointer.y - returns_area.top() + state.returns_scroll
+                } else {
+                    pointer.y - returns_area.bottom() + returns_height
+                };
+                state.zoom_fixed(&returns, timeline, factor, offset, lanes_area.height());
             } else if steps != 0.0 && pointer.y > lanes_area.top() {
                 let lanes: Vec<&Lane> = drawn.iter().filter_map(|d| timeline.lanes.get(d.lane)).collect();
                 // A row made taller past the bottom keeps its bottom in view, and its top first.
@@ -688,9 +700,14 @@ fn show_lanes(
             if !ruler_zoom && time.contains(pointer) {
                 state.scroll.x -= wheel.x;
             }
-            state.scroll.y -= wheel.y;
+            if returns_past > 0.5 && returns_area.y_range().contains(pointer.y) {
+                state.returns_scroll -= wheel.y;
+            } else {
+                state.scroll.y -= wheel.y;
+            }
         }
     }
+    state.returns_scroll = state.returns_scroll.clamp(0.0, returns_past);
     // Free movement with the middle button held: the timeline follows the pointer both ways.
     let (middle_pressed, middle_down, delta) = ui.input(|i| {
         (
@@ -1323,7 +1340,7 @@ fn show_lanes(
     }
     // Where the lanes end, scrolled as they are: how far a drag past the bottom may scroll.
     let lanes_end = y;
-    let mut y = fixed.top();
+    let mut y = returns_area.top() - state.returns_scroll;
     for lane in &returns {
         let height = state.return_height(lane.track);
         let lane_time = Rect::from_x_y_ranges(time.x_range(), egui::Rangef::new(y, y + height));
@@ -1333,7 +1350,7 @@ fn show_lanes(
             track: lane.track,
             clips: lane.track,
             time: lane_time,
-            clip: lane_time.intersect(fixed),
+            clip: lane_time.intersect(returns_area),
             span,
             folded: None,
         });
@@ -1908,6 +1925,7 @@ fn show_lanes(
     // Fixed rows: return tracks, then the main track, each a name and a volume.
     painter.hline(area.x_range(), fixed.top() - 0.5, theme::hairline(band_line));
     let fixed_painter = painter.with_clip_rect(fixed);
+    let returns_painter = painter.with_clip_rect(returns_area);
     for lane in &returns {
         let Some(row) = row_of(lane.track) else { continue };
         for clip in &lane.clips {
@@ -1933,9 +1951,9 @@ fn show_lanes(
         let header = Rect::from_x_y_ranges(headers, row.time.y_range());
         let nest = Nest { places: &places, groups: &groups };
         let order = HeaderOrder { children: 0, tracks: &[] };
-        track_header(ui, &fixed_painter, header, fixed, lane, 0, &nest, &order, timeline, state, actions);
+        track_header(ui, &returns_painter, header, returns_area, lane, 0, &nest, &order, timeline, state, actions);
         // Its automation lanes, under it, as a track's.
-        let fixed_geometry = automation::Geometry { visible: fixed, ..geometry };
+        let returns_geometry = automation::Geometry { visible: returns_area, ..geometry };
         let lanes = automation::TrackLanes {
             track: lane.track,
             name: &lane.name,
@@ -1944,15 +1962,15 @@ fn show_lanes(
         };
         automation::show(
             ui,
-            &fixed_painter,
-            &fixed_geometry,
+            &returns_painter,
+            &returns_geometry,
             &lanes,
             &timeline.automation,
             &mut state.automation,
             &mut state.gesture,
             actions,
         );
-        fixed_painter.hline(area.x_range(), row.time.bottom() + 0.5, theme::hairline(row_line));
+        returns_painter.hline(area.x_range(), row.time.bottom() + 0.5, theme::hairline(row_line));
     }
     if let Some(db) = main_volume_db {
         // Main's lanes under its row, as a track's (#687): the row sits above them.

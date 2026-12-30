@@ -27,6 +27,9 @@ pub fn vertical_bar(ui: &mut Ui, area: Rect, id_salt: impl Hash + std::fmt::Debu
         return;
     }
     let mut child = ui.new_child(UiBuilder::new().max_rect(area).id_salt(id_salt));
+    // The list already clamps to this frame's bounds. When rows grow, egui's
+    // spring would pull the new offset back toward the previous frame's end.
+    child.spacing_mut().scroll.kinetic.rubber_band = false;
     let output = egui::ScrollArea::vertical()
         .id_salt("list-scroll-bar")
         .auto_shrink([false, false])
@@ -72,6 +75,24 @@ mod tests {
             },
             offset,
         )
+    }
+
+    #[test]
+    fn taller_rows_keep_the_new_offset_beyond_the_old_end() {
+        let mut h = Harness::builder().with_size(Vec2::splat(300.0)).build_ui_state(
+            |ui, (height, offset): &mut (f32, f32)| {
+                ui.spacing_mut().scroll.kinetic.rubber_band = true;
+                vertical_bar(ui, AREA, "resized", *height, offset);
+                assert!(ui.spacing().scroll.kinetic.rubber_band);
+            },
+            (400.0, 150.0),
+        );
+        h.run();
+        *h.state_mut() = (1600.0, 600.0);
+        h.step();
+        assert_eq!(h.state().1, 600.0);
+        h.run();
+        assert_eq!(h.state().1, 600.0);
     }
 
     fn bar(harness: &Harness<'static, f32>) -> Rect {

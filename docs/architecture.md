@@ -3,7 +3,7 @@ description: How the crates, threads and commands fit together, from a file to t
 read_when: adding a crate or feature, where does code go, threads, audio thread, data flow, layers, player, controller
 type: system
 status: current
-last_verified: 2026-12-28
+last_verified: 2026-12-30
 covers:
   - crates/style/
   - apps/suhina/src/theme_io.rs
@@ -292,7 +292,7 @@ Beside the crates:
   (`flatpak/`);
 - `third_party/`: vendored source, each folder with a `VENDORED.md`: the ASIO SDK's host part
   (`asiosdk`, GPL-3.0, built with `asio`), LAME 3.100's encoder (`lame`, LGPL, ADR 0029), `cpal`
-  0.18.2, `asio-sys` 0.4.0, `nam-rs` 0.4.0 and `zbus` 5.19.0 with local patches (`[patch.crates-io]` in
+  0.18.2, `asio-sys` 0.4.0 and `nam-rs` 0.4.0 with local patches (`[patch.crates-io]` in
   `Cargo.toml`), and the ARA headers (`ara-api`);
 - `scripts/`: research helpers (extracting and diffing `.als` files), `docs.py` (the docs
   index and checks), `release_notes.py` and `discord_post.py`, `agent_post.py` (an agent's issue

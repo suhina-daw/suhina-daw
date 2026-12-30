@@ -3,12 +3,13 @@ description: Instrument's compact stock panel and expanded editor of two layers 
 read_when: changing the Instrument panel, expanded instrument editor, or local SDK page navigation
 type: spec
 status: current
-last_verified: 2026-12-28
+last_verified: 2026-12-29
 covers:
   - devices/instrument/src/panel.rs
   - devices/instrument/src/editor.rs
   - devices/instrument/src/editor_bodies.rs
   - devices/instrument/src/editor_pages.rs
+  - crates/ui/src/app/instrument_editor_tests.rs
   - crates/ui/src/detail/device_canvas.rs
 ---
 
@@ -220,10 +221,13 @@ text: the layers' names, the body tabs and the choices, the chosen one underline
 brass. Its dials have machined faces of the editor's own (an ivory dome with a brushed
 sheen on an espresso rim), with brass value arcs. The look is the same with every theme: the canvases' own style sheet
 gives every control espresso ink and brass, and the drawings use colors of their own rather
-than the theme's palette, so a dark theme's light text never lands on the ivory. A window
-smaller than the editor shows it scaled down to fit.
+than the theme's palette, so a dark theme's light text never lands on the ivory. In the Body
+and Modes per voice menus, espresso text stays readable on the ivory background and the
+lighter brass hover highlight. The selected row has ivory text on dark brass.
+A window smaller than the editor shows it scaled down to fit.
 
-Tests validate every binding and hidden parameter, local-page bounds and malformed layouts,
+Tests check the contrast of ordinary, hovered and selected Body menu rows in Suhina Studio
+Dark, Blue and Light. They validate every binding and hidden parameter, local-page bounds and malformed layouts,
 keyboard/click navigation without project actions, parameter command parity, sample target
 handling, and representative compact/expanded pages in every built-in theme. An automated
 render and a rebuilt app support inspection without Computer Use. Listening is a separate

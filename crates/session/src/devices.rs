@@ -667,7 +667,7 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
         DeviceKind::Faust { path } => ("faust", Some(path.clone())),
         DeviceKind::Clap { id } => ("clap", Some(id.clone())),
         DeviceKind::Vst3 { id } => ("vst3", Some(id.clone())),
-        DeviceKind::Vst2 { id } => ("vst2", Some(id.to_string())),
+        DeviceKind::Vst2 { id, .. } => ("vst2", Some(id.to_string())),
         DeviceKind::Au { id } => ("au", Some(id.clone())),
         DeviceKind::Au3 { id } => ("au3", Some(id.clone())),
         DeviceKind::Group(_) => ("group", None),
@@ -4455,6 +4455,13 @@ fn own_preset_state(
     Ok(None)
 }
 
+impl Session {
+    /// Resolve a preset against the same catalog as device.add without loading the plug-in.
+    pub fn plugin_preset_is_instrument(&self, path: &std::path::Path) -> Result<bool, CommandError> {
+        plugin_of_preset(self, path).map(|(plugin, _)| crate::is_instrument(&plugin))
+    }
+}
+
 pub(crate) type PluginPreset = (suhina_plugins::scan::PluginInfo, Option<suhina_plugins::SavedState>);
 
 /// The installed plug-in that opens the preset file at `path`, and the state the file gives it
@@ -4537,8 +4544,7 @@ fn add_plugin_with(
     let env = session.plugins.env().ok_or("no plug-in catalog is open; plugin.scan looks for installed ones")?;
     let plugin = env
         .catalog
-        .find(name)
-        .or_else(|| env.catalog.plugins().find(|p| p.spec() == name))
+        .for_insert(name)
         .ok_or_else(|| format!("no plug-in {name:?} in the catalog; plugin.list lists them"))?
         .clone();
     if params["clip_host"] == true && !env.catalog.ara_enabled(&plugin.spec()) {
