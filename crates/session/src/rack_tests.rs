@@ -62,6 +62,29 @@ fn a_restart_leaves_the_old_process_s_hang_behind() {
 }
 
 #[test]
+fn declining_a_restart_keeps_the_cached_state_for_the_next_attempt() {
+    let mut rack = Rack::default();
+    let mut instance = Instance::new(PluginStatus::Loading, None, 1);
+    instance.last_state = Some(SavedState::from(vec![1]));
+    rack.instances.insert(7, instance);
+    let latest = SavedState { data: vec![2], controller: Some(vec![3]) };
+    rack.sender
+        .send(Started {
+            key: 7,
+            generation: 1,
+            result: Err(PluginError::LaunchCanceled.to_string()),
+            first_state: Some(latest.clone()),
+            listed: None,
+        })
+        .unwrap();
+    rack.receive(&mut Vec::new());
+    assert_eq!(rack.known_states().get(&7), Some(&latest));
+    rack.restart(7).unwrap();
+    assert_eq!(rack.kept.get(&7), Some(&latest));
+    assert!(!rack.rebinding.contains(&7));
+}
+
+#[test]
 fn forgetting_a_faust_spec_leaves_other_instances_alone() {
     let mut rack = Rack::default();
     let mut old = Instance::new(PluginStatus::Loading, None, 1);

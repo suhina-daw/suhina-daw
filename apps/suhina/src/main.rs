@@ -179,6 +179,18 @@ fn main() -> ExitCode {
     // One app per build: a second start hands its project to the first and exits.
     let repaint = std::sync::Arc::new(std::sync::OnceLock::new());
     let Ok(agents) = endpoints(&args, &repaint) else { return ExitCode::SUCCESS };
+    if cfg!(windows) {
+        suhina_plugins::set_host_retry_prompt(data_dir(), |host| {
+            rfd::MessageDialog::new()
+                .set_title("Suhina")
+                .set_description(format!(
+                    "The last plug-in host start was canceled. Allow Suhina to try starting {host} again?"
+                ))
+                .set_buttons(rfd::MessageButtons::OkCancel)
+                .show()
+                == rfd::MessageDialogResult::Ok
+        });
+    }
     // macOS sends the projects Finder opens as an Apple event, from launch on (ADR 0042 › 4).
     let finder_repaint = std::sync::Arc::clone(&repaint);
     suhina_mac_open::install(Box::new(move || {
@@ -937,8 +949,11 @@ impl Window {
         // The extension store rides when it is the settings folder's own: an independent
         // `SUHINA_EXTENSIONS` root keeps its place (the session refuses a caller's root then).
         let extensions_rides = std::env::var_os("SUHINA_EXTENSIONS").is_none();
-        let moved = data_folder::move_data(&from, &to, false, extensions_rides)
-            .and_then(|(backup, count)| data_folder::point(&default, pointer).map(|()| (backup, count)));
+        let moved = suhina_plugins::move_host_retry_folder(&to, || {
+            let moved = data_folder::move_data(&from, &to, false, extensions_rides)?;
+            data_folder::point(&default, pointer)?;
+            Ok::<_, String>(moved)
+        });
         match moved {
             Ok((backup, count)) => {
                 if let Ok(mut current) = MOVED_DATA_DIR.lock() {

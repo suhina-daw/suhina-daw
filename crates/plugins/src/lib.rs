@@ -36,6 +36,7 @@
 
 pub mod arch;
 pub mod bridge;
+mod host_retry;
 pub mod library;
 pub mod matching;
 pub mod offline;
@@ -48,6 +49,8 @@ pub mod surface;
 pub mod trace;
 pub mod vst2;
 pub mod vstpreset;
+
+pub use host_retry::{HOST_RETRY_MARKERS, move_host_retry_folder, set_host_retry_prompt};
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -104,6 +107,10 @@ const CANCEL_POLL: Duration = Duration::from_millis(10);
 
 #[derive(Debug)]
 pub enum PluginError {
+    /// Windows canceled creation of the host process (ERROR_CANCELLED).
+    LaunchCanceled,
+    /// Windows application control refused to create the process.
+    LaunchBlocked(PathBuf, std::io::Error),
     Io(std::io::Error),
     Ipc(IpcError),
     /// The host did not answer in time; the text says to what.
@@ -117,6 +124,8 @@ pub enum PluginError {
 impl fmt::Display for PluginError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::LaunchCanceled => write!(f, "Host start canceled. Choose Restart to try again."),
+            Self::LaunchBlocked(host, e) => write!(f, "Windows App Control blocked {} ({e})", host.display()),
             Self::Io(e) => write!(f, "plug-in host: {e}"),
             Self::Ipc(e) => write!(f, "plug-in host: {e}"),
             Self::Timeout(what) => write!(f, "plug-in host did not answer: {what}"),
@@ -619,7 +628,7 @@ impl EditorPlacer {
 
 impl HostProcess {
     /// Starts `launch.host` and says hello.
-    fn start(launch: &Launch, background: bool) -> Result<Self, PluginError> {
+    fn start(launch: &Launch, background: bool, permit: host_retry::Permit<'_>) -> Result<Self, PluginError> {
         let (address, name) = control_name()?;
         let listener = ListenerOptions::new().name(name).nonblocking(ListenerNonblockingMode::Accept).create_sync()?;
         let mut command = host_command(&launch.host);
@@ -633,7 +642,14 @@ impl HostProcess {
                 command.creation_flags(0x0800_0000 | BELOW_NORMAL_PRIORITY_CLASS);
             }
         }
-        let mut child = command.args(["--control", &address]).stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
+        let mut child = permit.spawn(|| {
+            command
+                .args(["--control", &address])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .map_err(|error| host_retry::spawn_error(&launch.host, error, cfg!(windows)))
+        })?;
         let began = Instant::now();
         crate::trace!("host process started");
         let deadline = Instant::now() + launch.timeout;
@@ -808,10 +824,10 @@ impl Group {
     }
 
     /// Ends the current process and starts a new one for the group.
-    fn spawn(&mut self, launch: &Launch) -> Result<(), PluginError> {
+    fn spawn(&mut self, launch: &Launch, permit: host_retry::Permit<'_>) -> Result<(), PluginError> {
         self.end();
         self.generation = next_generation();
-        let process = HostProcess::start(launch, self.background)?;
+        let process = HostProcess::start(launch, self.background, permit)?;
         self.report.id.store(process.child.id(), Ordering::Relaxed);
         self.process = Some(process);
         let hello = self.request(None, &Message::Hello { version: VERSION }, "hello", launch.timeout, |m| {
@@ -1014,10 +1030,17 @@ impl Group {
 
     /// Loads `instance` as `launch` says into the group's process, starting one if none runs.
     /// Returns the generation it was loaded into, its latency and its link.
-    fn load(&mut self, launch: &Launch, instance: u32) -> Result<(u64, u32, bool, Link), PluginError> {
+    fn load(
+        &mut self,
+        launch: &Launch,
+        instance: u32,
+        permit: host_retry::Permit<'_>,
+    ) -> Result<(u64, u32, bool, Link), PluginError> {
         let mut link = Link::create(launch.channels, launch.max_frames)?;
         if !self.alive() {
-            self.spawn(launch)?;
+            self.spawn(launch, permit)?;
+        } else {
+            drop(permit);
         }
         let load = Message::Load {
             instance,
@@ -1175,6 +1198,8 @@ pub struct Plugin {
     /// Shared with the retained audio half so a later crash restart uses its current rate.
     sample_rate: Arc<AtomicU64>,
     launch: Launch,
+    /// Only live VST instances may ask again on restart.
+    retry: Option<&'static host_retry::Retry>,
     group: Arc<Mutex<Group>>,
     /// The group's process as read without its lock ([`Plugin::host_process`]).
     report: Arc<HostReport>,
@@ -1203,31 +1228,44 @@ pub struct Plugin {
     last_health: Health,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum StartMode {
+    Live,
+    Normal,
+    Background,
+}
+
 impl Plugin {
     /// Loads the plug-in into a host process and returns both halves: into the running process
     /// of its group ([`Launch::group`]), or a new one when the group has none running or the
     /// instance has no group.
     pub fn start(launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
-        Self::start_with_priority(launch, false)
+        Self::start_in(launch, StartMode::Normal)
+    }
+
+    /// The live rack starts on a worker that can ask about a previously canceled Windows launch.
+    pub fn start_live(launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
+        Self::start_in(launch, StartMode::Live)
     }
 
     /// Never change a live group's priority or run speculative work on its editor thread.
     pub fn start_background(mut launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
         launch.group = None;
-        Self::start_with_priority(launch, true)
+        Self::start_in(launch, StartMode::Background)
     }
 
-    fn start_with_priority(mut launch: Launch, background: bool) -> Result<(Self, PluginAudio), PluginError> {
+    fn start_in(mut launch: Launch, mode: StartMode) -> Result<(Self, PluginAudio), PluginError> {
         check_sample_rate(launch.sample_rate)?;
         // A 32-bit plug-in runs in the 32-bit host beside this one, when it is there; its group
         // is then that host's ([`bridge`]).
         launch.host = bridge::host_for_spec(&launch.host, &launch.plugin);
+        let retry = if mode == StartMode::Live { host_retry::for_launch(&launch) } else { None };
         let group = group_for_launch(&launch);
         let instance = next_instance();
         let (generation, latency, edits_clips, link, edits, report) = {
-            let mut locked = lock(&group);
-            locked.background = background;
-            let (generation, latency, edits_clips, link) = locked.load(&launch, instance)?;
+            let (mut locked, permit) = host_retry::begin(&group, retry)?;
+            locked.background = mode == StartMode::Background;
+            let (generation, latency, edits_clips, link) = locked.load(&launch, instance, permit)?;
             (generation, latency, edits_clips, link, locked.edit_inbox(), Arc::clone(&locked.report))
         };
         let unanswered = Arc::new(AtomicU32::new(0));
@@ -1237,6 +1275,7 @@ impl Plugin {
         let plugin = Self {
             sample_rate: Arc::clone(&sample_rate),
             launch,
+            retry,
             group,
             report,
             instance,
@@ -1859,7 +1898,9 @@ impl Plugin {
         let own_hung = self.unanswered.load(Ordering::Relaxed) >= HUNG_AFTER;
         let shared = self.launch.group.is_some();
         let group = self.group.clone();
-        let mut locked = lock(&group);
+        // Confirm before taking down the old instance, but let other groups spawn during
+        // a slow ping or teardown. Check again immediately before loading the replacement.
+        let mut locked = host_retry::begin(&group, self.retry)?.0;
         let current = locked.generation == self.generation;
         let alive = locked.alive();
         if !shared || !alive || (current && (own_hung || !locked.ping(self.launch.timeout))) {
@@ -1886,7 +1927,8 @@ impl Plugin {
         // stays in the inbox, where no instance would ever take it.
         let _ = self.edit_watch().take_param_edits();
         let instance = next_instance();
-        let (generation, latency, edits_clips, link) = locked.load(&self.launch, instance)?;
+        let (mut locked, permit) = host_retry::reserve(&group, locked, self.retry)?;
+        let (generation, latency, edits_clips, link) = locked.load(&self.launch, instance, permit)?;
         self.edits = locked.edit_inbox();
         drop(locked);
         self.edits_clips = edits_clips;

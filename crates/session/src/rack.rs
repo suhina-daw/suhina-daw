@@ -294,7 +294,8 @@ struct Started {
     generation: u64,
     result: Result<(Plugin, PluginAudio, Option<String>), String>,
     /// Its state read just after it started, for later reads to be compared with (a plug-in may
-    /// report a state it was given in a form of its own); `None` when it did not answer.
+    /// report a state it was given in a form of its own). On a failed restart this carries the
+    /// control half's cached state for the next attempt, without recording a fresh read.
     first_state: Option<SavedState>,
     /// Its parameters listed just after it started, on the same thread, so the engine knows
     /// which hold their lanes' values without the control half being lent out for it later (#1205); `None`
@@ -2285,7 +2286,9 @@ impl Rack {
                 self.instances.insert(found.key, Instance::new(PluginStatus::Missing, None, 0));
                 continue;
             }
-            let state = self.kept.remove(&found.key).or_else(|| saved_state(device));
+            // Keep the cached state through another failed launch, even when the user declines
+            // several retries in a row.
+            let state = self.kept.get(&found.key).cloned().or_else(|| saved_state(device));
             // A clip host, or a device bound to its clips before (its state holds their edits),
             // gets its track's audio clips; any other plug-in is an insert, whatever it supports
             // (ADR 0033, amendment: an ARA plug-in in a chain is an insert).
@@ -2311,6 +2314,7 @@ impl Rack {
             let generation = self.next_generation;
             let mut instance = Instance::new(PluginStatus::Loading, Some(shown), generation);
             instance.spec = spec;
+            instance.last_state = self.kept.remove(&found.key);
             instance.parameter_identity_matches = parameter_identity;
             instance.imported_from = (!imported.is_empty()).then(|| catalog::parameter_ids_bytes(device).to_vec());
             instance.imported = imported;
@@ -2675,7 +2679,9 @@ impl Rack {
                 continue;
             }
             if let Some(state) = started.first_state {
-                self.edits.read(started.key, &state);
+                if started.result.is_ok() {
+                    self.edits.read(started.key, &state);
+                }
                 instance.last_state = Some(state);
             }
             if let Some(list) = started.listed {
@@ -2978,9 +2984,9 @@ impl Rack {
         }
         let Some(control) = instance.control.take() else {
             return match instance.status {
-                // It never started: start it again from scratch, as when the project opened.
+                // A failed restart may still have state newer than the saved project.
                 PluginStatus::Failed(_) | PluginStatus::Crashed(_) => {
-                    self.instances.remove(&key);
+                    self.restart_with_state(key);
                     Ok(())
                 }
                 PluginStatus::Loading => Err("the plug-in is still starting".into()),
@@ -2992,9 +2998,12 @@ impl Rack {
         let (sender, generation) = (self.sender.clone(), self.next_generation);
         let spawned = std::thread::Builder::new().name("suhina-plugin-restart".into()).spawn(move || {
             let mut control = control;
-            let mut result = control.restart().map(|audio| (control, audio, None)).map_err(|e| e.to_string());
+            let (mut result, first_state) = match control.restart() {
+                Ok(audio) => (Ok((control, audio, None)), None),
+                Err(e) => (Err(e.to_string()), control.last_state().cloned()),
+            };
             let listed = listed_after_start(&mut result);
-            let _gone = sender.send(Started { key, generation, result, first_state: None, listed });
+            let _gone = sender.send(Started { key, generation, result, first_state, listed });
         });
         spawned.map(|_| ()).map_err(|e| CommandError::new(format!("could not restart the plug-in: {e}")))
     }
@@ -3701,7 +3710,7 @@ fn spawn_start(sender: Sender<Started>, key: u64, generation: u64, launch: Launc
         launch.ara.as_ref().map_or(0, |a| a.regions.len())
     );
     let spawned = std::thread::Builder::new().name("suhina-plugin-start".into()).spawn(move || {
-        let mut result = start(launch, state, false, false).map_err(|e| e.to_string());
+        let mut result = start(launch, state, false, Plugin::start_live).map_err(|e| e.to_string());
         suhina_plugins::trace!("rack started key {key} generation {generation}: {:?}", result.as_ref().map(|_| ()));
         let first_state = result.as_mut().ok().and_then(|(plugin, _, _)| plugin.save_state().ok());
         let listed = listed_after_start(&mut result);
@@ -3728,9 +3737,9 @@ fn start(
     launch: Launch,
     state: Option<SavedState>,
     render: bool,
-    background: bool,
+    load: fn(Launch) -> Result<(Plugin, PluginAudio), PluginError>,
 ) -> Result<(Plugin, PluginAudio, Option<String>), PluginError> {
-    let (mut plugin, audio) = if background { Plugin::start_background(launch)? } else { Plugin::start(launch)? };
+    let (mut plugin, audio) = load(launch)?;
     let mut refused = None;
     if let Some(state) = state {
         match if render { plugin.load_render_state(state) } else { plugin.load_state(state) } {
@@ -3745,7 +3754,7 @@ fn start(
 /// Starts a plug-in in the background, asks it for its parameter list and stops it again, for
 /// mapping a frozen track's plug-in after a project reopen. Runs on the probe's own worker thread.
 fn probe_listing(launch: Launch, state: Option<SavedState>) -> Result<CachedListing, String> {
-    let (mut plugin, audio, _refused) = start(launch, state, false, true)
+    let (mut plugin, audio, _refused) = start(launch, state, false, Plugin::start_background)
         .map_err(|e| format!("the target plug-in could not start to list its parameters: {e}"))?;
     let list = plugin
         .params_within(LIST_TIMEOUT)

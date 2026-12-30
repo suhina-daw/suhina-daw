@@ -301,7 +301,8 @@ fn start_one(
         ara,
     };
     let rendering_ara = launch.ara.is_some();
-    let (control, audio, refused) = start(launch, state, rendering_ara, setup.cancel.is_some())?;
+    let load = if setup.cancel.is_some() { Plugin::start_background } else { Plugin::start };
+    let (control, audio, refused) = start(launch, state, rendering_ara, load)?;
     Ok(Some(OfflineDevice {
         control,
         audio,
