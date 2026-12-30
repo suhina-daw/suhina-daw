@@ -115,7 +115,7 @@ what is inside it).
 | Browser | Sample map | Sample map layout, Preview on map hover, Map sample length limit, Map labels |
 | Browser | Tags | Color tag limit |
 | Keys | Mouse and key behavior | The clip editor's workflow settings (click, right click, double-click, duplicate key); kept in `keymap.json` |
-| Keys | Arrow key steps | Whole numbers and Whole numbers with Shift (1, 2, 3, 5 or 10, defaults 5 and 1) for track pan and Utility’s Balance, Width and Bass Mono frequency. Mid/Side and Mid/Side with Shift (0.1, 0.2, 0.5, 1 or 5 percentage points, defaults 1 and 0.1). These four settings live in `settings.txt` and apply immediately. |
+| Keys | Arrow key steps | Whole numbers and Whole numbers with Shift (1, 2, 3, 5 or 10, defaults 5 and 1) for track pan and Utility’s Balance, Width and Bass Mono frequency. Decimals and Decimals with Shift (0.1, 0.2, 0.5, 1 or 5, defaults 1 and 0.1) for controls that step in tenths, including Utility’s Mid/Side percentage. These four settings live in `settings.txt` and apply immediately. |
 | Keys | Shortcuts | The preset, every action's keys, Reset all |
 | Appearance | Window | Window zoom, Animations, Hide pointer while dragging (On by default; a theme's `drag-pointer` wins for its controls), Menu bar in window, View switch (Text or Icons, Text by default) |
 | Appearance | Waveforms | Waveform scale |

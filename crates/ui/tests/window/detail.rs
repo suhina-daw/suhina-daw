@@ -35,7 +35,7 @@ fn utility_arrow_steps_use_displayed_units_and_follow_settings() {
     h.run();
     h.get_by_label("Settings page: Keys").click();
     h.run();
-    for label in ["Whole numbers: 10", "Whole numbers with Shift: 2", "Mid/Side: 0.5", "Mid/Side with Shift: 0.2"] {
+    for label in ["Whole numbers: 10", "Whole numbers with Shift: 2", "Decimals: 0.5", "Decimals with Shift: 0.2"] {
         h.get_by_label(label).click();
         h.run();
     }

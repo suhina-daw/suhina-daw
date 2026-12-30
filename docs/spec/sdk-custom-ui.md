@@ -263,9 +263,11 @@ Shift skips it for fine adjustment. Buttons can use `toggle` or `momentary`.
 Bindings map normalized coordinates to parameter units with optional logarithmic mapping.
 For a gain parameter, bindings and normalized drawings always use the parameter's gain scale.
 A continuous canvas parameter can set `ui.arrow_unit` to follow **Settings › Keys › Arrow key steps**.
-Use `whole` for whole values such as Hz, `percent` for whole percentages stored as fractions,
-or `tenth_percent` for percentages shown to one decimal place. Keyboard edits start from the
-displayed value, so a preceding drag can leave a fraction without adding it to every step.
+The **Whole numbers** choices cover `whole` for values such as Hz and `percent` for whole
+percentages stored as fractions. **Decimals** covers `tenth_percent` for percentages shown
+to one decimal place. The readout and the arrow keys round the same way at half steps.
+Keyboard edits start from the displayed value, so a preceding drag can leave a fraction
+without adding it to every step.
 The choice applies to every control bound to that parameter. It leaves typing, pointer motion,
 automation and the underlying range unchanged. Discrete controls, semitones and an explicit
 `ui.step` keep their own steps. Omitting `arrow_unit` keeps the standard keyboard behavior.

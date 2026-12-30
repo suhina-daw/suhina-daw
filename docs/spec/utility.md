@@ -63,6 +63,7 @@ crossover, 100% for Width and 0 dB for Gain. Keep dragging to go past the defaul
 Shift to make a fine adjustment beside it.
 
 The arrow keys step from the displayed value. Choose each step in **Settings › Keys › Arrow key steps**.
+Balance, Width and Bass Mono frequency use **Whole numbers**. Mid/Side uses **Decimals**.
 The number field and slider use the same step. A drag still uses the full precision of the parameter.
 
 | Control | Arrow | Shift and arrow |

@@ -2314,7 +2314,7 @@
     ]
   },
   "Keys/Arrow key steps/arrow_whole": {
-    "sourceFingerprint": "c7689dfb6d25a219e201f9b8645ab576307a9a26dd0b788ddf293b122debf142",
+    "sourceFingerprint": "d6b99e646952b112f6e8ebb888cd8c68b250d0ee06d99aef61736b4c715bccf5",
     "description": "An arrow moves five whole units by default. This setting applies to track pan in the mixer and Arrangement, and to Balance, Width and the Bass Mono frequency in Utility. The unit is a position on the pan or balance scale, a percentage point of Width or one hertz. Mouse movement keeps its original precision.",
     "options": [
       {
@@ -2348,7 +2348,7 @@
     ]
   },
   "Keys/Arrow key steps/arrow_whole_shift": {
-    "sourceFingerprint": "4b71b6bb3816244123109255f750414086d058386cc9d107c068a35f4a3d1b93",
+    "sourceFingerprint": "f27e4b39818682f397c3aa7e6e81bdfffd2737579645a6a5f5a1a458d5d4e83f",
     "description": "Hold Shift and press an arrow to move one whole unit by default. This setting applies to track pan in the mixer and Arrangement, and to Balance, Width and the Bass Mono frequency in Utility. The unit is a position on the pan or balance scale, a percentage point of Width or one hertz. Mouse movement keeps its original precision.",
     "options": [
       {
@@ -2382,31 +2382,31 @@
     ]
   },
   "Keys/Arrow key steps/arrow_percent": {
-    "sourceFingerprint": "a4a0dda9567b82387a105c07b598b72ddfe4b295b3b48972b67fd1f5ebbfc486",
-    "description": "An arrow moves Utility’s Mid/Side by one percentage point by default. From −51.5%, Right takes it to −50.5%. The slider and its number use the same setting. It leaves mouse movement and typed values unchanged.",
+    "sourceFingerprint": "44f0d8de123987da75722afd4f16d7137eeaadfdd0b19b2e5dfd8a1a87bfd2e2",
+    "description": "An arrow moves a decimal value by one unit by default, keeping the tenths. For example, Right takes Utility’s Mid/Side slider from −51.5% to −50.5%. This applies to controls that use decimal steps. Mouse movement, typed values and controls with their own step stay unchanged.",
     "options": [
       {
         "name": "0.1",
-        "description": "Move one tenth of a percentage point per press."
+        "description": "Move one tenth of a unit per press."
       },
       {
         "name": "0.2",
-        "description": "Move two tenths of a percentage point per press."
+        "description": "Move two tenths of a unit per press."
       },
       {
         "name": "0.5",
-        "description": "Move half a percentage point per press."
+        "description": "Move half a unit per press."
       },
       {
         "name": "1",
-        "description": "Move one percentage point per press."
+        "description": "Move one unit per press."
       },
       {
         "name": "5",
-        "description": "Move five percentage points per press."
+        "description": "Move five units per press."
       }
     ],
-    "whenToChange": "Choose a smaller step for subtle changes around the center or a larger one to move quickly toward mid only or side only.",
+    "whenToChange": "Pick a smaller step for subtle changes or a larger one to cover the range in fewer presses.",
     "references": [
       "crates/ui/src/settings/settings_rows.rs",
       "crates/ui/src/kit/widgets.rs::ArrowSteps",
@@ -2416,31 +2416,31 @@
     ]
   },
   "Keys/Arrow key steps/arrow_percent_shift": {
-    "sourceFingerprint": "c81486bca8864e075c935abbb2ca41e41b967c87e92ab58293b41932ca583b03",
-    "description": "Hold Shift and press an arrow to adjust Utility’s Mid/Side by a tenth of a percentage point by default. From 50%, Shift and Right take it to 50.1%. The slider and its number use the same setting. It leaves mouse movement and typed values unchanged.",
+    "sourceFingerprint": "b23c03ab3b771c660af6764be2c592fcfac3236424aa20efaa8a12b07b318d86",
+    "description": "Hold Shift and press an arrow to change a value in tenths. The default step is 0.1. On Utility’s Mid/Side slider, Shift and Right take 50% to 50.1%. This applies to controls that use decimal steps. Mouse movement, typed values and controls with their own step stay unchanged.",
     "options": [
       {
         "name": "0.1",
-        "description": "Move one tenth of a percentage point per press."
+        "description": "Move one tenth of a unit per press."
       },
       {
         "name": "0.2",
-        "description": "Move two tenths of a percentage point per press."
+        "description": "Move two tenths of a unit per press."
       },
       {
         "name": "0.5",
-        "description": "Move half a percentage point per press."
+        "description": "Move half a unit per press."
       },
       {
         "name": "1",
-        "description": "Move one percentage point per press."
+        "description": "Move one unit per press."
       },
       {
         "name": "5",
-        "description": "Move five percentage points per press."
+        "description": "Move five units per press."
       }
     ],
-    "whenToChange": "Choose a smaller step for subtle changes around the center or a larger one to move quickly toward mid only or side only.",
+    "whenToChange": "Pick a smaller step than the regular arrow step for precise adjustments.",
     "references": [
       "crates/ui/src/settings/settings_rows.rs",
       "crates/ui/src/kit/widgets.rs::ArrowSteps",
