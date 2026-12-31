@@ -3,7 +3,7 @@ description: The built-in Lion multi-stage saturation and coloring effect - its 
 read_when: lion, roar, multi-stage saturation, shaper, soft sine, digital clip, bit crusher, diode clipper, tube preamp, rectifier, polynomial, fractal, tri fold, noise injection, shards, tone tilt, color compensation, multimode filter, dispersion, feedback delay, modulation matrix, importing Roar, presets
 type: spec
 status: current
-last_verified: 2026-12-29
+last_verified: 2026-12-31
 covers:
   - devices/lion/**
   - presets/lion/**
@@ -159,14 +159,19 @@ Color Compensation ─► Compressor ─► Output Gain ─► hard clip ─► 
   the input before Drive. Feedback routes that same band-passed, delayed return into stage 2
   instead of adding it at the input before Drive; Delay uses its own path described above. The tap
   subtracts the active shaper latency of the loop (the routing's shaper latency for these
-  routings, stage 2's for Feedback and Delay), so High Quality leaves the chosen time and repeat
-  spacing unchanged; a tap shorter than two frames reads linearly down to the one-frame minimum,
-  and a delay shorter than the loop latency plus one frame keeps that minimum. The gate holds for
-  input and decays with a 2 s time constant; with it off the loop keeps circulating.
+  routings, stage 2's for Feedback and Delay), so High Quality keeps the chosen time and repeat
+  spacing to the nearest frame; the oversampler's fractional group delay remains in each loop pass
+  (see Known differences). The delay time glides over 20 ms when the mode, Synced division, Note
+  or tempo changes, so the read tap does not jump. A tap shorter than two frames reads linearly
+  down to the one-frame minimum, and a delay shorter than the loop latency plus one frame keeps
+  that minimum. The gate holds for input and decays with a 2 s time constant; with it off the loop
+  keeps circulating, and it opens again with a 10 ms time constant.
 - **Switches and smoothing.** Continuous controls ramp over 20 ms. A change of a discrete switch
   (stage, shaper or filter type or enable, Filter Pre, routing, High Quality, Color or feedback
   polarity) fades the wet path out over 10 ms, applies at silence and fades it back in; the dry
-  path is not faded.
+  path is not faded. Applying a stage, filter, shaper or routing switch clears the affected stage
+  filters, comb buffers, resampler holds and shapers, so re-enabling a stage does not replay audio
+  from before it was bypassed.
 - **Compressor and output.** A stereo-linked soft-knee compressor after Color Compensation has
   threshold `−0.9 − 21.76·amount` dB, gain-reduction slope 0.695 (output slope 0.305, about
   3.3:1) and a 0.2 dB knee, an 11 ms attack and 30 ms release, and an optional 80 Hz high-pass
@@ -250,12 +255,14 @@ below:
 | `Feedback_FeedbackAmount`, `_Time` (seconds), `_Note`, `_Frequency`, `_Bandwidth`, `_Invert`, `_GateOn`, `_TimeMode` | direct / choice |
 | `Feedback_FeedbackSyncedRate` −7..0 | index `round(v + 7)` in 0..7 (1/128..1) |
 | `Output_CompressionAmount`, `Output_CompressorHighpassFilterOn`, `Output_DryWet` | direct / toggle |
+| `AudioSideChain/RoutedInput/Volume`, `AudioSideChain/DryWet` | `sidechainGain` (linear gain to dB, clamped −60–+24 dB), `sidechainMix` (direct, clamped 0–1) |
 | `GlobalModulationAmount`, `ModulationSources_LfoN_*`, `ModulationSources_Envelope_*`, `ModulationSources_Noise_*` | direct; synced rates −6..3 → index `round(v + 6)` in 0..9; `Envelope_Threshold` 0..1 maps to `40·log10(v)` dB (−inf → −70 dB); `Envelope_Amount` linear gain to dB clamped to 0–36 dB (zero or less → 0 dB) |
 | `HiQuality` (plain flag) | `hiQuality` |
 | `ModulationMatrix_<Target>_<Source>` (plain value, nonzero) | `mod<Target><Source>`, clamped −1..1; `ModulationMatrix_Blend_*` cell signs are turned around with Blend |
 
-`AudioSideChain/OnOff` on produces a warning and is not mapped; `Feedback_FeedbackNoteSource`
-nonzero warns that MIDI feedback pitch is not imported. View-state elements and
+`AudioSideChain/OnOff` on produces a warning and is not mapped (its DryWet and RoutedInput Volume
+still map to `sidechainMix` and `sidechainGain`); `Feedback_FeedbackNoteSource` nonzero warns that
+MIDI feedback pitch is not imported. View-state elements and
 `SteppedDiscreteParameterModulation` are ignored. The audio sidechain in Suhina is only reachable
 through `process_keyed`, not from a Live Set's routing.
 
@@ -302,7 +309,9 @@ through `process_keyed`, not from a Live Set's routing.
 - Toggling High Quality resets the shaper oversamplers.
 - High Quality compensates the oversampler's three-frame integer latency; the exact group delay is
   about 3.29 frames at low frequencies and grows toward Nyquist, so wet and dry can differ by a
-  fraction of a frame when High Quality is on.
+  fraction of a frame when High Quality is on. The same fractional delay remains in each
+  feedback/delay loop pass, so repeated echoes and short tuned Note delays can drift slightly
+  from the chosen time (about 0.29 frames per oversampled loop shaper at low frequencies).
 - MIDI feedback pitch and external sidechain routing from a Live Set are not imported; the
   side-chain controls act only through `process_keyed`.
 
@@ -364,7 +373,9 @@ and off (including short sub-two-frame taps), the modulation matrix with LFO, En
 amount and synced rate targets, song-locked sync phase and continuity under rate modulation and
 slow synced smoothing, every routing's stability, High Quality aliasing and latency alignment,
 block-size invariance, reset, sample-rate consistency and parameter-change smoothing. It also
-covers the Bit Crusher's step symmetry, Color Compensation's running inverse filters and the
+covers clearing stage filter/shaper history on bypass switches, gliding synced and note feedback
+delay choices, opening the feedback gate smoothly, ending an Envelope Hold countdown when Hold is
+turned off, the Bit Crusher's step symmetry, Color Compensation's running inverse filters and the
 keyed sidechain's fallback to internal detection. `devices/lion/src/golden_tests.rs` renders the
 six golden scenarios (defaults, Single Soft Sine, filter Morph, feedback, modulation and live
 parameter changes) and the twenty stock presets against `devices/lion/tests/golden/`. The crate's

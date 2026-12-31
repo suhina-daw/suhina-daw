@@ -7,7 +7,8 @@
 //! (`devices/<name>` in this repository).
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 use roxmltree::{Node, NodeId};
 use suhina_model::{DeviceParam, StretchMode};
@@ -82,7 +83,16 @@ pub(crate) fn automated(
     moves: SamplerMoves,
 ) -> Option<(Vec<Driven>, Vec<String>)> {
     let moves = SamplerMoves { lfo_heard: moves.lfo_heard, ..SamplerMoves::ALL };
-    let convert = |stored: Stored, warn: &mut dyn FnMut(String)| {
+    if device.tag_name().name() == "Roar" {
+        let index = RoarIndex::new(device);
+        return automated_with(device, values, |stored, warn| {
+            PROBE.with(|p| p.set([Some((manual.id(), stored)), None]));
+            let params = Some(lion_indexed(&index, warn));
+            PROBE.with(|p| p.set([None, None]));
+            params
+        });
+    }
+    automated_with(device, values, |stored, warn| {
         PROBE.with(|p| p.set([Some((manual.id(), stored)), None]));
         let params = if plays_in_sampler(device) {
             sampler(device, moves, warn).map(|import| import.params)
@@ -91,13 +101,21 @@ pub(crate) fn automated(
         };
         PROBE.with(|p| p.set([None, None]));
         params
-    };
+    })
+}
+
+/// The shared part of [`automated`]: probes the fixed values to find which parameters a
+/// conversion drives, then converts every envelope value through `convert`.
+fn automated_with(
+    device: Node,
+    values: &[Stored],
+    mut convert: impl FnMut(Stored, &mut dyn FnMut(String)) -> Option<Vec<DeviceParam>>,
+) -> Option<(Vec<Driven>, Vec<String>)> {
     // The fixed test values are not the file's: what they warn about is nobody's concern.
-    let read = |stored: Stored| convert(stored, &mut |_| {});
     // The parameters this one drives are those that change between fixed test values, never
     // the envelope's own: those can all convert alike (a constant envelope at a limit).
     let probes = probes(*values.first()?);
-    let readings: Vec<Vec<DeviceParam>> = probes.iter().filter_map(|probe| read(*probe)).collect();
+    let readings: Vec<Vec<DeviceParam>> = probes.iter().filter_map(|probe| convert(*probe, &mut |_| {})).collect();
     let find = |params: &[DeviceParam], id: &str| params.iter().find(|p| p.id == id).map(|p| p.value);
     let mut driven: Vec<Driven> = Vec::new();
     for param in readings.iter().flatten() {
@@ -276,7 +294,12 @@ fn toggle(on: bool) -> f64 {
 /// A stepped value stored as a number (`<name>/Manual@Value`) as an option index below `count`;
 /// anything else is noted and left out, so the device keeps its default.
 fn step(node: Node, name: &str, count: usize, what: &str, warn: &mut dyn FnMut(String)) -> Option<f64> {
-    let stored = manual(node, name)?;
+    stepped_value(manual(node, name), count, what, warn)
+}
+
+/// The conversion of [`step`], for a value already read.
+fn stepped_value(stored: Option<f64>, count: usize, what: &str, warn: &mut dyn FnMut(String)) -> Option<f64> {
+    let stored = stored?;
     let index = stored.round();
     if (0.0..count as f64).contains(&index) {
         Some(index)
@@ -653,15 +676,14 @@ const ROAR_MATRIX_TARGETS: [&str; 36] = [
 const ROAR_MATRIX_SOURCES: [&str; 4] = ["Lfo1", "Lfo2", "Env", "Noise"];
 
 /// A stored rate index from -6..3 (or -7..0 for the feedback delay) as one of our choices.
-fn shifted_choice(
-    node: Node,
-    name: &str,
+fn shifted_value(
+    stored: Option<f64>,
     shift: f64,
     count: usize,
     what: &str,
     warn: &mut dyn FnMut(String),
 ) -> Option<f64> {
-    let stored = manual(node, name)?;
+    let stored = stored?;
     let index = (stored + shift).round();
     if (0.0..count as f64).contains(&index) {
         Some(index)
@@ -671,21 +693,102 @@ fn shifted_choice(
     }
 }
 
+/// Direct children of a Roar element, indexed once so mapping a parameter or an automation
+/// point does not rescan hundreds of sibling elements.
+struct RoarIndex<'a, 'input> {
+    children: HashMap<String, Node<'a, 'input>>,
+}
+
+impl<'a, 'input> RoarIndex<'a, 'input> {
+    fn new(node: Node<'a, 'input>) -> Self {
+        let mut children = HashMap::new();
+        for child in node.children().filter(Node::is_element) {
+            children.entry(child.tag_name().name().to_owned()).or_insert(child);
+        }
+        Self { children }
+    }
+
+    fn node(&self, name: &str) -> Option<Node<'a, 'input>> {
+        self.children.get(name).copied()
+    }
+
+    /// The element at a direct child path below the Roar element.
+    fn element(&self, names: &[&str]) -> Option<Node<'a, 'input>> {
+        let (first, rest) = names.split_first()?;
+        let start = self.node(first)?;
+        if rest.is_empty() { Some(start) } else { path(start, rest) }
+    }
+
+    fn probed_element(&self, element: Node<'a, 'input>) -> Option<Stored> {
+        let manual = path(element, &["Manual"])?.id();
+        PROBE.with(Cell::get).into_iter().flatten().find(|(id, _)| *id == manual).map(|(_, stored)| stored)
+    }
+
+    fn manual_at(&self, names: &[&str]) -> Option<f64> {
+        let element = self.element(names)?;
+        match self.probed_element(element) {
+            Some(Stored::Number(v)) => Some(v),
+            Some(Stored::Flag(on)) => Some(toggle(on)),
+            None => number(element, &["Manual"]),
+        }
+    }
+
+    fn manual(&self, name: &str) -> Option<f64> {
+        self.manual_at(&[name])
+    }
+
+    fn manual_flag(&self, name: &str) -> Option<bool> {
+        let element = self.node(name)?;
+        match self.probed_element(element) {
+            Some(Stored::Number(v)) => Some(v != 0.0),
+            Some(Stored::Flag(on)) => Some(on),
+            None => boolean(element, &["Manual"]),
+        }
+    }
+
+    fn plain_flag(&self, name: &str) -> Option<bool> {
+        boolean(self.node(name)?, &[])
+    }
+
+    fn number(&self, name: &str) -> Option<f64> {
+        number(self.node(name)?, &[])
+    }
+}
+
+/// The Live element names of the 144 modulation matrix cells, made once.
+fn roar_matrix_elements() -> &'static [String] {
+    static ELEMENTS: OnceLock<Vec<String>> = OnceLock::new();
+    ELEMENTS.get_or_init(|| {
+        ROAR_MATRIX_TARGETS
+            .iter()
+            .flat_map(|target| {
+                ROAR_MATRIX_SOURCES.iter().map(move |source| format!("ModulationMatrix_{target}_{source}"))
+            })
+            .collect()
+    })
+}
+
 /// Live's Roar as Suhina's `lion` (docs/spec/lion.md › Import).
 fn lion(node: Node, warn: &mut dyn FnMut(String)) -> Vec<DeviceParam> {
+    lion_indexed(&RoarIndex::new(node), warn)
+}
+
+/// [`lion`] reading the indexed children of one Roar element; an automation envelope reuses one
+/// index for every value it converts.
+fn lion_indexed(index: &RoarIndex, warn: &mut dyn FnMut(String)) -> Vec<DeviceParam> {
     let mut p = Params::default();
-    p.set("drive", manual(node, "Input_InputGain").map(|g| gain_to_db(g, -24.0, 24.0)));
-    p.set("toneAmount", manual(node, "Input_ToneAmount").map(|v| v.clamp(-1.0, 1.0)));
-    p.set("toneFrequency", manual(node, "Input_ToneFrequency").map(|v| v.clamp(80.0, 2000.0)));
-    p.set("color", manual_flag(node, "Input_ColorOn").map(toggle));
+    p.set("drive", index.manual("Input_InputGain").map(|g| gain_to_db(g, -24.0, 24.0)));
+    p.set("toneAmount", index.manual("Input_ToneAmount").map(|v| v.clamp(-1.0, 1.0)));
+    p.set("toneFrequency", index.manual("Input_ToneFrequency").map(|v| v.clamp(80.0, 2000.0)));
+    p.set("color", index.manual_flag("Input_ColorOn").map(toggle));
     // Live stores the stage 1 / stage 2 split as 0 = 100 / 0 (stage 1 alone) to 1 = 0 / 100;
     // Lion's blend weights stage 1 as its own value, so the import turns it around.
-    p.set("blend", manual(node, "Input_Blend").map(|v| 1.0 - v.clamp(0.0, 1.0)));
-    p.set("lowCrossover", manual(node, "Input_LowMidCrossover").map(|v| v.clamp(20.0, 5000.0)));
-    p.set("highCrossover", manual(node, "Input_MidHighCrossover").map(|v| v.clamp(200.0, 18000.0)));
+    p.set("blend", index.manual("Input_Blend").map(|v| 1.0 - v.clamp(0.0, 1.0)));
+    p.set("lowCrossover", index.manual("Input_LowMidCrossover").map(|v| v.clamp(20.0, 5000.0)));
+    p.set("highCrossover", index.manual("Input_MidHighCrossover").map(|v| v.clamp(200.0, 18000.0)));
     // The routing mode is a plain value on the device, not an automatable parameter.
-    if path(node, &["Input_RoutingMode"]).is_some() {
-        match number(node, &["Input_RoutingMode"]).map(f64::round) {
+    if index.node("Input_RoutingMode").is_some() {
+        match index.number("Input_RoutingMode").map(f64::round) {
             Some(mode) if (0.0..7.0).contains(&mode) => p.set("routing", Some(mode)),
             _ => warn("Roar routing mode is not understood; using Multi Band".to_owned()),
         }
@@ -695,97 +798,109 @@ fn lion(node: Node, warn: &mut dyn FnMut(String)) -> Vec<DeviceParam> {
         let ours = format!("stage{n}");
         let name = |suffix: &str| format!("{prefix}{suffix}");
         let id = |suffix: &str| format!("{ours}{suffix}");
-        p.set(&id("On"), manual_flag(node, &name("On")).map(toggle));
-        p.set(&id("ShaperOn"), manual_flag(node, &name("Shaper_On")).map(toggle));
-        p.set(&id("ShaperType"), step(node, &name("Shaper_Type"), 12, "Roar shaper type", warn));
-        p.set(&id("ShaperAmount"), manual(node, &name("Shaper_Amount")).map(|v| v.clamp(0.0, 1.0)));
-        p.set(&id("ShaperBias"), manual(node, &name("Shaper_Bias")).map(|v| v.clamp(-1.0, 1.0)));
-        p.set(&id("ShaperLevel"), manual(node, &name("Shaper_Trim")).map(|g| gain_to_db(g, -24.0, 24.0)));
-        p.set(&id("FilterOn"), manual_flag(node, &name("Filter_On")).map(toggle));
-        p.set(&id("FilterType"), step(node, &name("Filter_Type"), 9, "Roar filter type", warn));
-        p.set(&id("FilterFrequency"), manual(node, &name("Filter_Frequency")).map(|v| v.clamp(20.0, 20_000.0)));
-        p.set(&id("FilterResonance"), manual(node, &name("Filter_Resonance")).map(|v| v.clamp(0.0, 1.0)));
-        p.set(&id("FilterMorph"), manual(node, &name("Filter_Morph")).map(|v| v.clamp(0.0, 1.0)));
-        p.set(&id("FilterPeak"), manual(node, &name("Filter_PeakGain")).map(|g| gain_to_db(g, -12.0, 12.0)));
-        p.set(&id("FilterPre"), manual_flag(node, &name("Filter_PreOn")).map(toggle));
+        p.set(&id("On"), index.manual_flag(&name("On")).map(toggle));
+        p.set(&id("ShaperOn"), index.manual_flag(&name("Shaper_On")).map(toggle));
+        p.set(&id("ShaperType"), stepped_value(index.manual(&name("Shaper_Type")), 12, "Roar shaper type", warn));
+        p.set(&id("ShaperAmount"), index.manual(&name("Shaper_Amount")).map(|v| v.clamp(0.0, 1.0)));
+        p.set(&id("ShaperBias"), index.manual(&name("Shaper_Bias")).map(|v| v.clamp(-1.0, 1.0)));
+        p.set(&id("ShaperLevel"), index.manual(&name("Shaper_Trim")).map(|g| gain_to_db(g, -24.0, 24.0)));
+        p.set(&id("FilterOn"), index.manual_flag(&name("Filter_On")).map(toggle));
+        p.set(&id("FilterType"), stepped_value(index.manual(&name("Filter_Type")), 9, "Roar filter type", warn));
+        p.set(&id("FilterFrequency"), index.manual(&name("Filter_Frequency")).map(|v| v.clamp(20.0, 20_000.0)));
+        p.set(&id("FilterResonance"), index.manual(&name("Filter_Resonance")).map(|v| v.clamp(0.0, 1.0)));
+        p.set(&id("FilterMorph"), index.manual(&name("Filter_Morph")).map(|v| v.clamp(0.0, 1.0)));
+        p.set(&id("FilterPeak"), index.manual(&name("Filter_PeakGain")).map(|g| gain_to_db(g, -12.0, 12.0)));
+        p.set(&id("FilterPre"), index.manual_flag(&name("Filter_PreOn")).map(toggle));
     }
-    p.set("feedbackAmount", manual(node, "Feedback_FeedbackAmount").map(|v| v.clamp(0.0, 1.0)));
-    p.set("feedbackTimeMode", step(node, "Feedback_FeedbackTimeMode", 5, "Roar feedback time mode", warn));
-    p.set("feedbackTime", manual(node, "Feedback_FeedbackTime").map(|v| v.clamp(0.001, 0.5)));
+    p.set("feedbackAmount", index.manual("Feedback_FeedbackAmount").map(|v| v.clamp(0.0, 1.0)));
+    p.set(
+        "feedbackTimeMode",
+        stepped_value(index.manual("Feedback_FeedbackTimeMode"), 5, "Roar feedback time mode", warn),
+    );
+    p.set("feedbackTime", index.manual("Feedback_FeedbackTime").map(|v| v.clamp(0.001, 0.5)));
     p.set(
         "feedbackSynced",
-        shifted_choice(node, "Feedback_FeedbackSyncedRate", 7.0, 8, "Roar feedback synced rate", warn),
+        shifted_value(index.manual("Feedback_FeedbackSyncedRate"), 7.0, 8, "Roar feedback synced rate", warn),
     );
-    p.set("feedbackNote", manual(node, "Feedback_FeedbackNote").map(|v| v.round().clamp(12.0, 84.0)));
-    p.set("feedbackFrequency", manual(node, "Feedback_FeedbackFrequency").map(|v| v.clamp(50.0, 18_000.0)));
-    p.set("feedbackWidth", manual(node, "Feedback_FeedbackBandwidth").map(|v| v.clamp(0.5, 9.0)));
-    p.set("feedbackInvert", manual_flag(node, "Feedback_FeedbackInvert").map(toggle));
-    p.set("feedbackGate", manual_flag(node, "Feedback_FeedbackGateOn").map(toggle));
+    p.set("feedbackNote", index.manual("Feedback_FeedbackNote").map(|v| v.round().clamp(12.0, 84.0)));
+    p.set("feedbackFrequency", index.manual("Feedback_FeedbackFrequency").map(|v| v.clamp(50.0, 18_000.0)));
+    p.set("feedbackWidth", index.manual("Feedback_FeedbackBandwidth").map(|v| v.clamp(0.5, 9.0)));
+    p.set("feedbackInvert", index.manual_flag("Feedback_FeedbackInvert").map(toggle));
+    p.set("feedbackGate", index.manual_flag("Feedback_FeedbackGateOn").map(toggle));
 
-    p.set("compAmount", manual(node, "Output_CompressionAmount").map(|v| v.clamp(0.0, 1.0)));
-    p.set("compHighPass", manual_flag(node, "Output_CompressorHighpassFilterOn").map(toggle));
-    p.set("output", manual(node, "Output_OutputGain").map(|g| gain_to_db(g, -48.0, 12.0)));
-    p.set("mix", manual(node, "Output_DryWet").map(|v| v.clamp(0.0, 1.0)));
-    p.set("hiQuality", plain_flag(node, "HiQuality").map(toggle));
-    p.set("globalModAmount", manual(node, "GlobalModulationAmount").map(|v| v.clamp(0.0, 2.0)));
+    p.set("compAmount", index.manual("Output_CompressionAmount").map(|v| v.clamp(0.0, 1.0)));
+    p.set("compHighPass", index.manual_flag("Output_CompressorHighpassFilterOn").map(toggle));
+    p.set("output", index.manual("Output_OutputGain").map(|g| gain_to_db(g, -48.0, 12.0)));
+    p.set("mix", index.manual("Output_DryWet").map(|v| v.clamp(0.0, 1.0)));
+    p.set("hiQuality", index.plain_flag("HiQuality").map(toggle));
+    p.set("globalModAmount", index.manual("GlobalModulationAmount").map(|v| v.clamp(0.0, 2.0)));
+    p.set(
+        "sidechainGain",
+        index.manual_at(&["AudioSideChain", "RoutedInput", "Volume"]).map(|g| gain_to_db(g, -60.0, 24.0)),
+    );
+    p.set("sidechainMix", index.manual_at(&["AudioSideChain", "DryWet"]).map(|v| v.clamp(0.0, 1.0)));
 
     for n in 1..=2 {
         let prefix = format!("ModulationSources_Lfo{n}_");
         let ours = format!("lfo{n}");
         let name = |suffix: &str| format!("{prefix}{suffix}");
         let id = |suffix: &str| format!("{ours}{suffix}");
-        p.set(&id("RateMode"), step(node, &name("RateMode"), 5, "Roar LFO rate mode", warn));
-        p.set(&id("Rate"), manual(node, &name("Rate")).map(|v| v.clamp(0.01, 10.0)));
-        p.set(&id("Synced"), shifted_choice(node, &name("SyncedRate"), 6.0, 10, "Roar LFO synced rate", warn));
-        p.set(&id("Sixteenth"), manual(node, &name("Sixteenth")).map(|v| v.round().clamp(1.0, 64.0)));
-        p.set(&id("Wave"), step(node, &name("Waveform"), 5, "Roar LFO waveform", warn));
-        p.set(&id("Morph"), manual(node, &name("Morph")).map(|v| v.clamp(-1.0, 1.0)));
-        p.set(&id("Smooth"), manual(node, &name("SmoothingAmount")).map(|v| v.clamp(0.0, 1.0)));
+        p.set(&id("RateMode"), stepped_value(index.manual(&name("RateMode")), 5, "Roar LFO rate mode", warn));
+        p.set(&id("Rate"), index.manual(&name("Rate")).map(|v| v.clamp(0.01, 10.0)));
+        p.set(&id("Synced"), shifted_value(index.manual(&name("SyncedRate")), 6.0, 10, "Roar LFO synced rate", warn));
+        p.set(&id("Sixteenth"), index.manual(&name("Sixteenth")).map(|v| v.round().clamp(1.0, 64.0)));
+        p.set(&id("Wave"), stepped_value(index.manual(&name("Waveform")), 5, "Roar LFO waveform", warn));
+        p.set(&id("Morph"), index.manual(&name("Morph")).map(|v| v.clamp(-1.0, 1.0)));
+        p.set(&id("Smooth"), index.manual(&name("SmoothingAmount")).map(|v| v.clamp(0.0, 1.0)));
     }
-    p.set("envAttack", manual(node, "ModulationSources_Envelope_Attack").map(|v| v.clamp(0.0, 0.1)));
-    p.set("envRelease", manual(node, "ModulationSources_Envelope_Release").map(|v| v.clamp(0.01, 3.0)));
-    p.set("envHold", manual_flag(node, "ModulationSources_Envelope_HoldOn").map(toggle));
+    p.set("envAttack", index.manual("ModulationSources_Envelope_Attack").map(|v| v.clamp(0.0, 0.1)));
+    p.set("envRelease", index.manual("ModulationSources_Envelope_Release").map(|v| v.clamp(0.01, 3.0)));
+    p.set("envHold", index.manual_flag("ModulationSources_Envelope_HoldOn").map(toggle));
     p.set(
         "envThreshold",
-        manual(node, "ModulationSources_Envelope_Threshold")
+        index
+            .manual("ModulationSources_Envelope_Threshold")
             .map(|v| if v <= 0.0 { -70.0 } else { (40.0 * v.log10()).clamp(-70.0, 0.0) }),
     );
     p.set(
         "envGain",
-        manual(node, "ModulationSources_Envelope_Amount")
+        index
+            .manual("ModulationSources_Envelope_Amount")
             .map(|g| if g > 0.0 { (20.0 * g.log10()).clamp(0.0, 36.0) } else { 0.0 }),
     );
-    p.set("envFrequency", manual(node, "ModulationSources_Envelope_Frequency").map(|v| v.clamp(50.0, 18_000.0)));
-    p.set("envWidth", manual(node, "ModulationSources_Envelope_Width").map(|v| v.clamp(0.5, 9.0)));
+    p.set("envFrequency", index.manual("ModulationSources_Envelope_Frequency").map(|v| v.clamp(50.0, 18_000.0)));
+    p.set("envWidth", index.manual("ModulationSources_Envelope_Width").map(|v| v.clamp(0.5, 9.0)));
 
-    p.set("noiseRateMode", step(node, "ModulationSources_Noise_RateMode", 5, "Roar noise rate mode", warn));
-    p.set("noiseRate", manual(node, "ModulationSources_Noise_Rate").map(|v| v.clamp(0.01, 10.0)));
+    p.set(
+        "noiseRateMode",
+        stepped_value(index.manual("ModulationSources_Noise_RateMode"), 5, "Roar noise rate mode", warn),
+    );
+    p.set("noiseRate", index.manual("ModulationSources_Noise_Rate").map(|v| v.clamp(0.01, 10.0)));
     p.set(
         "noiseSynced",
-        shifted_choice(node, "ModulationSources_Noise_SyncedRate", 6.0, 10, "Roar noise synced rate", warn),
+        shifted_value(index.manual("ModulationSources_Noise_SyncedRate"), 6.0, 10, "Roar noise synced rate", warn),
     );
-    p.set("noiseSixteenth", manual(node, "ModulationSources_Noise_Sixteenth").map(|v| v.round().clamp(1.0, 64.0)));
-    p.set("noiseType", step(node, "ModulationSources_Noise_Type", 4, "Roar noise type", warn));
-    p.set("noiseSmooth", manual(node, "ModulationSources_Noise_SmoothingAmount").map(|v| v.clamp(0.0, 1.0)));
+    p.set("noiseSixteenth", index.manual("ModulationSources_Noise_Sixteenth").map(|v| v.round().clamp(1.0, 64.0)));
+    p.set("noiseType", stepped_value(index.manual("ModulationSources_Noise_Type"), 4, "Roar noise type", warn));
+    p.set("noiseSmooth", index.manual("ModulationSources_Noise_SmoothingAmount").map(|v| v.clamp(0.0, 1.0)));
 
-    for target in ROAR_MATRIX_TARGETS {
-        for source in ROAR_MATRIX_SOURCES {
-            let element = format!("ModulationMatrix_{target}_{source}");
-            if let Some(v) = number(node, &[element.as_str()])
-                && v != 0.0
-            {
-                let id = format!("mod{target}{source}");
-                // A positive Blend cell moves Live toward stage 2 (its stored 0 / 100); Lion's
-                // blend runs the other way, so the cell's sign turns around with it.
-                let v = if target == "Blend" { -v } else { v };
-                p.set(&id, Some(v.clamp(-1.0, 1.0)));
-            }
+    for (cell, element) in roar_matrix_elements().iter().enumerate() {
+        let Some(target) = ROAR_MATRIX_TARGETS.get(cell / ROAR_MATRIX_SOURCES.len()) else { continue };
+        let Some(source) = ROAR_MATRIX_SOURCES.get(cell % ROAR_MATRIX_SOURCES.len()) else { continue };
+        if let Some(v) = index.number(element)
+            && v != 0.0
+        {
+            let id = format!("mod{target}{source}");
+            // A positive Blend cell moves Live toward stage 2 (its stored 0 / 100); Lion's
+            // blend runs the other way, so the cell's sign turns around with it.
+            let v = if *target == "Blend" { -v } else { v };
+            p.set(&id, Some(v.clamp(-1.0, 1.0)));
         }
     }
-    if boolean(node, &["AudioSideChain", "OnOff", "Manual"]) == Some(true) {
+    if index.node("AudioSideChain").is_some_and(|node| boolean(node, &["OnOff", "Manual"]) == Some(true)) {
         warn("Roar: the side-chain is not imported; the envelope follower listens to its own input".to_owned());
     }
-    if number(node, &["Feedback_FeedbackNoteSource"]).is_some_and(|v| v != 0.0) {
+    if index.number("Feedback_FeedbackNoteSource").is_some_and(|v| v != 0.0) {
         warn("Roar: MIDI feedback pitch is not imported".to_owned());
     }
     p.0

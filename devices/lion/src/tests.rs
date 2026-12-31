@@ -726,6 +726,89 @@ fn envelope_hold_holds_the_peak_before_releasing() {
 }
 
 #[test]
+fn disabling_envelope_hold_clears_its_countdown() {
+    let settings = bypass(&[(param::ENVATTACK, 0.01), (param::ENVRELEASE, 0.01), (param::ENVTHRESHOLD, -70.0)]);
+    let mut device = lion(&settings);
+    let _ = render(&mut device, 4_800, tone(1_000.0, 0.5));
+    let peak = device.env_follow;
+    assert!(peak > 1e-3, "the burst did not charge the follower: {peak}");
+    device.set_param(param::ENVHOLD, 0.0);
+    let _ = render(&mut device, 240, |_| [0.0, 0.0]);
+    assert!(
+        device.env_follow < peak * 0.8,
+        "the follower kept holding after Hold was turned off: {} from {peak}",
+        device.env_follow
+    );
+}
+
+#[test]
+fn switching_a_stage_off_and_on_clears_its_history() {
+    let settings = bypass(&[
+        (param::STAGE1SHAPERON, 0.0),
+        (param::STAGE1FILTERON, 1.0),
+        (param::STAGE1FILTERTYPE, 6.0),
+        (param::STAGE1FILTERFREQUENCY, 20.0),
+        (param::STAGE1FILTERRESONANCE, 1.0),
+    ]);
+    for toggle in [param::STAGE1FILTERON, param::STAGE1ON] {
+        let mut device = lion(&settings);
+        let input = tone(110.0, 0.3);
+        let _ = render(&mut device, 3_000, &input);
+        device.set_param(toggle, 0.0);
+        let _ = render(&mut device, 20_000, |_| [0.0, 0.0]);
+        device.set_param(toggle, 1.0);
+        let after = render(&mut device, 2_500, |_| [0.0, 0.0]);
+        let peak = after.iter().map(|f| f[0].abs().max(f[1].abs())).fold(0.0f32, f32::max);
+        assert!(peak < 1e-5, "param {toggle} replayed stale audio after re-enabling: {peak}");
+    }
+}
+
+#[test]
+fn feedback_time_choices_glide_instead_of_jumping() {
+    let settings = bypass(&[
+        (param::ROUTING, 6.0),
+        (param::BLEND, 0.5),
+        (param::FEEDBACKAMOUNT, 0.0),
+        (param::FEEDBACKTIMEMODE, 4.0),
+        (param::FEEDBACKNOTE, 33.0),
+    ]);
+    let mut device = lion(&settings);
+    let input = tone(110.0, 0.2);
+    let before = render(&mut device, 4_000, &input);
+    device.set_param(param::FEEDBACKNOTE, 34.0);
+    let after = render(&mut device, 5_000, |n| input(n + 4_000));
+    let max_step =
+        |frames: &[[f32; 2]]| -> f32 { frames.windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0f32, f32::max) };
+    let steady = max_step(&before[3_000..]);
+    let boundary = (after[0][0] - before[before.len() - 1][0]).abs();
+    let during = max_step(&after).max(boundary);
+    assert!(
+        during <= steady * 2.0,
+        "changing Feedback Note jumped the delay tap: step {during} against steady {steady}"
+    );
+}
+
+#[test]
+fn feedback_gate_opens_over_a_short_ramp() {
+    let mut switched = lion(&bypass(&[(param::FEEDBACKGATE, 0.0)]));
+    switched.feedback_gate = 0.25;
+    let _ = render(&mut switched, 1, |_| [0.0, 0.0]);
+    let first = switched.feedback_gate;
+    assert!(first > 0.25 && first < 1.0, "the gate jumped open in one frame: {first}");
+    let _ = render(&mut switched, 4_800, |_| [0.0, 0.0]);
+    assert!(switched.feedback_gate > 0.99, "the gate did not settle open: {}", switched.feedback_gate);
+
+    let mut returning = lion(&bypass(&[]));
+    returning.feedback_gate = 0.25;
+    let _ = render(&mut returning, 1, |_| [0.5, 0.5]);
+    assert!(
+        returning.feedback_gate > 0.25 && returning.feedback_gate < 1.0,
+        "returning input jumped the gate: {}",
+        returning.feedback_gate
+    );
+}
+
+#[test]
 fn noise_injection_stays_silent_with_bias() {
     let settings = bypass(&[
         (param::STAGE1SHAPERON, 1.0),
@@ -1292,13 +1375,16 @@ fn high_quality_loop_latency_keeps_feedback_and_delay_times_exact() {
                 let echo = peak_in(expected);
                 echo - direct
             };
-            for quality in [0.0, 1.0] {
-                let spacing = gap(quality);
-                assert!(
-                    (spacing - delay as i64).abs() <= 3,
-                    "routing {routing} {s1}/{s2}/{s3} quality {quality}: echo spacing {spacing}, chosen {delay}"
-                );
-            }
+            let plain = gap(0.0);
+            let high = gap(1.0);
+            assert!(
+                (plain - delay as i64).abs() <= 1,
+                "routing {routing} {s1}/{s2}/{s3}: echo spacing {plain}, chosen {delay}"
+            );
+            assert!(
+                (high - plain).abs() <= 2,
+                "routing {routing} {s1}/{s2}/{s3}: High Quality echo spacing {high} against {plain} (chosen {delay})"
+            );
         }
     }
 }

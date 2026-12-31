@@ -37,6 +37,8 @@ use suhina_dsp::{
 pub const RAMP_SECONDS: f64 = 0.02;
 /// Fade for a discrete switch change, in seconds.
 const SWITCH_FADE_SECONDS: f64 = 0.01;
+/// Time constant for opening the feedback gate again, in seconds.
+const FEEDBACK_GATE_OPEN_SECONDS: f64 = 0.01;
 /// Frames between control updates. The update grid is tied to the device's frame counter, so
 /// the output does not depend on how the host splits blocks.
 const CONTROL_INTERVAL: u32 = 8;
@@ -343,7 +345,6 @@ struct Controls {
     feedback_width: f64,
     feedback_invert: bool,
     feedback_gate: bool,
-    feedback_delay_frames: f64,
     comp_amount: f64,
     comp_high_pass: bool,
     output_gain: f64,
@@ -371,7 +372,6 @@ impl Default for Controls {
             feedback_width: 8.0,
             feedback_invert: false,
             feedback_gate: true,
-            feedback_delay_frames: 800.0,
             comp_amount: 0.25,
             comp_high_pass: true,
             output_gain: 1.0,
@@ -520,6 +520,8 @@ pub struct Lion {
     smoothers: [Smoother; SMOOTHED_COUNT],
     /// Fades the wet signal out before a discrete switch changes and back in after it.
     switch_fade: Smoother,
+    /// Effective feedback/delay time in frames, glided so synced and note choices never jump.
+    feedback_delay_smoother: Smoother,
     target_switches: Switches,
     base_norm: [f64; param::COUNT],
     ramp_frames: u32,
@@ -529,6 +531,7 @@ pub struct Lion {
     comp_detect_coeff: f64,
     comp_attack_coeff: f64,
     comp_release_coeff: f64,
+    feedback_gate_open_coeff: f64,
     frame: u64,
     time: f64,
     ctrl: Controls,
@@ -612,12 +615,14 @@ impl Lion {
         let comp_detect_coeff = drive_coeff;
         let comp_attack_coeff = one_pole_coeff(COMP_ATTACK_S, sample_rate);
         let comp_release_coeff = one_pole_coeff(COMP_RELEASE_S, sample_rate);
+        let feedback_gate_open_coeff = one_pole_coeff(FEEDBACK_GATE_OPEN_SECONDS, sample_rate);
         let mut lion = Self {
             sample_rate,
             params,
             slot_of_param,
             smoothers: [Smoother::new(0.0, 1); SMOOTHED_COUNT],
             switch_fade: Smoother::new(1.0, Smoother::ramp_frames(SWITCH_FADE_SECONDS, sample_rate)),
+            feedback_delay_smoother: Smoother::new(0.0, 1),
             target_switches: Controls::default().switches(),
             base_norm: [0.0; param::COUNT],
             ramp_frames,
@@ -627,6 +632,7 @@ impl Lion {
             comp_detect_coeff,
             comp_attack_coeff,
             comp_release_coeff,
+            feedback_gate_open_coeff,
             frame: 0,
             time: 0.0,
             ctrl: Controls::default(),
@@ -722,6 +728,8 @@ impl Lion {
         self.target_switches = self.ctrl.switches();
         self.switch_fade.set_ramp(Smoother::ramp_frames(SWITCH_FADE_SECONDS, self.sample_rate));
         self.switch_fade.reset(1.0);
+        self.feedback_delay_smoother.set_ramp(Smoother::ramp_frames(RAMP_SECONDS, self.sample_rate));
+        self.feedback_delay_smoother.reset(0.0);
         self.tone_low.iter_mut().for_each(Emphasis::reset);
         self.tone_high.iter_mut().for_each(Emphasis::reset);
         self.tone_hp.iter_mut().for_each(FirstOrder::reset);
@@ -1068,7 +1076,6 @@ impl Lion {
             feedback_width,
             feedback_invert,
             feedback_gate,
-            feedback_delay_frames,
             comp_amount: self.value(param::COMPAMOUNT, None),
             comp_high_pass: self.flag(param::COMPHIGHPASS),
             output_gain: db_to_gain_f64(self.value(param::OUTPUT, Some(target::OUTPUT))),
@@ -1088,12 +1095,14 @@ impl Lion {
             },
         };
         if !self.controls_ready {
+            self.feedback_delay_smoother.reset(feedback_delay_frames as f32);
             self.ctrl = ctrl;
             self.target_switches = self.ctrl.switches();
             self.controls_ready = true;
             self.apply_controls(&ctrl);
             return;
         }
+        self.feedback_delay_smoother.set_target(feedback_delay_frames as f32);
         let mut ctrl = ctrl;
         let desired = ctrl.switches();
         let active = self.ctrl.switches();
@@ -1120,15 +1129,32 @@ impl Lion {
     /// the wet path is silent before fading it back in.
     fn step_switch_fade(&mut self) {
         let fade = self.switch_fade.next_value();
-        if fade <= 0.0
-            && self.switch_fade.is_settled()
-            && self.switch_fade.target() <= 0.0
-            && self.target_switches != self.ctrl.switches()
-        {
-            self.ctrl.set_switches(&self.target_switches);
-            let ctrl = self.ctrl;
-            self.apply_controls(&ctrl);
-            self.switch_fade.set_target(1.0);
+        if fade <= 0.0 && self.switch_fade.is_settled() && self.switch_fade.target() <= 0.0 {
+            let previous = self.ctrl.switches();
+            if self.target_switches != previous {
+                let next = self.target_switches;
+                if next.routing != previous.routing {
+                    for stage in &mut self.stages {
+                        for channel in stage {
+                            channel.reset();
+                        }
+                    }
+                } else {
+                    for (index, (old, new)) in previous.stages.iter().zip(&next.stages).enumerate() {
+                        if old != new
+                            && let Some(stage) = self.stages.get_mut(index)
+                        {
+                            for channel in stage {
+                                channel.reset();
+                            }
+                        }
+                    }
+                }
+                self.ctrl.set_switches(&next);
+                let ctrl = self.ctrl;
+                self.apply_controls(&ctrl);
+                self.switch_fade.set_target(1.0);
+            }
         }
     }
 
@@ -1246,6 +1272,9 @@ impl Lion {
             *slot = filtered.abs();
         }
         let target = (peak[0] * peak[0]).max(peak[1] * peak[1]);
+        if !ctrl.env.hold {
+            self.env_hold_frames = 0;
+        }
         if target > self.env_follow {
             self.env_hold_frames = if ctrl.env.hold { ctrl.env.hold_frames } else { 0 };
             self.env_follow += (target - self.env_follow) * ctrl.env.attack_coeff;
@@ -1301,7 +1330,8 @@ impl Lion {
             // The feedback gate follows whether there is input signal.
             let input_peak = raw[0].abs().max(raw[1].abs());
             if !ctrl.feedback_gate || input_peak > 1e-4 {
-                self.feedback_gate = 1.0;
+                self.feedback_gate += (1.0 - self.feedback_gate) * self.feedback_gate_open_coeff;
+                self.feedback_gate = flush_state(self.feedback_gate);
             } else {
                 let decay = (-1.0 / (2.0 * self.sample_rate)).exp();
                 self.feedback_gate = flush_state(self.feedback_gate * decay);
@@ -1313,7 +1343,7 @@ impl Lion {
         // so a sample arrives after exactly the chosen delay once the loop's shaper latency is
         // taken out of the tap.
         let capacity = self.feedback_delay.first().map_or(2.0, |line| line.capacity().max(2.0));
-        let delay_frames = ctrl.feedback_delay_frames.clamp(2.0, capacity);
+        let delay_frames = f64::from(self.feedback_delay_smoother.next_value()).clamp(2.0, capacity);
         let read_frames = feedback_read_frames(delay_frames, loop_latency, capacity);
         let mut loop_signal = [0.0; 2];
         let mut routing_delayed = [0.0; 2];
@@ -1338,8 +1368,8 @@ impl Lion {
         let drive_target = drive_peak * drive_peak;
         self.drive_power += (drive_target - self.drive_power) * self.drive_coeff;
         self.drive_power = flush_state(self.drive_power);
-        let drive_level = 10.0 * (2.0 * self.drive_power).max(1e-24).log10();
-        let drive_gain = if drive_level > 0.0 {
+        let drive_gain = if self.drive_power > 0.5 {
+            let drive_level = 10.0 * (2.0 * self.drive_power).log10();
             let shaped = 2.96 * (1.0 + 0.185 * drive_level).ln();
             db_to_gain_f64(shaped - drive_level)
         } else {
@@ -1461,16 +1491,23 @@ impl Lion {
         let target_power = peak * peak;
         self.comp_env += (target_power - self.comp_env) * self.comp_detect_coeff;
         self.comp_env = flush_state(self.comp_env);
-        let level_db = 10.0 * (2.0 * self.comp_env).max(1e-24).log10();
-        let threshold = COMP_THRESHOLD_BASE_DB + COMP_THRESHOLD_PER_AMOUNT_DB * ctrl.comp_amount.clamp(0.0, 1.0);
-        let over = level_db - threshold;
-        let target_gain_db = if ctrl.comp_amount <= 1e-6 { 0.0 } else { compression_gain_db(over) };
+        let target_gain_db = if ctrl.comp_amount <= 1e-6 {
+            0.0
+        } else {
+            let level_db = 10.0 * (2.0 * self.comp_env).max(1e-24).log10();
+            let threshold = COMP_THRESHOLD_BASE_DB + COMP_THRESHOLD_PER_AMOUNT_DB * ctrl.comp_amount.clamp(0.0, 1.0);
+            compression_gain_db(level_db - threshold)
+        };
         let gain_coeff =
             if target_gain_db < self.comp_gain_db { self.comp_attack_coeff } else { self.comp_release_coeff };
         self.comp_gain_db += (target_gain_db - self.comp_gain_db) * gain_coeff;
         self.comp_gain_db = flush_state(self.comp_gain_db);
-        let comp_gain = db_to_gain_f64(self.comp_gain_db);
-        let mut compressed = [routed[0] * comp_gain, routed[1] * comp_gain];
+        let mut compressed = if self.comp_gain_db == 0.0 {
+            routed
+        } else {
+            let comp_gain = db_to_gain_f64(self.comp_gain_db);
+            [routed[0] * comp_gain, routed[1] * comp_gain]
+        };
         if !compressed[0].is_finite() {
             compressed[0] = 0.0;
         }

@@ -1,6 +1,6 @@
 {
   "format": "suhina-preset",
-  "version": 2,
+  "version": 3,
   "device": "lion",
   "role": "effect",
   "name": "Moving Filter",

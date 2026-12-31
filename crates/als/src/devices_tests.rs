@@ -829,6 +829,11 @@ fn roar_takes_its_parameters_in_our_units() {
         manual_xml("Output_OutputGain", "0.5"),
         manual_xml("Output_DryWet", "1"),
         manual_xml("GlobalModulationAmount", "1.5"),
+        format!(
+            "<AudioSideChain><RoutedInput>{}</RoutedInput>{}</AudioSideChain>",
+            manual_xml("Volume", "0.5011872336"),
+            manual_xml("DryWet", "0.25")
+        ),
         manual_xml("ModulationSources_Lfo1_RateMode", "1"),
         manual_xml("ModulationSources_Lfo1_Rate", "1"),
         manual_xml("ModulationSources_Lfo1_SyncedRate", "0"),
@@ -929,6 +934,8 @@ fn roar_takes_its_parameters_in_our_units() {
     near("output", -6.0206);
     near("mix", 1.0);
     near("globalModAmount", 1.5);
+    near("sidechainGain", -6.0);
+    near("sidechainMix", 0.25);
     near("lfo1RateMode", 1.0);
     near("lfo1Rate", 1.0);
     near("lfo1Synced", 6.0);
