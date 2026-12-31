@@ -70,9 +70,6 @@ fn peak(preset: &Preset) -> Result<f32, String> {
     };
     let mut device =
         create_with(preset.device, f64::from(RATE), asset.as_ref()).ok_or("the device is not made at 48 kHz")?;
-    if let Some(profile) = preset.instrument.as_ref().and_then(|instrument| instrument.profile.as_ref()) {
-        device.load_model_state(&profile.encode()).map_err(|e| format!("instrument: {e}"))?;
-    }
     let info = device.info().clone();
     for (id, value) in &preset.params {
         device.set_param(info.param_index(id).unwrap(), *value);

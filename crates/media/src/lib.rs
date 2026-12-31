@@ -368,12 +368,19 @@ pub fn locate(file: &str, absolute: Option<&str>, project_dir: &Path, trusted: &
     // folder: its parent is the empty path, which has no absolute form of its own.
     let project_dir = if project_dir.as_os_str().is_empty() { Path::new(".") } else { project_dir };
     let root = std::path::absolute(project_dir).ok()?;
-    inside(file, absolute, &root).or_else(|| {
+    // The project, or an Instrument preset in the library, may name a preset's asset by its place
+    // before the `User` folder: it is looked for there under the same rules.
+    let moved = |name: &str| moved_preset_asset(Path::new(name)).and_then(|path| Some(path.to_str()?.to_owned()));
+    let moved_inside = || {
+        let (file, absolute) = (moved(file), absolute.and_then(moved));
+        let first = file.as_deref().or(absolute.as_deref())?;
+        inside(first, absolute.as_deref(), &root)
+    };
+    inside(file, absolute, &root).or_else(moved_inside).or_else(|| {
         let from_root = joined(&root, file);
         let named: Vec<PathBuf> = [absolute.map(PathBuf::from), from_root].into_iter().flatten().collect();
         named.iter().find_map(|path| trusted.find(path)).or_else(|| {
-            // The project may name a preset's asset by its place before the `User` folder. A single
-            // file trusted there is the same file here.
+            // A single file trusted in the old place is the same file in the new one.
             named.iter().find_map(|path| {
                 let moved = moved_preset_asset(path)?;
                 trusted.find(&moved).or_else(|| (trusted.files.contains(path) && moved.is_file()).then_some(moved))

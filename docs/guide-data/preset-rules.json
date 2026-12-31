@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "presetVersions": [1, 2, 3, 4],
+  "presetVersions": [3, 4],
   "maxFileBytes": 60000,
   "maxFiles": 20,
   "text": { "name": 64, "author": 64, "artist": 64, "description": 500, "tag": 32, "tags": 8 },
@@ -1855,11 +1855,11 @@
         { "id": "output", "min": -12, "max": 12 },
         { "id": "scale", "min": -2, "max": 2 },
         { "id": "adaptiveQ", "min": 0, "max": 1 },
-        { "id": "audition", "min": 0, "max": 24 },
-        { "id": "auditionLevel", "min": -30, "max": 12 },
+        { "id": "audition", "min": 0, "max": 0 },
+        { "id": "auditionLevel", "min": 0, "max": 0 },
         { "id": "spectralWay", "min": 0, "max": 2 },
         { "id": "spectralResolution", "min": 0, "max": 3 },
-        { "id": "auditionKind", "min": 0, "max": 2 }
+        { "id": "auditionKind", "min": 0, "max": 0 }
       ]
     },
     {

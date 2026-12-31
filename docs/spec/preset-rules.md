@@ -47,13 +47,13 @@ number (`\u{202e}`).
   deeper than a preset can be.
 - **Its fields:** one a preset does not have, another format (a drum kit is told as such), an
   unknown version or device, or a role that is not the device's.
+- **Instrument:** every preset of it. One can bring a sample or a fitted model of the sender's own,
+  and such files are not shared yet.
 - **Parameters:** one missing, one the device does not have, or a value that is not a number in the
   parameter's range. So is a value from before the device changed that Suhina now reads as another:
   the preset has to be saved again.
 - **`file`:** anything but the key of a file that ships with the preset's own device,
   `builtin:<device id>/<file name>`.
-- **`instrument`:** a sample or a fitted model of its own. Presets that need a file of the sender's
-  are not shared yet. A modal profile, which is inside the preset, passes.
 - **Texts:** a missing name or author, no tag, the same tag twice, a text over its limit, and in any
   text a control or hidden character, a web address or a file's path. A slash alone is not a path,
   so the tag "mid/side" and the word "/pad" pass, and "/take.wav" does not. The name must also be
@@ -78,7 +78,7 @@ committed file from `main`, as it reads the settings. Schema 1:
 ```json
 {
   "schema": 1,
-  "presetVersions": [1, 2, 3, 4],
+  "presetVersions": [3, 4],
   "maxFileBytes": 60000,
   "maxFiles": 20,
   "text": { "name": 64, "author": 64, "artist": 64, "description": 500, "tag": 32, "tags": 8 },
@@ -94,6 +94,14 @@ committed file from `main`, as it reads the settings. Schema 1:
 }
 ```
 
+- `presetVersions` holds the versions whose values are all read as they are. An older file can hold
+  values that Suhina moves to others, which the website cannot tell, so its sender saves the preset
+  again. The command takes older versions too, as some stock presets have, and refuses only a value
+  that would be moved.
+- The EQ's `audition`, `auditionLevel` and `auditionKind` have the range 0 to 0. They are what is
+  heard while a band is dragged, and Suhina never saves them.
+- Instrument is listed though its presets are not shared, because no preset may have its name.
+
 A test compares the file with the device registry, so a change to a device's parameters, name or
 shipped files fails until the file is written again:
 
@@ -106,5 +114,5 @@ adding its file.
 
 ## Not yet
 
-- Presets that bring a sample, an amp model or a cabinet of their own.
+- Instrument presets, and presets that bring a sample, an amp model or a cabinet of their own.
 - Drum kits and collections of presets.

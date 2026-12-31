@@ -40,7 +40,7 @@ fn one(faults: &[String], starts: &str, holds: &str) {
 
 #[test]
 fn a_preset_of_every_device_can_be_shared() {
-    for info in DEVICES {
+    for info in DEVICES.iter().filter(|info| info.id != NOT_SHARED) {
         assert_eq!(told(&good(&info.id).to_string()), Vec::<String>::new(), "{}", info.id);
     }
 }
@@ -143,25 +143,31 @@ fn only_a_file_that_ships_with_the_device_is_named() {
 }
 
 #[test]
-fn an_instrument_preset_with_a_file_of_its_own_is_refused() {
-    let shared = |instrument: &InstrumentPreset, revision: f64| {
-        let bytes = write_instrument_preset("Mine", &[("model_revision", revision)], instrument).unwrap();
-        let mut file: Value = serde_json::from_slice(&bytes).unwrap();
-        file["author"] = "me".into();
-        file["tags"] = json!(["plain"]);
-        told(&file.to_string())
-    };
+fn an_instrument_preset_is_refused_with_and_without_a_file_of_its_own() {
+    one(&told(&good("instrument").to_string()), "device: ", "not shared yet");
     let sample = PresetSample { scope: PresetSourceScope::Library, path: "Mine.wav".into(), sha256: [0; 32], bytes: 1 };
     let model = PresetModel { path: "Mine.assets/fitted-model.bin".into(), sha256: [0; 32], bytes: 1 };
     let none = InstrumentPreset { profile: None, sample: None, model: None };
-    assert_eq!(shared(&none, 1.0), Vec::<String>::new());
-    one(
-        &shared(&InstrumentPreset { sample: Some(sample), ..none.clone() }, 1.0),
-        "instrument: ",
-        "sample file of its own",
-    );
-    one(&shared(&InstrumentPreset { model: Some(model), ..none }, 4.0), "instrument: ", "model file of its own");
-    one(&changed(|file| file["instrument"] = json!({})), "instrument: ", "is for Utility");
+    for (instrument, revision) in [
+        (none.clone(), 1.0),
+        (InstrumentPreset { sample: Some(sample), ..none.clone() }, 1.0),
+        (InstrumentPreset { model: Some(model), ..none }, 4.0),
+    ] {
+        let bytes = write_instrument_preset("Mine", &[("model_revision", revision)], &instrument).unwrap();
+        one(&told(&String::from_utf8(bytes).unwrap()), "device: ", "a sample or model file of its own");
+    }
+    one(&changed(|file| file["instrument"] = json!({})), "file: ", "no field \"instrument\"");
+}
+
+/// The EQ's audition is what is heard while a band is dragged; the reader drops it from a file.
+#[test]
+fn an_eq_preset_that_holds_an_audition_is_refused() {
+    for id in suhina_model::EQ_PASSING {
+        let mut file = good("eq");
+        assert_eq!(file["params"][id], 0.0, "{id}");
+        file["params"][id] = 1.into();
+        one(&told(&file.to_string()), "params: ", &format!("{id} is 1.0, outside 0 to 0"));
+    }
 }
 
 #[test]
@@ -362,7 +368,7 @@ fn the_websites_rules_are_the_devices_of_today() {
 
     let read: Value = serde_json::from_str(&rules).unwrap();
     assert_eq!(read["schema"], 1);
-    assert_eq!(read["presetVersions"], json!([1, 2, 3, 4]));
+    assert_eq!(read["presetVersions"], json!([3, 4]));
     assert_eq!((&read["maxFileBytes"], &read["maxFiles"]), (&json!(60_000), &json!(20)));
     assert_eq!(
         read["text"],
@@ -377,7 +383,10 @@ fn the_websites_rules_are_the_devices_of_today() {
         assert_eq!(params.len(), info.params.len(), "{}", info.id);
         for (param, known) in params.iter().zip(info.params.iter()) {
             assert_eq!(param["id"], *known.id);
-            assert_eq!((param["min"].as_f64(), param["max"].as_f64()), (Some(known.min), Some(known.max)));
+            assert_eq!((param["min"].as_f64(), param["max"].as_f64()), {
+                let (min, max) = range(info, known);
+                (Some(min), Some(max))
+            });
         }
     }
     for (key, _, text) in STOCK {

@@ -9,7 +9,7 @@ use std::fmt::{self, Write};
 
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
-use suhina_device_api::{DeviceInfo, Role};
+use suhina_device_api::{DeviceInfo, ParamInfo, Role};
 
 use super::{
     DEVICES, MAX_PRESET_DESCRIPTION, MAX_PRESET_NAME, MAX_PRESET_TAG, MAX_PRESET_TAGS, PRESET_VERSION, Preset,
@@ -22,20 +22,13 @@ pub const MAX_SHARED_PRESET_BYTES: usize = 60_000;
 pub const MAX_SHARED_PRESETS: usize = 20;
 
 /// The fields a preset file may have.
-const FIELDS: [&str; 12] = [
-    "format",
-    "version",
-    "device",
-    "role",
-    "name",
-    "author",
-    "artist",
-    "description",
-    "tags",
-    "file",
-    "params",
-    "instrument",
-];
+const FIELDS: [&str; 11] =
+    ["format", "version", "device", "role", "name", "author", "artist", "description", "tags", "file", "params"];
+/// The oldest version whose values are all read as they are. The website takes no older one, since it
+/// cannot tell which values the reader moves; the check here can, and stock presets have older ones.
+const OLDEST_AS_READ: u64 = 3;
+/// The device whose presets are not shared yet. The rules still list it: no preset takes its name.
+const NOT_SHARED: &str = "instrument";
 /// The longest file name Linux and macOS take, in bytes.
 const MAX_FILE_NAME_BYTES: usize = 255;
 /// The most faults told of one file: a file made to be wrong has thousands.
@@ -133,6 +126,12 @@ pub(crate) fn read_shared(data: &[u8]) -> Result<Preset, Vec<PresetFault>> {
     let Some(info) = info(id) else {
         return refuse("device", format!("{} is not a built-in device", excerpt(id)));
     };
+    if id == NOT_SHARED {
+        return refuse(
+            "device",
+            "Instrument presets are not shared yet: one can bring a sample or model file of its own".into(),
+        );
+    }
 
     let mut faults: Vec<PresetFault> = file
         .keys()
@@ -147,9 +146,6 @@ pub(crate) fn read_shared(data: &[u8]) -> Result<Preset, Vec<PresetFault>> {
     if let Some(named) = file.get("file") {
         faults.extend(file_fault(named, info).map(|reason| PresetFault::new("file", reason)));
     }
-    if let Some(state) = file.get("instrument") {
-        faults.extend(instrument_fault(state, info).map(|reason| PresetFault::new("instrument", reason)));
-    }
     let values = file.get("params").and_then(Value::as_object);
     match values {
         Some(values) => params(values, info, &mut faults),
@@ -159,7 +155,7 @@ pub(crate) fn read_shared(data: &[u8]) -> Result<Preset, Vec<PresetFault>> {
         return Err(faults);
     }
 
-    // The app's reader has the last word on what only it knows, such as an Instrument's profile.
+    // The app's reader has the last word on what only it knows.
     let preset = match read_preset_file(data) {
         Ok((preset, _)) => preset,
         Err(e) => return refuse("file", e),
@@ -326,18 +322,14 @@ fn file_fault(named: &Value, info: &DeviceInfo) -> Option<String> {
     Some(format!("{} {what}; a shared preset uses only the files that ship with {}", excerpt(named), info.name))
 }
 
-/// What is wrong with an Instrument's own state as far as sharing goes; the reader checks the rest.
-fn instrument_fault(state: &Value, info: &DeviceInfo) -> Option<String> {
-    if &*info.id != "instrument" {
-        return Some(format!("is an Instrument's state, and the preset is for {}", info.name));
+/// The values a shared preset may give `param`. The EQ's audition is passing state that no preset
+/// holds, so it stays at its default, off.
+fn range(info: &DeviceInfo, param: &ParamInfo) -> (f64, f64) {
+    if info.id == "eq" && suhina_model::EQ_PASSING.contains(&&*param.id) {
+        (param.default, param.default)
+    } else {
+        (param.min, param.max)
     }
-    let brings = |field: &str| state.get(field).is_some_and(|file| !file.is_null());
-    let what = match (brings("sample"), brings("model")) {
-        (true, _) => "sample",
-        (_, true) => "model",
-        _ => return None,
-    };
-    Some(format!("the preset brings a {what} file of its own, and only presets that need none are shared"))
 }
 
 /// Every parameter of the device, each in its range, and no other.
@@ -345,11 +337,12 @@ fn params(values: &Map<String, Value>, info: &DeviceInfo, faults: &mut Vec<Prese
     let mut fault = |reason: String| faults.push(PresetFault::new("params", reason));
     for param in info.params.iter() {
         let id = &param.id;
+        let (min, max) = range(info, param);
         match values.get(&**id).map(Value::as_f64) {
             None => fault(format!("{id} is missing")),
             Some(None) => fault(format!("{id} is not a number")),
-            Some(Some(value)) if !(param.min..=param.max).contains(&value) => {
-                fault(format!("{id} is {value:?}, outside {} to {}", param.min, param.max));
+            Some(Some(value)) if !(min..=max).contains(&value) => {
+                fault(format!("{id} is {value:?}, outside {min} to {max}"));
             }
             Some(Some(_)) => {}
         }
@@ -387,7 +380,7 @@ fn excerpt(text: &str) -> String {
 /// The rules as `docs/guide-data/preset-rules.json` holds them for the website: the limits, and
 /// every device with its shipped files and its parameters' ranges, one parameter a line.
 pub fn preset_rules() -> String {
-    let versions: Vec<String> = (1..=PRESET_VERSION).map(|version| version.to_string()).collect();
+    let versions: Vec<String> = (OLDEST_AS_READ..=PRESET_VERSION).map(|version| version.to_string()).collect();
     let mut rules = format!(
         "{{\n  \"schema\": 1,\n  \"presetVersions\": [{}],\n  \"maxFileBytes\": {MAX_SHARED_PRESET_BYTES},\n  \
          \"maxFiles\": {MAX_SHARED_PRESETS},\n  \"text\": {{ \"name\": {MAX_PRESET_NAME}, \"author\": \
@@ -408,7 +401,8 @@ pub fn preset_rules() -> String {
             role_name(info.role),
             lines(&files),
             lines(info.params.iter().map(|param| {
-                format!("{{ \"id\": {}, \"min\": {}, \"max\": {} }}", Value::from(&*param.id), param.min, param.max)
+                let (min, max) = range(info, param);
+                format!("{{ \"id\": {}, \"min\": {min}, \"max\": {max} }}", Value::from(&*param.id))
             })),
         );
     }

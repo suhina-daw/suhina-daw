@@ -59,6 +59,11 @@ impl Draft {
         }
     }
 
+    /// A text that was refused and is not yet corrected.
+    fn is_refused(&self) -> bool {
+        self.text != self.saved && self.refused.as_ref() == Some(&self.text)
+    }
+
     fn waits(&self) -> bool {
         self.text != self.saved && self.refused.as_ref() != Some(&self.text)
     }
@@ -69,6 +74,8 @@ impl Draft {
 pub(super) struct Edit {
     key: String,
     drafts: [Draft; 4],
+    /// Something was saved since the fields opened, so a search may list other presets now.
+    changed: bool,
 }
 
 fn texts(details: &PresetDetails) -> [String; 4] {
@@ -108,13 +115,13 @@ pub(super) fn show(
     // Another item was selected with a text still in its field: it is saved, not lost.
     if state.preset_edit.as_ref().is_some_and(|edit| one.as_ref().is_none_or(|one| one.key != edit.key)) {
         save_waiting(state, projects, out, None);
-        state.preset_edit = None;
+        close(state);
     }
     let Some(one) = one else { return false };
     let Some(details) = details_of(projects, &one) else { return false };
     let own = state.user_preset(&one).is_some();
     if !own {
-        state.preset_edit = None;
+        close(state);
     }
     let inside = area.shrink2(Vec2::new(PAD, 4.0));
     if state.preset_edit.is_some() {
@@ -142,7 +149,12 @@ fn show_texts(
     if own {
         let button = Rect::from_min_size(Pos2::new(right - BUTTON.x, inside.top()), BUTTON);
         if widgets::button(ui, ui.painter(), button, "Edit", "Edit preset details") {
-            state.preset_edit = Some(Edit { key: one.key.clone(), drafts: texts(details).map(Draft::new) });
+            // A text that was refused before is still there to be corrected.
+            let kept = state.preset_refused.iter().position(|edit| edit.key == one.key);
+            state.preset_edit = Some(match kept {
+                Some(index) => state.preset_refused.remove(index),
+                None => Edit { key: one.key.clone(), drafts: texts(details).map(Draft::new), changed: false },
+            });
             ui.ctx().request_repaint();
         }
         right = button.left() - PAD;
@@ -203,15 +215,16 @@ fn show_fields(
 
     let done = Rect::from_min_size(Pos2::new(inside.right() - BUTTON.x, inside.top()), BUTTON);
     let undo = done.translate(Vec2::new(-BUTTON.x - 4.0, 0.0));
-    // Only while the last change to the presets is one to this preset's details: the button says
-    // so, and Ctrl+Z reaches the rest in its turn.
+    // The last change to this preset's details, whatever was changed after it; Ctrl+Z takes the
+    // changes back in their turn.
     let own = one.path().is_some_and(|path| projects.undoes_details_of(&path));
     let name = Rect::from_min_max(inside.min, Pos2::new(undo.left() - PAD, inside.top() + BUTTON.y));
     let font = theme::ui_font(theme::TEXT_SMALL);
     widgets::text_in(ui.painter(), name, Align2::LEFT_CENTER, &one.name, font, inks().primary);
     if own && widgets::button(ui, ui.painter(), undo, "Undo", "Undo preset details") {
-        out.presets.push(super::preset_view::PresetAsk::UndoDetails);
+        out.presets.push(super::preset_view::PresetAsk::UndoDetails(one.key.clone()));
         if let Some(edit) = state.preset_edit.as_mut() {
+            edit.changed = true;
             // A text that was refused goes too; the fields take in what the preset has now.
             for draft in &mut edit.drafts {
                 *draft = Draft::new(draft.saved.clone());
@@ -220,9 +233,37 @@ fn show_fields(
         ui.ctx().request_repaint();
     }
     if widgets::button(ui, ui.painter(), done, "Done", "Close preset details") {
+        // A refused text is tried again, so the reason is said again, and holds the fields open.
+        if let Some(edit) = state.preset_edit.as_mut() {
+            edit.drafts.iter_mut().for_each(|draft| draft.refused = None);
+        }
         save_waiting(state, projects, out, None);
-        state.preset_edit = None;
+        if state.preset_edit.as_ref().is_some_and(|edit| !edit.drafts.iter().any(Draft::is_refused)) {
+            close(state);
+        }
         ui.ctx().request_repaint();
+    }
+}
+
+/// Closes the fields. A refused text is kept for the next time they open on the same preset. What a
+/// search lists is found again now, not at each edit, which could take the preset out of the list
+/// and close its fields while the person is still writing.
+fn close(state: &mut BrowserState) {
+    let Some(edit) = state.preset_edit.take() else { return };
+    if edit.changed {
+        state.refresh();
+    }
+    if edit.drafts.iter().any(Draft::is_refused) {
+        state.preset_refused.push(Edit { changed: false, ..edit });
+    }
+}
+
+/// Forgets the edits of the preset `key`, which was deleted: another of its name is another preset.
+pub(super) fn forget(state: &mut BrowserState, key: &str) {
+    state.preset_undo.retain(|undo| undo.key != key);
+    state.preset_refused.retain(|edit| edit.key != key);
+    if state.preset_edit.as_ref().is_some_and(|edit| edit.key == key) {
+        state.preset_edit = None;
     }
 }
 
@@ -281,8 +322,10 @@ fn save_waiting(state: &mut BrowserState, projects: &mut Projects, out: &mut Bro
             Value::Array(tags) => tags.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
             text => text.as_str().unwrap_or_default().to_owned(),
         };
+        let changed = reply[*param] != reply["before"][*param];
         *draft = Draft::new(saved);
-        if let (Some(label), true) = (projects.preset_steps().0, reply[*param] != reply["before"][*param]) {
+        if let (Some(label), true) = (projects.preset_steps().0, changed) {
+            edit.changed = true;
             out.status = Some(Status::Done(label.to_owned()));
         }
     }

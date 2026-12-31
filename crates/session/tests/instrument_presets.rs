@@ -365,3 +365,51 @@ fn a_project_finds_a_collected_source_after_its_preset_moved_to_user() {
     assert!(decoded.warnings.is_empty(), "{:?}", decoded.warnings);
     assert_eq!(render(&reopened, &decoded.pool), expected);
 }
+
+/// A second preset that names the first one's collected source by its place in the library finds it
+/// after the first has moved into User, and still refuses another file there.
+#[test]
+fn a_preset_that_shares_a_moved_presets_source_still_plays() {
+    let root = TempDir::new("instrument-shared-source");
+    let original = root.join("original.wav");
+    source(&original);
+    let library = root.join("library");
+    let device = library.join("Presets").join("instrument");
+    let bell = save(&mut loaded(&library, Some(&original)), true);
+    // As they lay before the User folder: Bell with its assets, and Echo naming them.
+    let old_bell = device.join(bell.file_name().unwrap());
+    std::fs::rename(&bell, &old_bell).unwrap();
+    std::fs::rename(device.join("User").join("Bell.assets"), device.join("Bell.assets")).unwrap();
+    let mut author = session();
+    author.set_library_base(library.clone());
+    author.execute("device.add", &json!({"track":1,"preset":old_bell})).unwrap();
+    let expected = render(author.project(), author.audio());
+    assert!(expected.iter().any(|v| v.abs() > 0.001));
+    let echo = author.execute("device.savePreset", &json!({"track":1,"device":0,"name":"Echo"})).unwrap();
+    let echo = PathBuf::from(echo["preset"].as_str().unwrap());
+    assert!(std::fs::read_to_string(&echo).unwrap().contains("Presets/instrument/Bell.assets/"));
+
+    suhina_session::move_old_presets(&library, &mut suhina_library::Library::new(None));
+    assert!(!device.join("Bell.assets").exists());
+    let add = |preset: &Path| {
+        let mut receiver = session();
+        receiver.set_library_base(library.clone());
+        let added = receiver.execute("device.add", &json!({"track":1,"preset":preset}));
+        (added, receiver)
+    };
+    for preset in [&bell, &echo] {
+        let (added, receiver) = add(preset);
+        assert!(added.unwrap()["file_missing"].is_null(), "{}", preset.display());
+        assert_eq!(render(receiver.project(), receiver.audio()), expected, "{}", preset.display());
+    }
+    let assets = device.join("User").join("Bell.assets");
+    let digest = std::fs::read_dir(&assets).unwrap().next().unwrap().unwrap().path();
+    suhina_test_support::write_wav(
+        &digest.join("original.wav"),
+        48000,
+        1,
+        suhina_test_support::WavFormat::Int16,
+        &[0.1; 9600],
+    );
+    assert!(add(&echo).0.is_err(), "a file with other bytes is not the source");
+}

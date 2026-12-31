@@ -27,14 +27,27 @@ pub const USER_FOLDER: &str = suhina_media::USER_PRESETS_FOLDER;
 /// The folder below `Presets/<device>/` that the presets that ship with Suhina are copied to.
 pub const SHIPPED_FOLDER: &str = "Suhina";
 
-/// The folder the person's own presets of `device` go to, made when it is not there. One that is
-/// a link is refused: what lies behind it is not listed (`user_preset`).
+/// The library's folder `Presets/<device>/<kind>`, made when it is not there. A link at any of the
+/// three is refused: what lies behind it is not listed (`user_preset`), and may be another place's.
+fn ready_folder(base: &Path, device: &str, kind: &str) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(base).map_err(|e| format!("{} could not be made: {e}", base.display()))?;
+    let mut folder = base.to_path_buf();
+    for part in ["Presets", device, kind] {
+        folder.push(part);
+        if std::fs::symlink_metadata(&folder).is_err() {
+            std::fs::create_dir(&folder)
+                .map_err(|e| format!("the library's {} folder could not be made: {e}", folder.display()))?;
+        }
+        if !std::fs::symlink_metadata(&folder).is_ok_and(|meta| meta.file_type().is_dir()) {
+            return Err(format!("{} is a link or a file, not a folder", folder.display()));
+        }
+    }
+    Ok(folder)
+}
+
+/// The folder the person's own presets of `device` go to.
 pub(crate) fn ready_user_folder(base: &Path, device: &str) -> Result<PathBuf, String> {
-    let folder = base.join("Presets").join(device).join(USER_FOLDER);
-    std::fs::create_dir_all(&folder)
-        .map_err(|e| format!("the library's {} folder could not be made: {e}", folder.display()))?;
-    let plain = std::fs::symlink_metadata(&folder).is_ok_and(|meta| meta.file_type().is_dir());
-    if plain { Ok(folder) } else { Err(format!("{} is a link, not a folder", folder.display())) }
+    ready_folder(base, device, USER_FOLDER)
 }
 
 /// Whether `path`, below the library's `Presets`, is `<device>/<file>`: where presets were saved
@@ -118,15 +131,13 @@ fn move_to_user(base: &Path, path: &Path) -> Result<(), String> {
 pub fn unpack_stock_presets(base: &Path) -> usize {
     let mut written = 0;
     for (device, name, bytes) in suhina_device_registry::stock_preset_files() {
-        let folder = base.join("Presets").join(device).join(SHIPPED_FOLDER);
+        let Ok(folder) = ready_folder(base, device, SHIPPED_FOLDER) else { continue };
         let target = folder.join(name);
         if let Ok(meta) = std::fs::symlink_metadata(&target) {
             let ours = meta.file_type().is_file() && meta.permissions().readonly();
             if !ours || std::fs::read(&target).is_ok_and(|there| there == bytes) {
                 continue;
             }
-        } else if std::fs::create_dir_all(&folder).is_err() {
-            continue;
         }
         allow_replacing(&target);
         if suhina_fs::write_atomic(&target, bytes).is_ok() {
