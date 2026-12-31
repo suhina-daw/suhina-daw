@@ -114,7 +114,14 @@ fn a_link_is_refused_wherever_it_is() {
     let said = |link: &Path| format!("{}: file: is a link, not a preset file\n", link.display());
     assert_eq!(check(&[&to_file]), (Some(1), said(&to_file)));
     assert_eq!(check(&[&to_folder]), (Some(1), said(&to_folder)));
+    // With the slash a shell completes a folder's name with, the system would look behind the link.
+    let slash = |path: &Path| PathBuf::from(format!("{}/", path.display()));
+    assert_eq!(check(&[&slash(&to_folder)]), (Some(1), said(&slash(&to_folder))));
     assert_eq!(check(&[&dir.join("eq")]), (Some(1), said(&to_folder)));
     assert_eq!(check(&[&good]), (Some(0), String::new()));
+
+    std::fs::copy(&good, bad.join("Bad.eq.preset.suhina")).unwrap();
+    assert_eq!(check(&[&slash(&to_folder)]), (Some(1), said(&slash(&to_folder))), "also when what it leads to is fine");
+    assert_eq!(check(&[&slash(&bad)]), (Some(0), String::new()), "a folder of its own");
     std::fs::remove_dir_all(&dir).unwrap();
 }
