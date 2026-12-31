@@ -534,25 +534,12 @@ fn settings_set_the_toolbar_size_and_the_mouse_switches() {
 
     harness.get_by_label("Settings page: Keys").click();
     harness.run();
-    // The workflow settings write to the keymap, which is handed out to be saved. They are the
-    // page's last rows: the wheel scrolls them into view.
-    for _ in 0..20 {
-        harness.hover_at(egui::pos2(SIZE.0 / 2.0, SIZE.1 / 2.0));
-        harness.input_mut().events.push(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -120.0),
-            modifiers: Modifiers::NONE,
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Unknown,
-        });
-        harness.run();
-    }
+    // The mouse switches are the first group on Keys and save to the keymap.
     assert!(
         harness.query_by_label("Right click on a note: Every tool").is_some(),
         "each setting is a row of its short choices"
     );
     assert!(!harness.state().keymap().mouse().right_deletes, "off until it is turned on");
-    // Under the window's edge until the page is scrolled to it.
     harness.get_by_label("Right click on a note: Every tool").scroll_to_me();
     harness.run();
     harness.get_by_label("Right click on a note: Every tool").click();

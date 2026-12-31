@@ -30,6 +30,7 @@ use crate::kit::widgets::{self, Action, Drag, VOLUME_RANGE, volume_position};
 use crate::kit::{menu, motion};
 
 mod clip;
+mod elapsed;
 pub(crate) use clip::muted_clip_gray;
 mod header;
 mod header_layout;
@@ -529,14 +530,13 @@ fn show_lanes(
     // laid out in its content box, inside its border and padding (#1336).
     let inside = arrangement.paint(&ui.painter_at(whole), whole).content;
     // The toolbar along the top, when it is on (#991); the view under it.
-    let area = if state.toolbar && inside.height() > tools::TOOLBAR * 2.0 {
+    let mut area = if state.toolbar && inside.height() > tools::TOOLBAR * 2.0 {
         let bar = Rect::from_min_size(inside.min, Vec2::new(inside.width(), tools::TOOLBAR));
         tools::toolbar(ui, bar, state);
         Rect::from_min_max(Pos2::new(inside.left(), bar.bottom() + 1.0), inside.max)
     } else {
         inside
     };
-    let painter = ui.painter_at(area);
     // The playhead's look, `playhead { color; width }`, taken before anything else in the view:
     // the style tree holds a bounded number of elements a frame (ADR 0031), and zoomed far out
     // the clips of a large project fill it, so the playhead, drawn last over them, got no style
@@ -561,7 +561,7 @@ fn show_lanes(
         let headers = egui::Rangef::new(area.right() - state.header_width, area.right());
         (headers, egui::Rangef::new(area.left(), headers.min - 1.0))
     };
-    let time = Rect::from_x_y_ranges(time_x, area.y_range());
+    let mut time = Rect::from_x_y_ranges(time_x, area.y_range());
     let ruler = Rect::from_min_size(time.min, Vec2::new(time.width(), RULER));
     let loop_row =
         Rect::from_min_size(Pos2::new(time.left(), ruler.bottom() + 1.0), Vec2::new(time.width(), loop_row_height()));
@@ -591,18 +591,39 @@ fn show_lanes(
     };
     // Each return its own height (a row by default, its bottom edge dragged to change it), the
     // main track a row.
-    let fixed_height =
-        returns.iter().map(|l| state.return_height(l.track) + 1.0 + state.below(l.track, timeline)).sum::<f32>()
-            + if main_volume_db.is_some() {
-                state.main_height + 1.0 + state.automation.height(TrackId::MAIN, &timeline.automation)
-            } else {
-                0.0
-            };
+    let returns_height =
+        returns.iter().map(|l| state.return_height(l.track) + 1.0 + state.below(l.track, timeline)).sum::<f32>();
+    let main_rows = if main_volume_db.is_some() {
+        state.main_height + 1.0 + state.automation.height(TrackId::MAIN, &timeline.automation)
+    } else {
+        0.0
+    };
+    let fixed_height = returns_height + main_rows;
+    // Leave the focused lane intact and keep the fixed rows inside their half of the view.
+    let room = area.bottom() - marker_row.bottom() - 1.0;
+    let elapsed_strip = if focus.is_none()
+        && timeline.tempo.is_some()
+        && area.height() > 180.0
+        && room - elapsed::HEIGHT >= 2.0 * fixed_height
+    {
+        let bottom = area.bottom();
+        area.max.y -= elapsed::HEIGHT;
+        time.max.y = area.max.y;
+        Some(Rect::from_x_y_ranges(area.x_range(), egui::Rangef::new(area.bottom(), bottom)))
+    } else {
+        None
+    };
+    let painter = ui.painter_at(area);
     // They take at most half the room under the rulers, so the track lanes never vanish under
     // them in a short view.
     let room = (area.bottom() - marker_row.bottom() - 1.0).max(0.0);
     let fixed_top = (area.bottom() - fixed_height.min(room / 2.0)).max(marker_row.bottom() + 1.0);
     let fixed = Rect::from_min_max(Pos2::new(area.left(), fixed_top), area.max);
+    // Main keeps the bottom of them; the returns have the room above it and scroll there when it is
+    // too short for them all, so no lane lies over another one (#1798).
+    let returns_bottom = (fixed.bottom() - main_rows).max(fixed.top());
+    let returns_area = Rect::from_min_max(fixed.min, Pos2::new(fixed.right(), returns_bottom));
+    let returns_past = (returns_height - returns_area.height()).max(0.0);
     let lanes_area =
         Rect::from_min_max(Pos2::new(area.left(), marker_row.bottom() + 1.0), Pos2::new(area.right(), fixed_top - 1.0));
     let bar_beats = if timeline.bar_beats > 0.0 { timeline.bar_beats } else { 4.0 };
@@ -635,7 +656,7 @@ fn show_lanes(
     let ruler_zoom = matches!(state.gesture.get(), Some(Gesture::RulerZoom { .. }));
     if let Some(&Gesture::RulerZoom { origin, width, scroll }) = state.gesture.get() {
         if let Some(pointer) = ui.ctx().pointer_latest_pos() {
-            let factor = ((pointer.y - origin.y) * 0.012).exp();
+            let factor = crate::kit::time_axis::ruler_zoom_factor(pointer.y - origin.y);
             (state.beat_width, state.scroll.x) =
                 zoom_at(width, scroll, origin.x - time.left(), factor, state.fit_beat_width);
             state.zoom_reach = f64::from((state.scroll.x + time.width()) / state.beat_width);
@@ -671,8 +692,14 @@ fn show_lanes(
             let steps = if wheel.y == 0.0 { wheel.x } else { wheel.y };
             let factor = (steps * LANE_ZOOM_PER_POINT).exp();
             if steps != 0.0 && pointer.y > fixed.top() {
-                // Over the returns and the main track, which do not scroll: their own rows.
-                state.zoom_fixed(&returns, timeline, factor, pointer.y - fixed.top(), lanes_area.height());
+                // Over the returns and the main track, which the tracks' scroll leaves alone: their
+                // own rows.
+                let offset = if pointer.y < returns_area.bottom() {
+                    pointer.y - returns_area.top() + state.returns_scroll
+                } else {
+                    pointer.y - returns_area.bottom() + returns_height
+                };
+                state.zoom_fixed(&returns, timeline, factor, offset, lanes_area.height());
             } else if steps != 0.0 && pointer.y > lanes_area.top() {
                 let lanes: Vec<&Lane> = drawn.iter().filter_map(|d| timeline.lanes.get(d.lane)).collect();
                 // A row made taller past the bottom keeps its bottom in view, and its top first.
@@ -688,9 +715,14 @@ fn show_lanes(
             if !ruler_zoom && time.contains(pointer) {
                 state.scroll.x -= wheel.x;
             }
-            state.scroll.y -= wheel.y;
+            if returns_past > 0.5 && returns_area.y_range().contains(pointer.y) {
+                state.returns_scroll -= wheel.y;
+            } else {
+                state.scroll.y -= wheel.y;
+            }
         }
     }
+    state.returns_scroll = state.returns_scroll.clamp(0.0, returns_past);
     // Free movement with the middle button held: the timeline follows the pointer both ways.
     let (middle_pressed, middle_down, delta) = ui.input(|i| {
         (
@@ -948,15 +980,6 @@ fn show_lanes(
         }
     }
     ruler_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Ruler"));
-    // The ruler is the deliberate seek: while playing, the jump waits for the next boundary of the
-    // global launch quantisation, and shows where it goes until then (#657).
-    if ruler_response.clicked()
-        && let Some(pointer) = ruler_response.interact_pointer_pos()
-    {
-        let free = ui.input(|i| i.modifiers.alt);
-        let raw = f64::from((pointer.x - time.left() + state.scroll.x) / state.beat_width);
-        actions.push(Action::new("transport.jump", json!({ "beats": ruler_beat(raw, grid, free) })));
-    }
     if let Some(pending) = timeline.pending_jump {
         let x = time.left() + pending as f32 * state.beat_width - state.scroll.x;
         if time.x_range().contains(x) {
@@ -1016,13 +1039,6 @@ fn show_lanes(
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Slider, true, format!("Time-signature change at bar {shown}"))
         });
-        if response.clicked()
-            && let Some(pointer) = response.interact_pointer_pos()
-        {
-            let free = ui.input(|i| i.modifiers.alt);
-            let raw = f64::from((pointer.x - time.left() + state.scroll.x) / state.beat_width);
-            actions.push(Action::new("transport.jump", json!({ "beats": ruler_beat(raw, grid, free) })));
-        }
         handles.push(response.clone());
         // Only the primary button: a middle-button pan that reaches the ruler moves nothing.
         let primary = egui::PointerButton::Primary;
@@ -1046,7 +1062,42 @@ fn show_lanes(
     // A right-click on the ruler or the marker row offers a marker there.
     let row_response = ui.interact(marker_row, Id::unique("arrangement-marker-row"), Sense::click());
     row_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Markers"));
+    let mut fit_song = false;
+    // A primary click elsewhere breaks the pair, even when the two rows are only a pixel apart.
+    let previous = state.take_row_click(ui);
     for response in [&ruler_response, &row_response].into_iter().chain(handles.iter()) {
+        let on_ruler = response.id != row_response.id;
+        if on_ruler
+            && response.clicked()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let seek = match previous {
+                Some(PreviousClick::Earlier(RowClick::Ruler(start))) => {
+                    if !timeline.running
+                        && let Some(start) = start
+                    {
+                        fit_song = true;
+                        actions.push(Action::new("transport.setStart", json!({ "beats": start })));
+                    }
+                    None
+                }
+                Some(PreviousClick::ThisFrame { first, second }) if ruler.contains(first) && ruler.contains(second) => {
+                    // No seek has been sent yet, so a stopped fit has nothing to restore.
+                    fit_song = !timeline.running;
+                    timeline.running.then_some(first)
+                }
+                _ => {
+                    let start = (!timeline.running).then_some(timeline.start_beat);
+                    state.row_click = Some((RowClick::Ruler(start), pointer, ui.input(|i| i.time)));
+                    Some(pointer)
+                }
+            };
+            if let Some(at) = seek {
+                // Seek immediately so the engine can still meet the next launch boundary.
+                let beat = beat_at(at.x, ui.input(|i| i.modifiers.alt), state);
+                actions.push(Action::new("transport.jump", json!({ "beats": beat })));
+            }
+        }
         if response.secondary_clicked()
             && let Some(pointer) = response.interact_pointer_pos()
         {
@@ -1055,6 +1106,10 @@ fn show_lanes(
             state.signature_menu_beat = f64::from((pointer.x - time.left() + state.scroll.x) / state.beat_width);
         }
         response.context_menu(|ui| {
+            if on_ruler && menu::entry(ui, "Show all clips", None, true).clicked() {
+                fit_song = true;
+                ui.close();
+            }
             if menu::entry(ui, "Add marker here", None, true).clicked() {
                 actions.push(Action::new("marker.add", json!({ "beat": state.marker_menu_beat })));
                 ui.close();
@@ -1087,7 +1142,7 @@ fn show_lanes(
             }
         });
     }
-    loop_brace(ui, timeline, state, actions, loop_row, &x_of);
+    loop_brace(ui, timeline, state, actions, loop_row, &x_of, previous);
     marker_flags(ui, timeline, state, actions, marker_row, &x_of);
     // Back to arrangement, while tracks play launched clips instead of their arrangement
     // clips: it returns every track to its arrangement clips and the lanes light up again.
@@ -1119,6 +1174,12 @@ fn show_lanes(
         ));
     }
 
+    if fit_song {
+        state.beat_width = zoomed(state.fit_beat_width, 1.0, state.fit_beat_width);
+        state.scroll.x = 0.0;
+        state.zoom_reach = 0.0;
+        ui.ctx().request_repaint();
+    }
     // Header column top, beside the ruler: right-click moves the headers to the other side.
     let corner = Rect::from_x_y_ranges(headers, egui::Rangef::new(ruler.top(), marker_row.bottom()));
     painter.rect_filled(corner, 0.0, panel_surface());
@@ -1323,7 +1384,7 @@ fn show_lanes(
     }
     // Where the lanes end, scrolled as they are: how far a drag past the bottom may scroll.
     let lanes_end = y;
-    let mut y = fixed.top();
+    let mut y = returns_area.top() - state.returns_scroll;
     for lane in &returns {
         let height = state.return_height(lane.track);
         let lane_time = Rect::from_x_y_ranges(time.x_range(), egui::Rangef::new(y, y + height));
@@ -1333,7 +1394,7 @@ fn show_lanes(
             track: lane.track,
             clips: lane.track,
             time: lane_time,
-            clip: lane_time.intersect(fixed),
+            clip: lane_time.intersect(returns_area),
             span,
             folded: None,
         });
@@ -1385,9 +1446,13 @@ fn show_lanes(
     });
     // A drop drawn last frame on its new track has been moved by now.
     state.landing = None;
-    // A press anywhere but on a take lane's header lets go of the lanes picked there.
+    // The clock is read-only. Pressing it leaves the take headers picked for Delete.
     let (take_press, press_at) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.latest_pos()));
-    if take_press && !press_at.is_some_and(|p| state.take_headers.iter().any(|h| h.contains(p))) {
+    if take_press
+        && !press_at.is_some_and(|p| {
+            elapsed_strip.is_some_and(|strip| strip.contains(p)) || state.take_headers.iter().any(|h| h.contains(p))
+        })
+    {
         state.take_lanes_picked.clear();
     }
     state.take_headers.clear();
@@ -1908,6 +1973,7 @@ fn show_lanes(
     // Fixed rows: return tracks, then the main track, each a name and a volume.
     painter.hline(area.x_range(), fixed.top() - 0.5, theme::hairline(band_line));
     let fixed_painter = painter.with_clip_rect(fixed);
+    let returns_painter = painter.with_clip_rect(returns_area);
     for lane in &returns {
         let Some(row) = row_of(lane.track) else { continue };
         for clip in &lane.clips {
@@ -1933,9 +1999,9 @@ fn show_lanes(
         let header = Rect::from_x_y_ranges(headers, row.time.y_range());
         let nest = Nest { places: &places, groups: &groups };
         let order = HeaderOrder { children: 0, tracks: &[] };
-        track_header(ui, &fixed_painter, header, fixed, lane, 0, &nest, &order, timeline, state, actions);
+        track_header(ui, &returns_painter, header, returns_area, lane, 0, &nest, &order, timeline, state, actions);
         // Its automation lanes, under it, as a track's.
-        let fixed_geometry = automation::Geometry { visible: fixed, ..geometry };
+        let returns_geometry = automation::Geometry { visible: returns_area, ..geometry };
         let lanes = automation::TrackLanes {
             track: lane.track,
             name: &lane.name,
@@ -1944,15 +2010,15 @@ fn show_lanes(
         };
         automation::show(
             ui,
-            &fixed_painter,
-            &fixed_geometry,
+            &returns_painter,
+            &returns_geometry,
             &lanes,
             &timeline.automation,
             &mut state.automation,
             &mut state.gesture,
             actions,
         );
-        fixed_painter.hline(area.x_range(), row.time.bottom() + 0.5, theme::hairline(row_line));
+        returns_painter.hline(area.x_range(), row.time.bottom() + 0.5, theme::hairline(row_line));
     }
     if let Some(db) = main_volume_db {
         // Main's lanes under its row, as a track's (#687): the row sits above them.
@@ -2257,9 +2323,7 @@ fn show_lanes(
                 let x = x_of(beat);
                 let mark =
                     Rect::from_x_y_ranges(egui::Rangef::new(x, (x + 2.0).min(row.clip.right())), row.clip.y_range());
-                if row.clip.contains(probe.pointer) && probe.target.is_none() {
-                    probe.target = Some(DropTarget::Lane { track: row.track, beat });
-                    probe.area = Some(row.clip);
+                if probe.offer(row.clip, DropTarget::Lane { track: row.track, beat }) && probe.area.is_some() {
                     let ink = crate::kit::element::DROP_TARGET.attribute("kind", "insert").look().color();
                     painter.rect_filled(mark, 0.0, ink);
                 }
@@ -2370,6 +2434,10 @@ fn show_lanes(
         painter.rect_filled(edge, 0.0, fill);
     }
     drop(divider);
+
+    if let Some(strip) = elapsed_strip {
+        elapsed::draw(ui, strip, headers, time, &axis, timeline);
+    }
 
     // Playhead through ruler and lanes.
     if (timeline.running || timeline.beat > 0.0)

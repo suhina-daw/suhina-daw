@@ -2373,6 +2373,7 @@ pub fn render_offline_with_cue(
 ) -> Result<(Vec<f32>, Vec<f32>), RenderError> {
     let mut renderer = Renderer::build(project, inputs, sample_rate, RenderOptions::PLAYING)?;
     renderer.set_offline(true);
+    renderer.set_follow_loop(false);
     renderer.handle(LaunchCommand::SetCue { gain: Some(cue_gain), separate: Some(separate) });
     let total = offline_length(&renderer)?;
     let mut out = vec![0.0f32; total];

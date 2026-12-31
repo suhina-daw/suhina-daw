@@ -1262,6 +1262,37 @@ fn edits_sent_together_all_take_the_next_block() {
     assert!((ratio - 0.25).abs() < 0.01, "{ratio}");
 }
 
+/// A device's own parameter, changed and undone between two callbacks: the graph of the undo comes
+/// before the older message, which must not set the undone value again.
+#[test]
+fn a_queued_device_parameter_does_not_override_an_undo_graph() {
+    let (mut project, pool) = stretched_project(440.0, 4.0, 8.0, 110.0, StretchMode::Smooth);
+    with_utility(&mut project);
+    let play = || {
+        Renderer::build(
+            &project,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()),
+            SR,
+            RenderOptions::PLAYING,
+        )
+        .unwrap()
+    };
+    let (mut renderer, mut untouched) = (play(), play());
+    let mut controller = renderer.controller();
+    controller.set_device_param(TrackId(1), 0, 0, -6.0206).unwrap();
+    controller.update(&project).unwrap();
+    renderer.receive_swap();
+    renderer.apply_swap();
+    renderer.receive_params();
+    let level = |out: &[f32], reference: &[f32]| rms(out, 12_000, 24_000) / rms(reference, 12_000, 24_000);
+    let undone = level(&blocks(&mut renderer, 50, 480, |_| {}), &blocks(&mut untouched, 50, 480, |_| {}));
+    assert!((undone - 1.0).abs() < 0.01, "the undone gain is heard: {undone}");
+    // A change after the undo is heard as ever.
+    controller.set_device_param(TrackId(1), 0, 0, -6.0206).unwrap();
+    let later = level(&blocks(&mut renderer, 50, 480, |_| {}), &blocks(&mut untouched, 50, 480, |_| {}));
+    assert!((later - 0.5).abs() < 0.01, "{later}");
+}
+
 #[test]
 fn a_device_parameter_is_heard_from_the_next_block_and_outlives_an_older_graph() {
     // Stretched audio, so a new graph waits 0.08 s before it takes over.

@@ -145,9 +145,12 @@ pub const ENVELOPE_RANGE: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 pub const GRAIN_RANGE: std::ops::RangeInclusive<f64> = 10.0..=400.0;
 /// The range of Texture's scatter, in percent: how far grains move at random.
 pub const SCATTER_RANGE: std::ops::RangeInclusive<f64> = 0.0..=100.0;
+/// The range of High quality's formant keeping, in percent: 100 keeps a transposed clip's
+/// formants where they were, 0 lets them move with the pitch.
+pub const FORMANTS_RANGE: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 
 /// The settings of the stretch modes that have them: Rhythmic's slices, tail and envelope, Tonal's
-/// grain, Texture's grain and scatter. Smooth and High quality have none.
+/// grain, Texture's grain and scatter, High quality's formant keeping.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WarpSettings {
     pub slice: SliceAt,
@@ -158,12 +161,22 @@ pub struct WarpSettings {
     pub grain: f64,
     /// Percent, within [`SCATTER_RANGE`].
     pub scatter: f64,
+    /// Percent, within [`FORMANTS_RANGE`].
+    pub formants: f64,
 }
 
 impl Default for WarpSettings {
-    /// Slices at transients with a looping tail and no fade; grains of 60 ms, a quarter scatter.
+    /// Slices at transients with a looping tail and no fade; grains of 60 ms, a quarter scatter;
+    /// formants kept.
     fn default() -> Self {
-        Self { slice: SliceAt::Transients, tail: SliceTail::Loop, envelope: 100.0, grain: 60.0, scatter: 25.0 }
+        Self {
+            slice: SliceAt::Transients,
+            tail: SliceTail::Loop,
+            envelope: 100.0,
+            grain: 60.0,
+            scatter: 25.0,
+            formants: 100.0,
+        }
     }
 }
 
@@ -179,6 +192,7 @@ impl WarpSettings {
             envelope: keep(self.envelope, &ENVELOPE_RANGE, default.envelope),
             grain: keep(self.grain, &GRAIN_RANGE, default.grain),
             scatter: keep(self.scatter, &SCATTER_RANGE, default.scatter),
+            formants: keep(self.formants, &FORMANTS_RANGE, default.formants),
             ..self
         }
     }

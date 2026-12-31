@@ -122,10 +122,32 @@ macro_rules! named {
     };
 }
 
+/// Keep the same number in the file as on the button, including fractional steps.
+macro_rules! arrow_step {
+    ($key:literal, $field:ident, $choices:ident) => {
+        Field {
+            key: $key,
+            write: |s| {
+                $choices
+                    .iter()
+                    .find(|(_, n)| *n == s.arrow_steps.$field)
+                    .map_or_else(String::new, |(label, _)| label.to_string())
+            },
+            read: |s, v| {
+                $choices.iter().find(|(label, _)| *label == v).map(|(_, n)| s.arrow_steps.$field = *n).is_some()
+            },
+        }
+    };
+}
+
 /// The settings `Settings::to_text` writes first, in this order.
 pub(super) const FIELDS: &[Field] = &[
     switch!("animations", animations),
     switch!("drag_hides_pointer", drag_hides_pointer),
+    arrow_step!("arrow_whole", whole, WHOLE_STEPS),
+    arrow_step!("arrow_whole_shift", whole_shift, WHOLE_STEPS),
+    arrow_step!("arrow_percent", tenths, TENTH_STEPS),
+    arrow_step!("arrow_percent_shift", tenths_shift, TENTH_STEPS),
     Field {
         key: "track_headers",
         write: |s| {

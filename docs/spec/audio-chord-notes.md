@@ -173,7 +173,7 @@ the original recording too and keeps the edits usable.
   its own changes from its first edit, including taking or clearing notes. A counter records
   changes to the set of notes so the editor can discard a selection whose index now names a
   different note. A project file holds it from
-  version 35 ([format](suhina-format.md) › Versions). Data that does not read whole (another
+  version 37 ([format](suhina-format.md) › Versions). Data that does not read whole (another
   version, no chord or more than 32, chords that overlap or are out of order, more than 16 notes
   or 16 added notes in one, a key twice, an added note made from a key the chord has no note on,
   a value out of range, more than 256 KiB) is treated as no notes.

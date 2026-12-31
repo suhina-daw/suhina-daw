@@ -789,6 +789,11 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
             ),
             optional("grain", ParamType::Number, "tonal and texture modes: a grain's length, 10 to 400 milliseconds"),
             optional("scatter", ParamType::Number, "texture mode: how far grains move at random, 0 to 100 percent"),
+            optional(
+                "formants",
+                ParamType::Number,
+                "high quality mode: how much formants stay where they were when transposed, 0 to 100 percent (100 keeps them)",
+            ),
             GESTURE,
         ],
         kind: CommandKind::EDIT,

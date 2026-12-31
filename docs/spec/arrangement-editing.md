@@ -3,7 +3,7 @@ description: How arrangement clips behave when moved (along a lane, to another t
 read_when: start marker, clip offset, loop start, moving clips, clip.move, overlapping clips, clip stacking, trimming, splitting, clip.split, clip.splitAtTransients, split at transients, slice a loop, split at playhead, cut a clip, consolidate, clip.consolidate, join clips, render a range, bounce, allow sample stacking, allow MIDI stacking, fades, fade-in, fade-out, clip.setFades, fade handles, fade shape, fade curve, curve handle, inShape, outShape, inCurve, outCurve, linear, equal_power, fast, slow, s_curve, FadeShape, FadeCurve, play position, play start marker, ruler click, transport.setPosition, stop returns, playhead, grid, grid lines, snapping, snap to grid, launcher.setQuantization, quantisation, Alt, off the grid, markers, locators, marker row, marker.add, marker.move, marker.rename, marker.delete, marker.jump, project.markers, fold, folded group, unfold, group triangle, group lane, volume, pan, mute, solo, mixer controls, knob, the wheel over a value, deselect, click on empty space, clip note preview, short lane
 type: spec
 status: draft
-last_verified: 2026-12-26
+last_verified: 2026-12-31
 covers:
   - crates/session/src/commands.rs
   - crates/session/src/colors.rs
@@ -62,6 +62,16 @@ notes are left out. Each pair has the track, the shared span (`start`, `end`, in
 (what `clip.move` and the other clip commands take, ADR 0025), `track`, `index` and name; at most 10 000 pairs, `truncated` saying when
 there were more. ARA's first version refuses such overlaps for the clips it edits
 ([ADR 0033](../decisions/0033-ara-hosting.md)); ordinary stacking is unaffected.
+
+## Elapsed time
+
+When a tempo map is available and the fixed rows still fit in half the space below the rulers, a clock ruler
+below the tracks shares the bar ruler's horizontal scroll and zoom. Its ticks follow the tempo
+map, including ramps. The readout follows playback or the start position, and follows the
+pointer over the ticks. Hours appear after an hour, and the detailed readout includes
+milliseconds. The project length appears alongside the position when there is room.
+Hover for both values. The clock ruler never seeks or changes the selection. Pulling the
+editor up to show just the edited track hides the clock so the whole lane stays visible.
 
 ## One drag at a time
 
@@ -306,7 +316,9 @@ Return tracks, along the bottom, have a track's header: volume and pan, the on s
 the menu, automation lanes under them (shown with the header's button), a click to select them
 (the detail area shows their devices) and a top edge that sets their height (tall enough for
 volume and pan by default): the fixed rows sit along the bottom, so they grow upward, as the
-pointer goes. The main track's row has a volume bar that a drag sets (`mixer.setMainVolume`, heard
+pointer goes. In a short view they take at most half the room under the rulers: Main's row and
+lanes keep the bottom, and the wheel over the returns scrolls them in the room above it (#1798).
+The main track's row has a volume bar that a drag sets (`mixer.setMainVolume`, heard
 while dragging, one undo step), and its top edge sets its height the same way. A click on its
 header selects Main, so the detail area shows its devices, and a double-click also opens a hidden
 detail area on them, as a track's header does (#1800); devices dropped on the row go onto it;
@@ -373,6 +385,17 @@ waveform while the clip panel's Envelope switch is on (› Gain envelope there).
 
 A time selection over a clip and empty time, consolidated (Ctrl+J), becomes one clip over the
 whole span, its empty part silent.
+
+## Fitting the timeline
+
+Right-click the bar ruler and choose **Show all clips** to fit the song horizontally without
+moving playback or the start marker. While stopped, double-clicking the bar ruler also fits
+the song and restores the marker to its position before the first click. During playback
+the first click sends the seek immediately, subject to launch quantization. The second
+click of a double-click does nothing during playback. Both clicks must land on the same control,
+even when the window receives both clicks in one frame. In that case, while stopped, the ruler
+fits the song without moving the marker at all. A click on the brace and a click on the ruler
+each act separately. These clicks and the fitting menu also work on a time-signature change line.
 
 ## Time selection
 
@@ -864,11 +887,13 @@ A **marker** is a named position on the arrangement's timeline (other DAWs call 
 a cue): a beat from 0 on and a name. Playback jumps to it. A project keeps its markers in beat
 order; two can share a beat, and the one added later comes after. A marker is named by its index
 in that order, as `project.markers` lists it, so moving one can change its index (the command
-returns the new one).
+returns the new one). Each command can also take `{"id": n}` as its index. The menu and drag
+use this stable ID, so a change in beat order cannot redirect an edit. Removing the marker or
+pressing Escape closes its menu and discards the draft.
 
 | Command | Does |
 |---|---|
-| `project.markers` | Lists the markers: `index`, `beat`, `name`. `project.info` counts them. |
+| `project.markers` | Lists the markers: `index`, `id`, `beat`, `name`. `project.info` counts them. |
 | `marker.add {beat, name?}` | Adds a marker at `beat` (0 … 120 000). Without a name it is "Marker n", n the first number from the marker count up that no marker uses. Returns its index. |
 | `marker.move {index, beat}` | Moves a marker to `beat`; it goes after any marker already there. Returns its new index. |
 | `marker.rename {index, name}` | Renames it; the name is trimmed and may not be empty. |
@@ -939,7 +964,7 @@ uses (Alt held: free) and turns looping on. Dragging within 10 px of an end of t
 third of its width, so a short brace keeps a middle), moves that end, and the pointer is a two-way arrow there; dragging its middle moves the whole
 region, keeping its length, and the pointer is the four-way move arrow there. A
 click on the brace selects its span in time over every track (a click beside it does nothing);
-it never turns looping on or off. While a drag moves the brace or an end of it, the time selection
+a double-click turns looping off and keeps the brace in place. While a drag moves the brace or an end of it, the time selection
 follows it, on the tracks the selection is on (the selected tracks, with none). A click on the
 brace and a drag that moves it also take the play start marker to the loop's start, as a time
 selection made on the ruler takes it to its start, so the next play and a paste (Ctrl+V) begin

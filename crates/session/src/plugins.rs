@@ -189,25 +189,32 @@ fn list(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> 
     let marks: std::collections::HashSet<String> = library.owned_keys().into_iter().collect();
     let presets = preset_choices(projects);
     let catalog = projects.library_mut().catalog();
+    // Resolve install locations in bulk. Like bundle_for, take the first entry for a path.
+    let mut bundles = std::collections::HashMap::new();
+    for entry in catalog.entries() {
+        bundles.entry(&entry.path).or_insert(entry.bundle.as_deref());
+    }
     let plugins: Vec<Value> = catalog
         .listed_plugins()
         .map(|(p, shown_name)| {
+            let spec = p.spec();
+            let ara_enabled = catalog.ara_enabled(&spec);
             json!({
-                "presets": presets.get(&p.spec()).cloned().unwrap_or_default(),
+                "presets": presets.get(&spec).cloned().unwrap_or_default(),
                 "format": p.format(),
                 "id": p.id,
-                "spec": p.spec(),
+                "spec": spec,
                 "name": p.name,
                 "shown_name": shown_name,
                 "vendor": p.vendor,
                 "type": if crate::is_instrument(p) { "instrument" } else { "effect" },
                 "version": p.version,
                 "features": p.features,
-                "ara": p.ara && catalog.ara_enabled(&p.spec()),
-                "ara_disabled": !catalog.ara_enabled(&p.spec()),
-                "file": catalog.bundle_for(p).unwrap_or(&p.path).display().to_string(),
-                "hosting": hosting.get(&p.spec()).copied().unwrap_or_default().name(),
-                "enabled": !off.contains(&p.spec()),
+                "ara": p.ara && ara_enabled,
+                "ara_disabled": !ara_enabled,
+                "file": bundles.get(&p.path).copied().flatten().unwrap_or(&p.path).display().to_string(),
+                "hosting": hosting.get(&spec).copied().unwrap_or_default().name(),
+                "enabled": !off.contains(&spec),
                 "owned": marks.contains(&suhina_plugins::library::product_key(&p.vendor, &p.name)),
             })
         })
@@ -302,24 +309,15 @@ fn set_folder_enabled(projects: &mut Projects, params: &Value) -> Result<Value, 
 /// types, each with the files it is, the plug-in it opens in now and the ones to choose from.
 /// Plug-ins switched off are neither offered nor chosen.
 fn preset_choices(projects: &mut Projects) -> std::collections::HashMap<String, Vec<Value>> {
-    use suhina_plugins::matching::preset_types;
-    use suhina_plugins::preset_file::PresetType;
     let env = projects.plugin_env();
-    // Each plug-in is looked at once; only the types several of them open are looked up.
-    let mut counted: std::collections::BTreeMap<String, (PresetType, usize)> = Default::default();
-    for kind in env.catalog.plugins().flat_map(preset_types) {
-        counted.entry(kind.key()).or_insert((kind, 0)).1 += 1;
-    }
     let mut choices: std::collections::HashMap<String, Vec<Value>> = Default::default();
-    for (key, (kind, _)) in counted.into_iter().filter(|(_, (_, count))| *count > 1) {
-        let openers: Vec<String> = env.catalog.preset_openers(kind).into_iter().map(|p| p.spec()).collect();
-        if openers.len() < 2 {
-            continue;
-        }
+    for (kind, candidates) in env.catalog.shared_preset_openers() {
+        let chosen = env.choose_opener(kind, false, &candidates);
+        let openers: Vec<String> = candidates.into_iter().map(|p| p.spec()).collect();
         let row = json!({
-            "type": key,
+            "type": kind.key(),
             "files": kind.files(),
-            "plugin": env.preset_plugin(kind, false).map(|p| p.spec()),
+            "plugin": chosen.map(|p| p.spec()),
             "choices": openers,
         });
         for spec in openers {

@@ -448,9 +448,8 @@ pub(super) fn group_panel(
     actions: &mut Vec<Action>,
 ) -> bool {
     let at = device.at.value();
-    let panel = ui
-        .interact(rect, Id::unique(("device-panel", track.0, &device.at)), Sense::click_and_drag())
-        .on_hover_text("Right-click for the group's menu; drag onto another track to move it there, Ctrl to copy it");
+    let panel = ui.interact(rect, Id::unique(("device-panel", track.0, &device.at)), Sense::click_and_drag());
+    let panel_hint = "Right-click for the group's menu; drag onto another track to move it there, Ctrl to copy it";
     if panel.drag_started_by(egui::PointerButton::Primary) && device.at.top() {
         crate::interaction::drop::start_device_carry(ui.ctx(), track, device.index);
     }
@@ -551,7 +550,8 @@ pub(super) fn group_panel(
         Pos2::new(switch.right() + PAD, header.top()),
         Pos2::new((mix_row.left() - PAD).max(switch.right() + PAD), header.bottom()),
     );
-    if !crate::app::renaming_device(ui.ctx(), track, &device.at) {
+    let renaming = crate::app::renaming_device(ui.ctx(), track, &device.at);
+    if !renaming {
         widgets::text_in(painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT), name_color);
     }
     crate::app::note_device_name(
@@ -562,6 +562,7 @@ pub(super) fn group_panel(
         (name, header_fill, name_color, theme::TEXT),
         true,
     );
+    let _ = panel.on_hover_text(panel_tooltip(ui, name, device, renaming, panel_hint, false));
     // A nested group's Mix, Gain and macros a macro around it maps follow that macro: marked,
     // their own drags send nothing, and their right-click unmaps them (`macro_map`).
     let follows = |param: &str| device.macros.mapping(param).is_some();

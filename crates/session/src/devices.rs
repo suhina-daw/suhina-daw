@@ -1212,11 +1212,17 @@ pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, Comman
             Some(state_text)
         }
     };
+    // A device added from a preset shows the preset's name in its header and menus; the device
+    // added without one keeps its own name.
+    let name = preset.as_ref().map_or_else(|| info.name.to_string(), |p| preset_device_name(&p.name, &info.name));
     let mut device = Device {
         params: params_of_preset,
         state: state.as_deref().map(|state| state.as_bytes().into()),
-        ..Device::new(&*info.name, DeviceKind::Builtin(info.id.to_string()))
+        ..Device::new(name.clone(), DeviceKind::Builtin(info.id.to_string()))
     };
+    if preset.is_some() {
+        device.set_preset_of(&info.name);
+    }
     if let Some(instrument) = preset.as_ref().and_then(|p| p.instrument.as_ref()) {
         let path = Args::new(params).raw_str("preset").map(std::path::Path::new);
         file_missing = crate::instrument_presets::prepare(session, instrument, path, &mut device)?;
@@ -1232,7 +1238,7 @@ pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, Comman
     };
     if let Some(value) = crate::device_groups::insert_into_group(session, params, device.clone())? {
         return Ok(with_file_result(
-            json!({ "device": value, "id": info.id, "name": info.name, "preset": preset.map(|p| p.name), "file": state }),
+            json!({ "device": value, "id": info.id, "name": name, "preset": preset.map(|p| p.name), "file": state }),
         ));
     }
     let instrument = info.role == Role::Instrument;
@@ -1281,7 +1287,7 @@ pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, Comman
     let position = take_out(&mut channel.devices, replaced.as_ref(), position);
     channel.devices.insert(position, device);
     Ok(with_file_result(json!({
-        "device": position, "id": info.id, "name": info.name, "preset": preset.map(|p| p.name),
+        "device": position, "id": info.id, "name": name, "preset": preset.map(|p| p.name),
         "file": state,
         "replaced": replaced.map(|(_, name)| name),
     })))
@@ -2230,6 +2236,14 @@ pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, Co
 
 /// The longest name `device.rename` takes, in characters.
 pub(crate) const MAX_DEVICE_NAME: usize = 200;
+
+/// The shown name of a device added from a preset: the preset's own name, clipped to
+/// [`MAX_DEVICE_NAME`] characters, or `fallback` when the preset names none. A plain device,
+/// without a preset, keeps its own name.
+pub(crate) fn preset_device_name(preset: &str, fallback: &str) -> String {
+    let preset = preset.trim();
+    if preset.is_empty() { fallback.to_owned() } else { preset.chars().take(MAX_DEVICE_NAME).collect() }
+}
 
 /// `device.rename {track, device, name}`: the name the panel, the menus and an editor's window
 /// show. A plug-in keeps its own name the first time it is renamed (`Device::plugin_name`), as
@@ -4421,7 +4435,7 @@ fn plugin_key(session: &Session, params: &Value) -> Result<u64, CommandError> {
 
 /// Adds an installed plug-in from the catalog to a track.
 pub(crate) fn add_plugin(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
-    add_plugin_with(session, params, None)
+    add_plugin_with(session, params, None, None)
 }
 
 /// Identify a plug-in-specific file. The chosen plug-in determines how it is loaded.
@@ -4453,6 +4467,13 @@ fn own_preset_state(
         .into());
     }
     Ok(None)
+}
+
+impl Session {
+    /// Resolve a preset against the same catalog as device.add without loading the plug-in.
+    pub fn plugin_preset_is_instrument(&self, path: &std::path::Path) -> Result<bool, CommandError> {
+        plugin_of_preset(self, path).map(|(plugin, _)| crate::is_instrument(&plugin))
+    }
 }
 
 pub(crate) type PluginPreset = (suhina_plugins::scan::PluginInfo, Option<suhina_plugins::SavedState>);
@@ -4512,8 +4533,9 @@ pub(crate) fn add_plugin_preset(
         map.insert("plugin".into(), json!(plugin.spec()));
     }
     let hand_over = state.is_none();
-    let mut out = add_plugin_with(session, &inner, state)?;
-    out["preset"] = json!(path.file_stem().map(|stem| stem.to_string_lossy().into_owned()));
+    let preset_name = path.file_stem().map(|stem| stem.to_string_lossy().into_owned());
+    let mut out = add_plugin_with(session, &inner, state, preset_name.as_deref())?;
+    out["preset"] = json!(preset_name);
     if hand_over {
         // The running plug-in is known by the device's id, which it has only now.
         session.project.assign_ids()?;
@@ -4527,11 +4549,14 @@ pub(crate) fn add_plugin_preset(
     Ok(out)
 }
 
-/// [`add_plugin`], with the state the new device starts on when a preset file gives one.
+/// [`add_plugin`], with the state the new device starts on when a preset file gives one and the
+/// preset's name, which the device shows in its header while `Device::plugin_name` keeps the
+/// plug-in's own name for finding it among the installed ones.
 fn add_plugin_with(
     session: &mut Session,
     params: &Value,
     state: Option<suhina_plugins::SavedState>,
+    preset: Option<&str>,
 ) -> Result<Value, CommandError> {
     let name = Args::new(params).raw_str("plugin").ok_or("plugin must be a plug-in name, id or file")?;
     let env = session.plugins.env().ok_or("no plug-in catalog is open; plugin.scan looks for installed ones")?;
@@ -4544,7 +4569,18 @@ fn add_plugin_with(
         return Err("ARA is disabled for this plug-in".into());
     }
     let instrument = crate::is_instrument(&plugin);
-    let mut device = Device { instrument, ..Device::new(plugin.name.clone(), crate::rack::device_kind(&plugin)) };
+    let shown_name = preset.map_or_else(|| plugin.name.clone(), |preset| preset_device_name(preset, &plugin.name));
+    let mut device = Device { instrument, ..Device::new(shown_name.clone(), crate::rack::device_kind(&plugin)) };
+    if preset.is_some() {
+        device.set_preset_of(&plugin.name);
+    }
+    if shown_name != plugin.name {
+        device.extensions.0.push(suhina_model::Extension {
+            format: "suhina".into(),
+            key: Device::PLUGIN_NAME.into(),
+            data: plugin.name.as_bytes().to_vec(),
+        });
+    }
     if let Some(state) = state {
         // As a project saves it: the plug-in starts with this state (`rack::saved_state`).
         device.state = Some(state.data.as_slice().into());
@@ -4558,7 +4594,7 @@ fn add_plugin_with(
     }
     if let Some(value) = crate::device_groups::insert_into_group(session, params, device.clone())? {
         return Ok(json!({
-            "device": value, "name": plugin.name, "vendor": plugin.vendor, "format": plugin.format(), "instrument": instrument,
+            "device": value, "name": shown_name, "vendor": plugin.vendor, "format": plugin.format(), "instrument": instrument,
         }));
     }
     if instrument {
@@ -4615,7 +4651,7 @@ fn add_plugin_with(
     channel.devices.insert(position, Device { clip_host, ..device });
     let result = json!({
         "device": position,
-        "name": plugin.name,
+        "name": shown_name,
         "vendor": plugin.vendor,
         "format": plugin.format(),
         "instrument": instrument,

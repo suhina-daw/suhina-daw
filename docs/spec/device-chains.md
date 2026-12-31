@@ -3,7 +3,7 @@ description: How the engine runs devices on tracks - chains, instruments and the
 read_when: device chain, chain, instrument notes, note events, MIDI effect, process_events, group bus, bus, sends into returns, device group in the engine, main channel chain, latency compensation, graph swap keeps devices, chain order, Slot::Group
 type: spec
 status: current
-last_verified: 2026-12-20
+last_verified: 2026-12-30
 covers:
   - crates/engine/src/chain.rs
   - crates/engine/src/slot_factory.rs
@@ -286,7 +286,7 @@ parameter's range). `device.setParams {ids, values}` sets several parameters of 
 `device.setParam` sets each, in one call and one undo step (at most 512, an unknown id refuses
 the whole call): every edit command copies and checks the whole project, about 13 ms in a large
 one, so a drag that moves many values each frame sends them as one call. A playing engine takes
-them as messages, or, when any of them needs a new graph, one graph holds them all. `device.add {preset, voice?}` adds a device with a preset's values:
+them as messages, or, when any of them needs a new graph, one graph holds them all. `device.add {preset, voice?}` adds a device with a preset's values, named after the preset, its title's hover text saying "Preset of <device>"; a device added without a preset keeps its own name:
 `device-registry::preset` reads DX7 voice data for the FM synth and gives every parameter's
 value, which the project stores like any other (stock presets for the other devices:
 [ADR 0014](../decisions/0014-stock-presets.md), their loader is not built yet).

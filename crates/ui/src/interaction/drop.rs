@@ -103,7 +103,7 @@ pub fn clamp_device_slot(to: usize, from: usize, host_floor: Option<usize>) -> u
 pub fn note_device_slots(ctx: &egui::Context, list: DeviceSlots) {
     ctx.data_mut(|d| {
         let lists = d.get_temp_mut_or_default::<Vec<DeviceSlots>>(egui::Id::unique(DEVICE_SLOTS));
-        lists.retain(|l| l.pass == list.pass && !(l.track == list.track && l.vertical == list.vertical));
+        lists.retain(|l| l.pass == list.pass && !(l.track == list.track && l.area == list.area));
         lists.push(list);
     });
 }
@@ -197,6 +197,8 @@ pub enum DropTarget {
     /// The detail area showing a track's devices: a sample dropped there on a MIDI track with no
     /// devices becomes a Sampler playing it; elsewhere it is a clip.
     Chain(TrackId),
+    /// A gap between top-level panels or mixer rows, before the device at this index.
+    Insert { track: TrackId, position: usize },
     /// The empty space after the tracks: new tracks, at a beat (Arrangement) or from a scene
     /// (Session).
     NewTracks { beat: Option<f64>, scene: Option<usize> },
@@ -225,7 +227,20 @@ pub struct DropProbe {
     pub dropped: Vec<DroppedFile>,
     /// The tracks a drop turns to the kind of its first file, as they hold no clip
     /// (`suhina_session::takes_any_kind`).
-    pub empty_tracks: Vec<suhina_engine::model::TrackId>,
+    pub empty_tracks: Vec<TrackId>,
+    /// Still hit-test incompatible tracks to explain a refusal, without painting a destination.
+    pub refused_tracks: Vec<TrackId>,
+}
+
+/// A Stems file creates its own group. It never needs a clip on the target track.
+pub fn is_stems(item: &BrowserItem) -> bool {
+    item.kind == ItemKind::Sample && item.path().is_some_and(|p| suhina_media::stems::is_stems_path(&p))
+}
+
+/// A held clip keeps its track's kind (#945). A mixed selection is refused
+/// as a whole if any file would need the occupied track to change kind.
+pub fn incompatible_files(kinds: suhina_engine::model::ContentKinds, samples: bool, midi: bool) -> bool {
+    (samples && !kinds.audio && kinds.notes) || (midi && !kinds.notes && kinds.audio)
 }
 
 /// The kind (`true` audio) a track of kind `audio` has for a drop of `files`: an `empty` one takes
@@ -335,6 +350,7 @@ impl DropProbe {
             separate: false,
             dropped: Vec::new(),
             empty_tracks: Vec::new(),
+            refused_tracks: Vec::new(),
         }
     }
 
@@ -349,6 +365,7 @@ impl DropProbe {
             separate: false,
             dropped: Vec::new(),
             empty_tracks: Vec::new(),
+            refused_tracks: Vec::new(),
         }
     }
 
@@ -364,14 +381,21 @@ impl DropProbe {
             separate: false,
             dropped: Vec::new(),
             empty_tracks: Vec::new(),
+            refused_tracks: Vec::new(),
         }
     }
 
     /// Takes `target` when the pointer is in `area` and nothing took it yet.
     pub fn offer(&mut self, area: egui::Rect, target: DropTarget) -> bool {
         if self.target.is_none() && area.contains(self.pointer) {
+            let refused = match &target {
+                DropTarget::Track(t) | DropTarget::Lane { track: t, .. } | DropTarget::Slot { track: t, .. } => {
+                    self.refused_tracks.contains(t)
+                }
+                _ => false,
+            };
             self.target = Some(target);
-            self.area = Some(area);
+            self.area = (!refused).then_some(area);
             return true;
         }
         false
@@ -482,6 +506,7 @@ pub fn plan(
                 label.push(spread(&count, files.len(), separate, &track_name(*track)));
             }
             DropTarget::Track(_)
+            | DropTarget::Insert { .. }
             | DropTarget::Chain(_)
             | DropTarget::Sampler { .. }
             | DropTarget::Pad { .. }
@@ -505,7 +530,7 @@ pub fn plan(
         }
         commands.push(("clip.addFiles", params));
     }
-    for device in devices {
+    for (offset, device) in devices.into_iter().enumerate() {
         let item = device.item()?;
         let mut params = json!({});
         let id: &'static str = match (&item, &target) {
@@ -544,11 +569,15 @@ pub fn plan(
             DropTarget::Lane { track, .. }
             | DropTarget::Slot { track, .. }
             | DropTarget::Track(track)
+            | DropTarget::Insert { track, .. }
             | DropTarget::Chain(track)
             | DropTarget::Sampler { track, .. }
             | DropTarget::Pad { track, .. }
             | DropTarget::InstrumentFit { track, .. } => {
                 params["track"] = json!(track.0);
+                if let DropTarget::Insert { position, .. } = &target {
+                    params["position"] = json!(position + offset);
+                }
                 commands.push((id, params));
                 label.push(format!("Add {} to {}", device.name, track_name(*track)));
             }

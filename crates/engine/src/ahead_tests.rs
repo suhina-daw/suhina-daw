@@ -288,10 +288,11 @@ fn a_changed_warp_mode_setting_is_another_voice() {
         |w: &mut suhina_model::WarpSettings| w.envelope -= 10.0,
         |w: &mut suhina_model::WarpSettings| w.slice = suhina_model::SliceAt::Eighth,
         |w: &mut suhina_model::WarpSettings| w.tail = suhina_model::SliceTail::Off,
+        |w: &mut suhina_model::WarpSettings| w.formants -= 10.0,
     ] {
         let mut other = clip.clone();
         edit(&mut other.audio.warp);
         changed.push(key(&other) != key(&clip));
     }
-    assert_eq!(changed, [true; 5], "the old settings' voice is not taken over");
+    assert_eq!(changed, [true; 6], "the old settings' voice is not taken over");
 }

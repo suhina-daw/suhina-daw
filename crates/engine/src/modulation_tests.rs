@@ -1622,6 +1622,20 @@ fn stopped_modulation_feedback_follows_phase_and_retrigger_edits() {
     renderer.process(&mut block);
     let back = monitor.modulation_value(TrackId(1), target, index).expect("live value after retrigger");
     assert!((back - 1.0).abs() < 5e-3, "retrigger jumps to phase: {back}");
+    controller.set_device_param(TrackId(1), 0, retrigger, 0.0).unwrap();
+    renderer.process(&mut long);
+    let moved = monitor.modulation_value(TrackId(1), target, index).expect("live value after time");
+    assert!((moved - 1.0).abs() > 0.1, "the stopped display advanced again: {moved}");
+    // Pressed and let go before the next block, with a graph of another edit that has both: the
+    // press still counts.
+    project.channels[0].devices[0].params.retain(|p| p.id != "phase");
+    project.channels[0].devices[0].params.push(suhina_model::DeviceParam::new("phase", 0.25));
+    controller.set_device_param(TrackId(1), 0, retrigger, 1.0).unwrap();
+    controller.set_device_param(TrackId(1), 0, retrigger, 0.0).unwrap();
+    controller.update(&project).unwrap();
+    renderer.process(&mut block);
+    let back = monitor.modulation_value(TrackId(1), target, index).expect("live value after the press");
+    assert!((back - 1.0).abs() < 5e-3, "a press the graph covers jumps to phase: {back}");
 }
 
 /// With Hold enabled while stopped, editing Phase or Retrigger keeps the modulation feedback at
