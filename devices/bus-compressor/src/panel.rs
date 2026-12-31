@@ -35,6 +35,18 @@ const SWEEP: f32 = 270.0_f32.to_radians();
 const METER_START: f32 = 200.0_f32.to_radians();
 const METER_END: f32 = 340.0_f32.to_radians();
 
+// Stepped dial geometry: the scale numbers sit clear of the ring and its tick marks, while
+// staying inside the 56-point cell above the next dial's name.
+const STEPPED_CENTER_DROP: f32 = 6.2;
+const STEPPED_KNOB_RADIUS: f32 = 5.4;
+const STEPPED_KNOB_INNER: f32 = 4.7;
+const STEPPED_ARC_RADIUS: f32 = 8.2;
+const STEPPED_ARC_WIDTH: f32 = 1.8;
+const STEPPED_TICK_INNER: f32 = 9.4;
+const STEPPED_TICK_OUTER: f32 = 10.0;
+const STEPPED_LABEL_RADIUS: f32 = 20.2;
+const STEPPED_LABEL_SIZE: f32 = 8.0;
+
 fn add(a: UiValue, b: UiValue) -> UiValue {
     UiValue::Expression(Box::new(UiExpression::Add { a, b }))
 }
@@ -121,27 +133,27 @@ fn around(center: [f32; 2], radius: f32, angle: f32) -> [f32; 2] {
 fn stepped_dial(id: &str, label: &str, bounds: [f32; 4], values: &[&str]) -> CustomControl {
     let [w, h] = [bounds[2], bounds[3]];
     // The dial sits low enough that its top scale label clears the name above it.
-    let center = [w / 2.0, h / 2.0 + 7.0];
+    let center = [w / 2.0, h / 2.0 + STEPPED_CENTER_DROP];
     let mut drawing = vec![
-        text([center[0], 1.0], label, 8.5, TextAlign::Center, TEXT),
+        text([center[0], 0.0], label, 8.5, TextAlign::Center, TEXT),
         // Knob body and rim.
-        circle(center, 8.0, CONTROL),
-        circle(center, 8.0, BORDER),
-        circle(center, 7.2, CONTROL),
-        idle_arc(center, 12.0, 2.0),
-        active_arc(id, center, 12.0, 2.0),
+        circle(center, STEPPED_KNOB_RADIUS, CONTROL),
+        circle(center, STEPPED_KNOB_RADIUS, BORDER),
+        circle(center, STEPPED_KNOB_INNER, CONTROL),
+        idle_arc(center, STEPPED_ARC_RADIUS, STEPPED_ARC_WIDTH),
+        active_arc(id, center, STEPPED_ARC_RADIUS, STEPPED_ARC_WIDTH),
     ];
     let count = values.len();
     for (i, value) in values.iter().enumerate() {
         let t = if count > 1 { i as f32 / (count - 1) as f32 } else { 0.0 };
         let angle = START_ANGLE + t * SWEEP;
-        let tick_in = around(center, 13.0, angle);
-        let tick_out = around(center, 15.5, angle);
-        drawing.push(line(tick_in, tick_out, BORDER, 1.1));
-        let pos = around(center, 18.5, angle);
-        drawing.push(text([pos[0], pos[1] - 3.0], value, 8.0, TextAlign::Center, MUTED));
+        let tick_in = around(center, STEPPED_TICK_INNER, angle);
+        let tick_out = around(center, STEPPED_TICK_OUTER, angle);
+        drawing.push(line(tick_in, tick_out, BORDER, 1.0));
+        let pos = around(center, STEPPED_LABEL_RADIUS, angle);
+        drawing.push(text([pos[0], pos[1] - 3.0], value, STEPPED_LABEL_SIZE, TextAlign::Center, MUTED));
     }
-    drawing.extend(pointer(id, center, 2.0, 9.5));
+    drawing.extend(pointer(id, center, 1.8, 6.5));
     CustomControl {
         active_when: None,
         id: id.into(),
@@ -503,6 +515,52 @@ mod tests {
                     assert!(apart, "{} overlaps {}", a.id, b.id);
                 }
             }
+        }
+    }
+
+    /// A stepped dial's scale numbers stay clear of its ring and ticks and inside their cell.
+    #[test]
+    fn stepped_dial_scale_labels_clear_the_ring() {
+        let dials = [
+            ("Attack", crate::ATTACK_LABELS.as_slice()),
+            ("Release", crate::RELEASE_LABELS.as_slice()),
+            ("Ratio", crate::RATIO_LABELS.as_slice()),
+        ];
+        let bounds = [21.0, 0.0, 90.0, 56.0];
+        let [w, h] = [bounds[2], bounds[3]];
+        let center = [w / 2.0, h / 2.0 + STEPPED_CENTER_DROP];
+        let ring_outer = STEPPED_ARC_RADIUS + STEPPED_ARC_WIDTH / 2.0;
+        for (name, values) in dials {
+            let dial = stepped_dial("dial", name, bounds, values);
+            let mut seen = 0;
+            for draw in &dial.drawing {
+                let Draw::Text { position: [x, y], text, size, parameter: None, .. } = draw else { continue };
+                if *size != STEPPED_LABEL_SIZE || !values.contains(&text.as_str()) {
+                    continue;
+                }
+                let (UiValue::Number(x), UiValue::Number(y)) = (x, y) else {
+                    panic!("{name}: label {text} is not at a fixed point")
+                };
+                seen += 1;
+                let (x, y) = (*x, *y);
+                // A generous glyph box: 0.62 em a character and 1.25 em tall.
+                let half_w = text.chars().count() as f32 * *size * 0.62 / 2.0;
+                let height = *size * 1.25;
+                let (left, right) = (x - half_w, x + half_w);
+                let (top, bottom) = (y, y + height);
+                let near_x = center[0].clamp(left, right);
+                let near_y = center[1].clamp(top, bottom);
+                let distance = (near_x - center[0]).hypot(near_y - center[1]);
+                assert!(
+                    distance > ring_outer + 0.75,
+                    "{name} label {text:?} touches the ring: {distance:.2} against {ring_outer:.2}"
+                );
+                assert!(
+                    left >= 0.0 && right <= w && bottom <= h,
+                    "{name} label {text:?} leaves its cell: x {left:.1}..{right:.1}, y {top:.1}..{bottom:.1}"
+                );
+            }
+            assert_eq!(seen, values.len(), "{name}: a scale value has no label");
         }
     }
 }
