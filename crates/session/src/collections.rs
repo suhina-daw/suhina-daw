@@ -611,8 +611,7 @@ fn create(projects: &mut Projects, params: &Value) -> Result<Value, CommandError
         }
     }
     let path = free_place(&base, &name, None)?;
-    let folder = base.join("Presets").join(FOLDER);
-    std::fs::create_dir_all(&folder).map_err(|e| CommandError::new(format!("{}: {e}", folder.display())))?;
+    crate::preset_folders::ready_folder(&base, &[FOLDER]).map_err(CommandError::new)?;
     let collection = Collection { name: name.clone(), presets, ..Collection::default() };
     let change = DiskChange { path: path.clone(), before: None, after: Some(collection.write()?) };
     projects.change_presets(format!("Collection {name} added"), vec![change], Vec::new())?;

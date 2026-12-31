@@ -27,12 +27,12 @@ pub const USER_FOLDER: &str = suhina_media::USER_PRESETS_FOLDER;
 /// The folder below `Presets/<device>/` that the presets that ship with Suhina are copied to.
 pub const SHIPPED_FOLDER: &str = "Suhina";
 
-/// The library's folder `Presets/<device>/<kind>`, made when it is not there. A link at any of the
-/// three is refused: what lies behind it is not listed (`user_preset`), and may be another place's.
-fn ready_folder(base: &Path, device: &str, kind: &str) -> Result<PathBuf, String> {
+/// The library's folder `Presets/<below>`, made when it is not there. A link at any part of it is
+/// refused: what lies behind it is not listed (`user_preset`), and may be another place's.
+pub(crate) fn ready_folder(base: &Path, below: &[&str]) -> Result<PathBuf, String> {
     std::fs::create_dir_all(base).map_err(|e| format!("{} could not be made: {e}", base.display()))?;
     let mut folder = base.to_path_buf();
-    for part in ["Presets", device, kind] {
+    for part in std::iter::once(&"Presets").chain(below) {
         folder.push(part);
         if std::fs::symlink_metadata(&folder).is_err() {
             std::fs::create_dir(&folder)
@@ -47,7 +47,7 @@ fn ready_folder(base: &Path, device: &str, kind: &str) -> Result<PathBuf, String
 
 /// The folder the person's own presets of `device` go to.
 pub(crate) fn ready_user_folder(base: &Path, device: &str) -> Result<PathBuf, String> {
-    ready_folder(base, device, USER_FOLDER)
+    ready_folder(base, &[device, USER_FOLDER])
 }
 
 /// Whether `path`, below the library's `Presets`, is `<device>/<file>`: where presets were saved
@@ -131,7 +131,7 @@ fn move_to_user(base: &Path, path: &Path) -> Result<(), String> {
 pub fn unpack_stock_presets(base: &Path) -> usize {
     let mut written = 0;
     for (device, name, bytes) in suhina_device_registry::stock_preset_files() {
-        let Ok(folder) = ready_folder(base, device, SHIPPED_FOLDER) else { continue };
+        let Ok(folder) = ready_folder(base, &[device, SHIPPED_FOLDER]) else { continue };
         let target = folder.join(name);
         if let Ok(meta) = std::fs::symlink_metadata(&target) {
             let ours = meta.file_type().is_file() && meta.permissions().readonly();

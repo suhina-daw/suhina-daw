@@ -15,6 +15,7 @@ use crate::collections::{
     Collection, ENDING, IMPORTED, MAX_COLLECTION_PRESETS, PRESET_ENDING, is_plain_file, library_preset, named,
 };
 use crate::commands::{Args, CommandKind, CommandSpec, Effect, ParamType, Target, optional, param};
+use crate::preset_folders::ready_folder;
 use crate::presets::{place_path, shown};
 use crate::{Agents, CommandError, PathKind, Policy, Projects};
 
@@ -300,7 +301,7 @@ fn import(projects: &mut Projects, params: &Value) -> Result<Value, CommandError
     let made = |e: std::io::Error| CommandError::new(format!("the library's {} folder: {e}", root.display()));
     let out = if file.to_lowercase().ends_with(".zip") {
         let (mut collection, files) = unpack(&read(MAX_ZIP_BYTES)?).map_err(CommandError::new)?;
-        std::fs::create_dir_all(&root).map_err(made)?;
+        ready_folder(&base, &[IMPORTED]).map_err(CommandError::new)?;
         let folder = free(&collection.name, "", |name| root.join(name).exists()).map_err(CommandError::new)?;
         for preset in &mut collection.presets {
             preset.place = format!("{IMPORTED}/{folder}/{}", preset.place);
@@ -327,7 +328,7 @@ fn import(projects: &mut Projects, params: &Value) -> Result<Value, CommandError
     } else if file.to_lowercase().ends_with(PRESET_ENDING) {
         let data = read(MAX_SHARED_PRESET_BYTES)?;
         let own = check(&file, &data).map_err(CommandError::new)?;
-        std::fs::create_dir_all(&root).map_err(made)?;
+        ready_folder(&base, &[IMPORTED]).map_err(CommandError::new)?;
         let same = suhina_fs::read_plain(&root.join(&own), MAX_SHARED_PRESET_BYTES).is_ok_and(|there| there == data);
         let (name, ending) = own
             .strip_suffix(PRESET_ENDING)

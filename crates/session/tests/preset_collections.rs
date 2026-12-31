@@ -304,6 +304,24 @@ fn an_import_leaves_a_folder_that_was_there_alone() {
     assert_eq!(left, 3, "nothing half made is left");
 }
 
+/// What is written into `Presets` stays there.
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_gets_no_collection_and_no_import() {
+    let (dir, mut projects) = library("preset-links");
+    let one = save(&mut projects, "One");
+    let outside = dir.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    for folder in ["Collections", "Imported"] {
+        std::os::unix::fs::symlink(&outside, dir.join("Presets").join(folder)).unwrap();
+    }
+    let file = dir.join("One.eq.preset.suhina");
+    run(&mut projects, "preset.export", json!({ "preset": one, "path": file })).unwrap();
+    assert!(run(&mut projects, "collection.create", json!({ "name": "Set" })).unwrap_err().contains("link"));
+    assert!(run(&mut projects, "preset.import", json!({ "path": file })).unwrap_err().contains("link"));
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+}
+
 #[test]
 fn a_renamed_preset_is_followed_by_its_collections_and_devices() {
     let (_dir, mut projects) = library("preset-rename");
