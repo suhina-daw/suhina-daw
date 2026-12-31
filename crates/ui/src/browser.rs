@@ -813,7 +813,12 @@ impl BrowserState {
             plugins_view.name(),
             self.plugin_sort
         );
-        let presets = projects.preset_revision();
+        // A preset does not leave the list while its texts are being edited: closing them reads
+        // the list again.
+        if self.preset_edit.is_none() {
+            self.presets.listed_at = projects.preset_revision();
+        }
+        let presets = self.presets.listed_at;
         let key = format!("{scope}\u{1}{revision}\u{1}{tag_revision}\u{1}{}\u{1}{presets}", self.generation);
         if self.rows_key.as_deref() == Some(key.as_str()) {
             self.take_search_answer(false);

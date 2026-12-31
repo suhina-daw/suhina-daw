@@ -95,7 +95,9 @@ Apply. The status line says what changed. Undo and Redo go through the changes t
 edits of the project together, in the order they were made. A text still in its field is saved for
 the row it was typed for when another row is chosen. Saving a new sound over a preset does not
 stand in the way: undoing a change to its details leaves the new sound. The **Undo** beside a
-preset's open details is there only while the last change is one to that preset's details.
+preset's open details takes back the last change to that preset's details, whatever was changed
+after it, and is there while there is one (`preset.undo` with `preset`). A deleted preset's changes
+are forgotten.
 
 **Several at once:** Artist shows the presets' common artist, or *Several* when they differ;
 typing one sets it on all of them. Tags shows every tag any of them has; one only some of them have
@@ -117,6 +119,9 @@ off, the track sounds as before.
   track, a frozen track).
 - A trial is only heard. The project does not change, so saving, undo and export have the old sound,
   and nothing is dimmed or blocked. The device's panel shows the preset's values.
+- **An instrument or a MIDI effect heard before other devices** of the track, which has none for it
+  to play in, has no panel until it is kept: every device shown keeps the place it has in the
+  project.
 - **Changing a value of the tried device keeps it:** the trial ends, the preset is put on the track
   and the value is changed, and Undo steps back over both, one at a time. A change that is refused,
   or changes nothing, leaves the trial as it was, and so does folding the device's panel.
@@ -126,7 +131,7 @@ off, the track sounds as before.
   or removing the track ends the trial with the old sound.
 - One trial at a time in a project. It is not saved, and leaves nothing in the project's file.
 - For a command, a device's index is its place in the project, as `track.devices` gives it, also
-  while a tried instrument is shown before it. `preset.tryState` gives the tried device's
+  while a tried instrument is heard before it. `preset.tryState` gives the tried device's
   `device_id`, which names it always.
 
 ## Collections
@@ -170,7 +175,7 @@ off, the track sounds as before.
 | `preset.tryState` | | the trial, if there is one |
 | `preset.editMany` | `presets`, `artist?`, `addTags?`, `removeTags?` | changes the artist and tags of own presets together |
 | `preset.rename` | `preset`, `name` | gives an own preset another name; its collections, pins, tags and the devices that hold it follow |
-| `preset.undo`, `preset.redo` | | takes back, or makes again, the last change to details or collections |
+| `preset.undo`, `preset.redo` | `preset?` (undo) | takes back, or makes again, the last change to details or collections |
 | `preset.check` | `preset?`, `collection?` | every fault that keeps one from being exported, with its preset and field |
 | `preset.export` | `preset`, `path` | checks a preset and writes it to `path` |
 | `preset.import` | `path` | adds the presets of a preset file or an exported collection |

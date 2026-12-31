@@ -238,6 +238,23 @@ fn a_rename_leaves_a_damaged_preset_and_a_missing_ones_place_alone() {
         assert_eq!(std::fs::read_to_string(&two).unwrap(), broken);
         assert!(!Path::new(&two.replace("Two", "New")).exists() && projects.preset_steps().0.is_none(), "{broken}");
     }
+    // A kit's file that says only that it is one.
+    let kit = Path::new(&two).ancestors().nth(3).unwrap().join("drum-kit/User/Broken.drum-kit.preset.suhina");
+    std::fs::create_dir_all(kit.parent().unwrap()).unwrap();
+    let head = r#"{"format":"suhina-device-group"}"#;
+    std::fs::write(&kit, head).unwrap();
+    assert!(run(&mut projects, "preset.rename", json!({ "preset": kit, "name": "New" })).is_err());
+    assert_eq!(std::fs::read_to_string(&kit).unwrap(), head);
+    assert!(!kit.with_file_name("New.drum-kit.preset.suhina").exists() && projects.preset_steps().0.is_none());
+    let track = run(&mut projects, "track.add", json!({ "kind": "midi" })).unwrap()["track"].clone();
+    let made = run(&mut projects, "device.addDrumKit", json!({ "track": track })).unwrap();
+    let whole = json!({ "track": track, "device": made["device"], "name": "Whole" });
+    let whole = run(&mut projects, "device.savePreset", whole).unwrap()["preset"].clone();
+    let renamed = run(&mut projects, "preset.rename", json!({ "preset": whole, "name": "Other" })).unwrap();
+    assert!(Path::new(renamed["preset"].as_str().unwrap()).exists());
+    run(&mut projects, "preset.undo", json!({})).unwrap();
+    assert!(Path::new(whole.as_str().unwrap()).exists());
+
     std::fs::remove_file(&two).unwrap();
     let two = save(&mut projects, "Two");
     let set = run(&mut projects, "collection.create", json!({ "name": "Night", "presets": [one, two] })).unwrap();

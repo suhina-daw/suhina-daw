@@ -232,7 +232,20 @@ pub struct DropProbe {
     pub dropped: Vec<DroppedFile>,
     /// The tracks a drop turns to the kind of its first file, as they hold no clip
     /// (`suhina_session::takes_any_kind`).
-    pub empty_tracks: Vec<suhina_engine::model::TrackId>,
+    pub empty_tracks: Vec<TrackId>,
+    /// Still hit-test incompatible tracks to explain a refusal, without painting a destination.
+    pub refused_tracks: Vec<TrackId>,
+}
+
+/// A Stems file creates its own group. It never needs a clip on the target track.
+pub fn is_stems(item: &BrowserItem) -> bool {
+    item.kind == ItemKind::Sample && item.path().is_some_and(|p| suhina_media::stems::is_stems_path(&p))
+}
+
+/// A held clip keeps its track's kind (#945). A mixed selection is refused
+/// as a whole if any file would need the occupied track to change kind.
+pub fn incompatible_files(kinds: suhina_engine::model::ContentKinds, samples: bool, midi: bool) -> bool {
+    (samples && !kinds.audio && kinds.notes) || (midi && !kinds.notes && kinds.audio)
 }
 
 /// The kind (`true` audio) a track of kind `audio` has for a drop of `files`: an `empty` one takes
@@ -342,6 +355,7 @@ impl DropProbe {
             separate: false,
             dropped: Vec::new(),
             empty_tracks: Vec::new(),
+            refused_tracks: Vec::new(),
         }
     }
 
@@ -356,6 +370,7 @@ impl DropProbe {
             separate: false,
             dropped: Vec::new(),
             empty_tracks: Vec::new(),
+            refused_tracks: Vec::new(),
         }
     }
 
@@ -371,14 +386,21 @@ impl DropProbe {
             separate: false,
             dropped: Vec::new(),
             empty_tracks: Vec::new(),
+            refused_tracks: Vec::new(),
         }
     }
 
     /// Takes `target` when the pointer is in `area` and nothing took it yet.
     pub fn offer(&mut self, area: egui::Rect, target: DropTarget) -> bool {
         if self.target.is_none() && area.contains(self.pointer) {
+            let refused = match &target {
+                DropTarget::Track(t) | DropTarget::Lane { track: t, .. } | DropTarget::Slot { track: t, .. } => {
+                    self.refused_tracks.contains(t)
+                }
+                _ => false,
+            };
             self.target = Some(target);
-            self.area = Some(area);
+            self.area = (!refused).then_some(area);
             return true;
         }
         false

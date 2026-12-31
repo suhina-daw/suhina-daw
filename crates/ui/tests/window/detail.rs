@@ -1315,6 +1315,30 @@ fn the_warp_part_shows_the_modes_settings_and_the_editors_buttons() {
     harness.run();
     assert!(harness.query_by_label("Grain: 60 ms").is_none(), "Rhythmic has its own settings");
     assert!(harness.query_by_label("Envelope: 100 %").is_some());
+    // High quality has one setting: Formants. It takes a typed number like the other fields.
+    harness.state_mut().run(&Action::new("clip.setAudio", json!({ "clip": id, "mode": "high-quality" })));
+    harness.run();
+    assert!(harness.query_by_label("Formants: 100 %").is_some());
+    assert!(harness.query_by_label("Envelope: 100 %").is_none(), "High quality has only Formants");
+    harness.get_by_label("Formants: 100 %").click();
+    harness.run();
+    harness.get_by_label("Formants: 100 %").type_text("50");
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    let formants = harness
+        .state()
+        .session()
+        .unwrap()
+        .project()
+        .all_clips()
+        .find(|clip| clip.id == suhina_engine::model::ClipId(id))
+        .unwrap()
+        .audio
+        .warp
+        .formants;
+    assert_eq!(formants, 50.0);
+    assert!(harness.query_by_label("Formants: 50 %").is_some());
     // Snap off from the panel: the editor's grid stops snapping.
     harness.get_by_label("Snap to grid: On").click();
     harness.run();
@@ -1370,6 +1394,29 @@ fn the_audio_clips_panel_narrows_and_folds_its_parts() {
     double_click_at(&mut harness, handle);
     harness.run();
     assert_eq!(harness.get_by_label("Audio editor").rect().left(), wide.left());
+}
+
+#[test]
+fn the_audio_ruler_tracks_the_drag_back_to_fit_through_release() {
+    let mut h = opened_audio_editor();
+    let fitted = h.state().audio_editor().beat_width();
+    let editor = h.get_by_label("Audio editor").rect();
+    let origin = egui::pos2(editor.center().x, editor.top() + 34.0);
+    h.hover_at(origin);
+    h.step();
+    h.drag_at(origin);
+    h.step();
+    h.hover_at(origin - egui::vec2(0.0, 20.0));
+    h.step();
+    h.hover_at(origin);
+    h.step();
+    assert!((h.state().audio_editor().beat_width() - fitted).abs() < 1e-3);
+    h.hover_at(origin + egui::vec2(0.0, 40.0));
+    h.step();
+    assert!(h.state().audio_editor().beat_width() > fitted * 1.5);
+    h.drop_at(origin);
+    h.run();
+    assert!((h.state().audio_editor().beat_width() - fitted).abs() < 1e-3);
 }
 
 /// A double-click on the audio editor's ruler fits the file again; a click on the ruler seeks at

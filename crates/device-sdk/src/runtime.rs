@@ -404,14 +404,7 @@ impl PreparedEffect {
     pub fn set_parameter(&mut self, index: usize, value: f64) {
         if let Some(spec) = self.parameters.get(index) {
             let target = spec.clamp(value);
-            let discrete = matches!(
-                spec.control,
-                crate::ParameterControl::Integer
-                    | crate::ParameterControl::Toggle
-                    | crate::ParameterControl::Button
-                    | crate::ParameterControl::Choice
-                    | crate::ParameterControl::Radio
-            );
+            let discrete = spec.control.is_stepped();
             if let Some(slot) = self.targets.get_mut(index) {
                 if *slot == target {
                     return;
@@ -755,8 +748,12 @@ impl PreparedEffect {
             {
                 self.midi = [f64::from(key), f64::from(velocity.clamp(0.0, 1.0)), 1.0];
             }
-            suhina_device_api::NoteEvent::On { .. } => self.midi[2] = 0.0,
-            suhina_device_api::NoteEvent::Off { key, .. } if f64::from(key) == self.midi[0] => self.midi[2] = 0.0,
+            // A note-on without velocity is a release, and only the last key's closes the gate.
+            suhina_device_api::NoteEvent::On { key, .. } | suhina_device_api::NoteEvent::Off { key, .. }
+                if f64::from(key) == self.midi[0] =>
+            {
+                self.midi[2] = 0.0;
+            }
             suhina_device_api::NoteEvent::AllNotesOff => self.midi[2] = 0.0,
             _ => {}
         }

@@ -62,6 +62,8 @@ impl Session {
 
     fn run(&mut self, id: &str, params: &Value) -> Result<Value, CommandError> {
         self.pending_disk_changes.clear();
+        let original = crate::preset_trial::removes_original(self, id, params);
+        let params = original.as_ref().unwrap_or(params);
         let mut prepared = self.prepare(id, params)?;
         let mut kept = None;
         if self.preset_trial.is_some() && prepared.spec.kind == CommandKind::EDIT {

@@ -59,8 +59,8 @@ pub enum PresetAsk {
     Try(bool),
     /// Put the tried preset on the track.
     Keep,
-    /// Take back the last change to a preset's details.
-    UndoDetails,
+    /// Take back the last change to the details of the preset with this key.
+    UndoDetails(String),
     /// Ask where to write a preset or a collection.
     Export(PathBuf),
 }
@@ -80,6 +80,8 @@ pub(crate) struct PresetRows {
     pub(crate) faults: Option<(PathBuf, Vec<ExportFault>)>,
     /// The text being typed in one of the forms, saved when another row takes the form away.
     draft: Option<Draft>,
+    /// The presets' revision the list was made at.
+    pub(crate) listed_at: u64,
     /// How many lines the tags of the selected presets took when they were last drawn.
     tag_lines: usize,
 }

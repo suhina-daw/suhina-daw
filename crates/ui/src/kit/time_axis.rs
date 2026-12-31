@@ -13,6 +13,11 @@ pub const ARRANGEMENT_BEAT_WIDTHS: RangeInclusive<f32> = 1.0..=4000.0;
 /// How wide a beat may be in the piano roll and its ruler, in points.
 pub const PIANO_ROLL_BEAT_WIDTHS: RangeInclusive<f32> = 4.0..=1600.0;
 
+/// Ruler drag in screen points. Down zooms in on both the timeline and the audio clip.
+pub(crate) fn ruler_zoom_factor(dy: f32) -> f32 {
+    (dy * 0.012).exp()
+}
+
 /// A beat width kept within `range`.
 pub fn clamp_beat_width(width: f32, range: &RangeInclusive<f32>) -> f32 {
     width.clamp(*range.start(), *range.end())

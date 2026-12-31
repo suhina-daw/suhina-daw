@@ -67,6 +67,16 @@ impl Turns {
         if edited || presets != changes {
             self.undone.clear();
         }
+        // Steps the presets' history let go, the oldest or a deleted preset's, have no turn.
+        let (undo, redo) = projects.preset_step_counts();
+        for (turns, steps) in [(&mut self.done, undo), (&mut self.undone, redo)] {
+            let mut gone = turns.iter().filter(|turn| **turn == Turn::Presets).count().saturating_sub(steps);
+            turns.retain(|turn| {
+                let goes = gone > 0 && *turn == Turn::Presets;
+                gone -= usize::from(goes);
+                !goes
+            });
+        }
         let over = self.done.len().saturating_sub(MAX_TURNS);
         self.done.drain(..over);
     }
@@ -101,7 +111,7 @@ impl PresetViews {
         if self.of != of {
             self.of = of;
             self.held.clear();
-            self.tried = session.and_then(|(_, session)| session.project_with_trial());
+            self.tried = session.and_then(|(_, session)| session.shown_with_trial());
         }
     }
 
@@ -177,24 +187,18 @@ impl App {
         true
     }
 
-    /// `action` with its devices named as the project has them, when it names them by where they
-    /// are shown and a tried preset moved them.
-    pub(super) fn as_the_project_has_it(&mut self, action: &Action) -> Option<Action> {
-        // Something put on a pad of the tried kit: the kit has to be there first.
-        if self.session()?.places_in_tried(&action.params) {
-            self.run(&Action::new("preset.keep", json!({})));
-            return None;
-        }
-        self.session()?.params_from_shown(&action.params).map(|params| Action::new(action.id, params))
-    }
-
-    /// Whether `params` name, by its id, a device the project does not have yet.
+    /// Whether `params` name a device that is shown because it is tried, and that the project does
+    /// not have yet.
     pub(super) fn only_tried(&self, params: &Value) -> bool {
-        let id = params["device"]["id"].as_u64().and_then(|id| u32::try_from(id).ok());
-        id.zip(self.session()).is_some_and(|(id, session)| {
-            session.tried_preset().is_some()
-                && session.project().device_place(suhina_engine::model::DeviceId(id)).is_none()
-        })
+        let absent = || {
+            let session = self.session()?;
+            let tried = session.tried_preset()?;
+            let at = DeviceAt::parse(&params["device"])?;
+            let here = params["track"].as_u64() == Some(u64::from(tried.track.0)) && at.0.starts_with(&tried.path);
+            let devices = &session.project().channel_of_track(tried.track)?.devices;
+            Some(here && suhina_engine::model::device_at(devices, &at.0).is_none())
+        };
+        absent().unwrap_or(false)
     }
 
     /// A saved preset is said in the status bar, where the library writes land, and selected in
@@ -382,15 +386,19 @@ impl App {
                     }
                 }
                 PresetAsk::Export(path) => self.ask_to_export(path, window),
-                PresetAsk::UndoDetails => {
-                    // The presets' last change, wherever it stands among the project's.
+                PresetAsk::UndoDetails(key) => {
                     self.preset_views.turns.follow(&self.projects);
-                    let at = self.preset_views.turns.done.iter().rposition(|turn| *turn == Turn::Presets);
-                    if self.step_presets(true) {
+                    let Some(after) = self.projects.details_step_of(Path::new(&key)) else { continue };
+                    // Its turn among the presets' own, wherever that is among the project's.
+                    let done = &self.preset_views.turns.done;
+                    let presets = done.iter().enumerate().rev().filter(|(_, turn)| **turn == Turn::Presets);
+                    let at = presets.map(|(at, _)| at).nth(after);
+                    if self.step_presets(true, &json!({ "preset": key })) {
+                        let turns = &mut self.preset_views.turns;
                         if let Some(at) = at {
-                            self.preset_views.turns.done.remove(at);
+                            turns.done.remove(at);
                         }
-                        self.preset_views.turns.undone.push(Turn::Presets);
+                        turns.undone.push(Turn::Presets);
                     }
                 }
             }
@@ -489,17 +497,17 @@ impl App {
             turn => turn,
         };
         // A change that could not be taken back is still the last one made.
-        let done = turn == Turn::Project || self.step_presets(back);
+        let done = turn == Turn::Project || self.step_presets(back, &json!({}));
         let turns = &mut self.preset_views.turns;
         if done == back { &mut turns.undone } else { &mut turns.done }.push(turn);
         turn == Turn::Presets
     }
 
     /// Takes the presets' last change back, or makes it again, and says so. Whether it was done.
-    fn step_presets(&mut self, back: bool) -> bool {
+    fn step_presets(&mut self, back: bool, params: &Value) -> bool {
         let (command, key, said) =
             if back { ("preset.undo", "undone", "Undone") } else { ("preset.redo", "redone", "Redone") };
-        self.status = match self.projects.execute(command, &json!({})) {
+        self.status = match self.projects.execute(command, params) {
             Ok(done) => Status::Done(format!("{said}: {}", done[key].as_str().unwrap_or_default())),
             Err(e) => {
                 self.status = Status::Error(e.message().to_owned());

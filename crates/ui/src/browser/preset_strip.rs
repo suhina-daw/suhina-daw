@@ -217,7 +217,7 @@ fn show_fields(
     let undo = done.translate(Vec2::new(-BUTTON.x - 4.0, 0.0));
     // The last change to this preset's details, whatever was changed after it; Ctrl+Z takes the
     // changes back in their turn.
-    let own = one.path().is_some_and(|path| projects.undoes_details_of(&path));
+    let own = one.path().is_some_and(|path| projects.details_step_of(&path).is_some());
     let name = Rect::from_min_max(inside.min, Pos2::new(undo.left() - PAD, inside.top() + BUTTON.y));
     let font = theme::ui_font(theme::TEXT_SMALL);
     widgets::text_in(ui.painter(), name, Align2::LEFT_CENTER, &one.name, font, inks().primary);
@@ -260,7 +260,6 @@ fn close(state: &mut BrowserState) {
 
 /// Forgets the edits of the preset `key`, which was deleted: another of its name is another preset.
 pub(super) fn forget(state: &mut BrowserState, key: &str) {
-    state.preset_undo.retain(|undo| undo.key != key);
     state.preset_refused.retain(|edit| edit.key != key);
     if state.preset_edit.as_ref().is_some_and(|edit| edit.key == key) {
         state.preset_edit = None;

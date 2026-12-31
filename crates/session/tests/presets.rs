@@ -348,6 +348,33 @@ fn a_tried_instrument_before_other_devices_leaves_their_places() {
 }
 
 #[test]
+fn removing_a_tried_instrument_removes_the_one_it_plays_for() {
+    let dir = TempDir::new("preset-try-replace");
+    let mut session = Session::new(blank_project());
+    session.set_library_base(dir.to_path_buf());
+    run(&mut session, "device.add", json!({ "track": 1, "id": "sampler" })).unwrap();
+    let plain = session.project().channels.clone();
+    let stock = suhina_device_registry::stock_presets().iter().find(|s| s.preset.device == "fm-synth").unwrap();
+    for (many, by_id) in [(false, false), (false, true), (true, false), (true, true)] {
+        let tried = run(&mut session, "preset.try", json!({ "track": 1, "stock": stock.key })).unwrap();
+        let named = if by_id { json!({ "id": tried["device_id"] }) } else { json!(0) };
+        let wrong = json!({ "track": 1, "device": { "id": 4_000_000 } });
+        assert!(run(&mut session, "device.remove", wrong).is_err());
+        assert!(session.tried_preset().is_some(), "a device that is not there ends nothing");
+        let made = session.undo_steps().1;
+        match many {
+            true => run(&mut session, "device.removeMany", json!({ "track": 1, "devices": [named] })),
+            false => run(&mut session, "device.remove", json!({ "track": 1, "device": named })),
+        }
+        .unwrap();
+        assert!(session.tried_preset().is_none() && session.project().channels[0].devices.is_empty());
+        assert_eq!(session.undo_steps().1, made + 1, "one step");
+        run(&mut session, "edit.undo", json!({})).unwrap();
+        assert_eq!(session.project().channels, plain, "the Sampler is back, not the synth");
+    }
+}
+
+#[test]
 fn a_device_that_runs_another_file_of_the_same_name_has_changed() {
     let (dir, mut session, track) = library("preset-held-file");
     let made = json!({ "track": track, "id": "nam-cab-loader" });

@@ -304,17 +304,39 @@ impl Projects {
         }
     }
 
-    /// Whether `preset.undo` would take back a change to the details of the preset `path` alone.
-    pub fn undoes_details_of(&self, path: &Path) -> bool {
-        self.browser.preset_history.undo.last().is_some_and(|step| {
-            step.moved.is_empty() && matches!(&step.files[..], [file] if file.path == path && file.after.is_some())
-        })
+    /// Forgets the steps about the preset `path`, which went to the Trash: they cannot be taken
+    /// back, and another preset of its name is another preset.
+    pub(crate) fn forget_preset_steps(&mut self, path: &Path) {
+        let history = &mut self.browser.preset_history;
+        let about = |step: &Step| step.files.iter().any(|file| file.path == path);
+        history.undo.retain(|step| !about(step));
+        history.redo.retain(|step| !about(step));
+        history.revision = history.revision.wrapping_add(1);
     }
 
-    fn step_presets(&mut self, back: bool) -> Result<Option<String>, CommandError> {
+    /// How many steps `preset.undo` and `preset.redo` have.
+    pub fn preset_step_counts(&self) -> (usize, usize) {
+        (self.browser.preset_history.undo.len(), self.browser.preset_history.redo.len())
+    }
+
+    /// How many steps were made after the last change to the preset `path`, when that was one to
+    /// its details alone: the one `preset.undo` takes back for it, since the later ones are about
+    /// other files.
+    pub fn details_step_of(&self, path: &Path) -> Option<usize> {
+        let steps = &self.browser.preset_history.undo;
+        let after = steps.iter().rev().position(|step| step.files.iter().any(|file| file.path == path))?;
+        let step = steps.iter().rev().nth(after)?;
+        let details = matches!(&step.files[..], [file] if file.before.is_some() && file.after.is_some());
+        details.then_some(after)
+    }
+
+    /// Takes the last step back, or makes the last one taken back again; `after` is how many
+    /// later steps are left as they are.
+    fn step_presets(&mut self, back: bool, after: usize) -> Result<Option<String>, CommandError> {
         let history = &mut self.browser.preset_history;
         let from = if back { &mut history.undo } else { &mut history.redo };
-        let Some(step) = from.pop() else { return Ok(None) };
+        let Some(at) = from.len().checked_sub(after + 1) else { return Ok(None) };
+        let step = from.remove(at);
         step.files.iter().for_each(|file| allow_replacing(&file.path));
         let applied = apply_disk_changes(&step.files, !back);
         self.browser.preset_details.clear();
@@ -324,7 +346,12 @@ impl Projects {
         let label = step.label.clone();
         let history = &mut self.browser.preset_history;
         // A step that could not be made stays where it was.
-        if applied.is_ok() == back { &mut history.redo } else { &mut history.undo }.push(step);
+        match (applied.is_ok(), back) {
+            (true, true) => history.redo.push(step),
+            (true, false) => history.undo.push(step),
+            (false, true) => history.undo.insert(at, step),
+            (false, false) => history.redo.insert(at, step),
+        }
         applied.map_err(CommandError::new)?;
         history.revision = history.revision.wrapping_add(1);
         Ok(Some(label))
@@ -785,7 +812,15 @@ fn rename(projects: &mut Projects, params: &Value) -> Result<Value, CommandError
     let max = suhina_project_file::MAX_GROUP_PRESET_BYTES;
     let before = suhina_fs::read_plain(&path, max).map_err(|e| CommandError::new(e.message(&path, max)))?;
     // A damaged file is refused as it is, not written again.
-    crate::preset_folders::details_of(&before).map_err(|e| CommandError::new(format!("{}: {e}", preset.name)))?;
+    let whole = match preset.device == crate::presets::DRUM_KIT {
+        true => match suhina_project_file::read_group_preset(&before) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err("not a drum kit preset".to_owned()),
+            Err(e) => Err(e.to_string()),
+        },
+        false => crate::preset_folders::details_of(&before).map(drop),
+    };
+    whole.map_err(|e| CommandError::new(format!("{}: {e}", preset.name)))?;
     let after = renamed(&before, &name).map_err(CommandError::new)?;
     let mut files = vec![
         DiskChange { path: to.clone(), before: None, after: Some(after) },
@@ -812,12 +847,19 @@ fn rename(projects: &mut Projects, params: &Value) -> Result<Value, CommandError
     Ok(json!({ "preset": to.display().to_string(), "name": name }))
 }
 
-fn undo(projects: &mut Projects, _: &Value) -> Result<Value, CommandError> {
-    Ok(json!({ "undone": projects.step_presets(true)? }))
+fn undo(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {
+    let after = match Args::new(params).opt_text("preset")? {
+        None => 0,
+        Some(path) => match projects.details_step_of(Path::new(path)) {
+            Some(after) => after,
+            None => return Ok(json!({ "undone": Value::Null })),
+        },
+    };
+    Ok(json!({ "undone": projects.step_presets(true, after)? }))
 }
 
 fn redo(projects: &mut Projects, _: &Value) -> Result<Value, CommandError> {
-    Ok(json!({ "redone": projects.step_presets(false)? }))
+    Ok(json!({ "redone": projects.step_presets(false, 0)? }))
 }
 
 const CHANGE: CommandKind = CommandKind::on(Target::Library, Effect::Change);
@@ -912,8 +954,12 @@ pub(crate) static COMMANDS: &[CommandSpec<Projects>] = &[
     },
     CommandSpec {
         id: "preset.undo",
-        label: "Take back the last change to presets' details or to collections",
-        params: &[],
+        label: "Take back the last change to presets' details or to collections, or the last one to one preset's details",
+        params: &[optional(
+            "preset",
+            ParamType::Path(PathKind::LibraryItem),
+            "take back the last change to this preset's details, whatever was changed after it",
+        )],
         kind: CHANGE,
         run: undo,
         policy: POLICY,

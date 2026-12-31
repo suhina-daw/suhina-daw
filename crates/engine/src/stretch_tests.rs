@@ -402,6 +402,124 @@ fn transposed(hz: f64, markers: &[(f64, f64)], beats: f64, transpose: f64) -> (f
     (ups as f64 / (middle.len() as f64 / f64::from(sr)), sounding)
 }
 
+/// A synthetic vowel: harmonics of `f0`, shaped by resonances near 600 Hz and 1.5 kHz.
+fn vowel(f0: f64, seconds: f64, sample_rate: u32) -> Arc<AudioData> {
+    let frames = (seconds * f64::from(sample_rate)) as usize;
+    let mut samples = vec![0.0f32; frames];
+    let mut k = 1;
+    loop {
+        let f = k as f64 * f0;
+        if f >= 6_000.0 {
+            break;
+        }
+        let first = (-0.5 * ((f - 600.0) / 140.0).powi(2)).exp();
+        let second = 0.65 * (-0.5 * ((f - 1_500.0) / 220.0).powi(2)).exp();
+        let amplitude = 0.03 + first + second;
+        for (i, sample) in samples.iter_mut().enumerate() {
+            *sample += (amplitude * (std::f64::consts::TAU * f * i as f64 / f64::from(sample_rate)).sin()) as f32;
+        }
+        k += 1;
+    }
+    Arc::new(AudioData { sample_rate, channels: 1, samples })
+}
+
+/// The power-weighted mean frequency of `samples` (a Hann-windowed DFT up to 6 kHz).
+fn spectral_centroid(samples: &[f32]) -> f32 {
+    const N: usize = 16_384;
+    let start = (samples.len() - N) / 2;
+    let windowed: Vec<f32> = samples[start..start + N]
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let window = 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / (N - 1) as f32).cos();
+            *s * window
+        })
+        .collect();
+    let (mut power, mut weighted) = (0.0f32, 0.0f32);
+    let highest = (6_000.0 * N as f32 / 48_000.0) as usize;
+    for k in 1..highest {
+        let step = -std::f32::consts::TAU * k as f32 / N as f32;
+        let (sin, cos) = step.sin_cos();
+        let (mut c, mut s) = (1.0f32, 0.0f32);
+        let (mut re, mut im) = (0.0f32, 0.0f32);
+        for x in &windowed {
+            re += x * c;
+            im += x * s;
+            let next_c = c * cos - s * sin;
+            s = s * cos + c * sin;
+            c = next_c;
+        }
+        let p = re * re + im * im;
+        let hz = k as f32 * 48_000.0 / N as f32;
+        power += p;
+        weighted += hz * p;
+    }
+    weighted / power
+}
+
+/// Renders a synthetic vowel through a warped clip in `mode` for `seconds`, returning its left
+/// channel. 120 bpm: one beat is half a second.
+fn formant_vowel(mode: StretchMode, formants: f64, transpose: f64, seconds: f64) -> Vec<f32> {
+    let sr = 48_000;
+    let beats = seconds * 2.0;
+    let data = vowel(110.0, seconds + 1.0, sr);
+    let audio = ClipAudio {
+        transpose,
+        warp: WarpSettings { formants, ..WarpSettings::default() },
+        ..region(&[(0.0, 0.0), (beats, seconds)], mode)
+    };
+    let mut voice = StretchVoice::new(&with(&clip(beats, 0.0, None), &audio), data, 120.0, sr).unwrap().prepared();
+    let frames = (seconds * f64::from(sr)) as usize;
+    let mut out = vec![0.0; frames * 2];
+    for block in out.chunks_mut(512 * 2) {
+        voice.render(block);
+    }
+    out.iter().step_by(2).copied().collect()
+}
+
+/// The tolerance of the formant test: the kept vowel's spectral centroid stays within this
+/// fraction of the untransposed vowel's. Without formant handling it moves by about the pitch
+/// ratio (1.5 here).
+const FORMANT_CENTROID_TOLERANCE: f32 = 0.12;
+
+#[test]
+fn high_quality_keeps_a_transposed_vowels_spectral_envelope() {
+    let sr = 48_000;
+    let source = vowel(110.0, 5.0, sr);
+    let reference = spectral_centroid(&source.samples);
+    for semitones in [7.0f64, -7.0] {
+        let moved = spectral_centroid(&formant_vowel(StretchMode::HighQuality, 0.0, semitones, 4.0));
+        let kept = spectral_centroid(&formant_vowel(StretchMode::HighQuality, 100.0, semitones, 4.0));
+        let moved_far = if semitones > 0.0 { moved > reference * 1.25 } else { moved < reference * 0.75 };
+        assert!(
+            moved_far,
+            "{semitones} st: without formants the envelope moves with the pitch: {moved} from {reference}"
+        );
+        assert!(
+            (kept / reference - 1.0).abs() < FORMANT_CENTROID_TOLERANCE,
+            "{semitones} st: kept centroid {kept} against {reference} (tolerance {FORMANT_CENTROID_TOLERANCE})"
+        );
+    }
+}
+
+#[test]
+fn smooth_keeps_its_sound_whatever_formants_says() {
+    let without = formant_vowel(StretchMode::Smooth, 0.0, 7.0, 0.5);
+    let with = formant_vowel(StretchMode::Smooth, 100.0, 7.0, 0.5);
+    assert_eq!(without, with, "Smooth has no formant control and ignores the setting");
+}
+
+#[test]
+fn high_quality_formant_renders_match_their_golden_files() {
+    let kept = formant_vowel(StretchMode::HighQuality, 100.0, 7.0, 1.0);
+    let half = formant_vowel(StretchMode::HighQuality, 50.0, 7.0, 1.0);
+    // The envelope takes the band of each harmonic peak. Platform FFT rounding moves a
+    // near-tied peak, shifting the render by up to 0.03 in the same direction as this gain; the
+    // spectral-envelope and harmonic-level tests above assert the formant placement itself.
+    crate::fade_tests::assert_golden_within("formants-kept", &kept, 0.05);
+    crate::fade_tests::assert_golden_within("formants-half", &half, 0.05);
+}
+
 #[test]
 fn transpose_shifts_pitch_but_not_time_on_warped_clips() {
     // 8 beats at 120 bpm = 4 s, the file playing at its own speed, then at 0.9x.
@@ -610,7 +728,36 @@ fn the_longest_grain_is_whole_at_the_highest_file_rate() {
         else {
             panic!("no voice at {rate} Hz")
         };
-        let Engine::Grains(grains) = voice.spec().build().stretch else { panic!("Tonal plays grains") };
+        let Some(Engine::Grains(grains)) = voice.prepared().stretch else { panic!("Tonal plays grains") };
         assert_eq!(grains.grain_frames(), want, "{rate} Hz");
+    }
+}
+
+#[test]
+fn prepared_formant_launches_match_cold_starts_after_playback_and_seeking() {
+    for rate in [44_100, 48_000, 96_000] {
+        let data = vowel(110.0, 2.0, rate);
+        let mut audio = region(&[(0.0, 0.0), (2.0, 0.9)], StretchMode::HighQuality);
+        audio.transpose = 7.0;
+        audio.warp.formants = 100.0;
+        let c = with(&clip(2.0, 0.25, Some((0.0, 2.0))), &audio);
+        let mut warm = StretchVoice::new(&c, data, 120.0, 48_000).unwrap();
+        let mut cold = warm.clone().prepared();
+        warm.prepare_launch(3);
+        assert!(warm.refill_ahead > 0);
+        assert!(warm.launch.is_some());
+        let mut expected = vec![0.0; 32768];
+        cold.render(&mut expected);
+        assert!(expected.iter().any(|x| x.abs() > 0.001));
+        let mut actual = vec![0.0; expected.len()];
+        for _ in 0..2 {
+            warm.restart();
+            for block in actual.chunks_mut(1024) {
+                warm.render(block);
+            }
+            assert!(actual == expected, "relaunch differs at {rate} Hz");
+            warm.seek(24000);
+            warm.render(&mut actual);
+        }
     }
 }

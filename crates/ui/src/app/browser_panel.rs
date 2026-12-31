@@ -200,7 +200,8 @@ impl App {
             (transport.tempo_bpm, transport.meter().position(0.0).bar_beats)
         });
         let mut files = Vec::new();
-        for item in items.iter().filter(|item| item.kind.is_file_clip()) {
+        // A Stems group has no single clip to preview on the target lane.
+        for item in items.iter().filter(|item| item.kind.is_file_clip() && !drop::is_stems(item)) {
             let audio = item.kind == drop::ItemKind::Sample;
             let path = item.path();
             let info = path.as_ref().and_then(|path| self.browser.info(path, false).cloned());
@@ -233,7 +234,7 @@ impl App {
     /// Where a drag from the browser or the map is, in the main window: the pointer, or for a
     /// drag that started in the map's own window, that window's pointer moved onto this one.
     pub(super) fn drag_pointer(&self, ctx: &egui::Context) -> Option<Pos2> {
-        self.drag_pointer_with(ctx, suhina_plugins::pointer_on_screen())
+        self.drag_pointer_with(ctx, self.window.as_ref().and_then(|_| suhina_plugins::pointer_on_screen()))
     }
 
     /// [`App::drag_pointer`] with the desktop pointer read by the caller, so a test can say
@@ -255,21 +256,39 @@ impl App {
                     .map(|p| p - main.to_vec2())
             }
             // Files dragged in from the system: Windows sends the window no pointer moves
-            // while they hover, so the pointer is read from the screen, or the drop went where
-            // the pointer last was before the drag came in.
-            None if ctx.input(|i| !i.raw.hovered_files.is_empty()) => {
-                let main = ctx.input(|i| i.viewport().inner_rect);
-                match (screen, main) {
-                    (Some((x, y)), Some(main)) => {
-                        let scale = ctx.pixels_per_point();
-                        Some(Pos2::new(x as f32 / scale, y as f32 / scale) - main.min.to_vec2())
-                    }
-                    _ => ctx.pointer_latest_pos(),
+            // while they hover, and egui-winit clears `hovered_files` on the drop frame and sets
+            // `dropped_files` instead. So the pointer is read from the screen both while they
+            // hover and when they are dropped, or the drop went where the pointer last was
+            // before the drag came in (#1312).
+            None if ctx.input(|i| !i.raw.hovered_files.is_empty() || !i.raw.dropped_files.is_empty()) => {
+                // Prefer an actual release over a cursor that may already have moved.
+                if let Some(at) = ctx.input(drops::release_point) {
+                    return Some(at);
                 }
+                if let (Some((x, y)), Some(main)) = (screen, ctx.input(|i| i.viewport().inner_rect)) {
+                    let scale = ctx.pixels_per_point();
+                    return Some(Pos2::new(x as f32 / scale, y as f32 / scale) - main.min.to_vec2());
+                }
+                // X11 may send a window-enter move with the drop. When no position
+                // was available throughout hover, honor the Enter destination we showed.
+                if self.system_hint.is_some() && ctx.input(|i| !i.raw.dropped_files.is_empty()) {
+                    return None;
+                }
+                // latest_pos may predate the drag. Only reuse a position from this drag.
+                ctx.input(|i| {
+                    i.raw
+                        .events
+                        .iter()
+                        .rev()
+                        .find_map(|event| match event {
+                            egui::Event::PointerMoved(at) => Some(Some(*at)),
+                            egui::Event::PointerGone => Some(None),
+                            _ => None,
+                        })
+                        .unwrap_or(self.system_pointer)
+                })
             }
-            None if self.browser.drag.is_some() || ctx.input(|i| !i.raw.dropped_files.is_empty()) => {
-                ctx.input(drops::release_point).or_else(|| ctx.pointer_latest_pos())
-            }
+            None if self.browser.drag.is_some() => ctx.input(drops::release_point).or_else(|| ctx.pointer_latest_pos()),
             None => ctx.pointer_latest_pos(),
         }
     }
@@ -351,14 +370,20 @@ impl App {
     /// chain, files in the Arrangement at the play start marker, in the Launcher from its first
     /// empty slot; without a selected track, on new tracks.
     pub(super) fn add_to_selected(&mut self, items: Vec<BrowserItem>) {
-        let Some(session) = self.session() else {
+        let Some(target) = self.enter_target(&items, self.selected_track()) else {
             self.status = Status::Hint("Open a project to add to".into());
             return;
         };
+        suhina_plugins::trace::timed("adding to a track", || self.drop_items(&items, target, false));
+    }
+
+    /// The same placement for Enter, a track header and a system drop without a position.
+    pub(super) fn enter_target(&self, items: &[BrowserItem], track: Option<TrackId>) -> Option<DropTarget> {
+        let session = self.session()?;
         let project = session.project();
-        let track = self.selected_track().filter(|t| project.tracks.iter().any(|x| x.id == *t));
+        let track = track.filter(|t| project.tracks.iter().any(|x| x.id == *t));
         let files = items.iter().any(|i| i.kind.is_file_clip());
-        let target = match (track, self.shown) {
+        Some(match (track, self.shown) {
             (Some(track), _) if !files => DropTarget::Track(track),
             (Some(track), View::Arrangement) => {
                 let beat = session.player().map_or(0.0, |p| p.monitor().start_beat());
@@ -373,8 +398,75 @@ impl App {
             }
             (None, View::Arrangement) => DropTarget::NewTracks { beat: Some(0.0), scene: None },
             (None, View::Session) => DropTarget::NewTracks { beat: None, scene: Some(0) },
+        })
+    }
+
+    pub(super) fn fallback_hint(&self, items: &[BrowserItem]) -> Option<String> {
+        let target = self.enter_target(items, self.selected_track())?;
+        let project = self.session()?.project();
+        let mut audio = false;
+        let mut midi = false;
+        let mut stems = false;
+        for item in items {
+            match item.kind {
+                drop::ItemKind::Sample if drop::is_stems(item) => stems = true,
+                drop::ItemKind::Sample => audio = true,
+                drop::ItemKind::Midi => midi = true,
+                _ => {}
+            }
+        }
+        let (track, when) = match target {
+            DropTarget::Lane { track, .. } => (Some(track), "at the play start marker".into()),
+            DropTarget::Slot { track, scene } => (Some(track), format!("in scene {}", scene + 1)),
+            DropTarget::NewTracks { scene: Some(_), .. } => (None, "in scene 1".into()),
+            DropTarget::NewTracks { .. } => (None, "at the start".into()),
+            DropTarget::Track(track) => {
+                return Some(format!("Drop as with Enter: {}", project.shown_track_name(track)));
+            }
+            _ => return None,
         };
-        suhina_plugins::trace::timed("adding to a track", || self.drop_items(&items, target, false));
+        let mut destinations = Vec::new();
+        if let Some(track) = track {
+            let name = project.shown_track_name(track);
+            let t = project.track(track)?;
+            let group =
+                project.channel_of_track(track).is_some_and(|c| c.role == suhina_engine::model::ChannelRole::Submix);
+            if !group && !t.content.audio && !t.content.notes {
+                return Some(format!("{name} cannot hold clips. Select an audio or MIDI track."));
+            }
+            // clip.addFiles keeps an occupied track's kind, puts other files after
+            // it and places ordinary files dropped on groups outside the group.
+            if audio || midi {
+                destinations.push(if group {
+                    "new tracks after the regular tracks".into()
+                } else if audio && midi {
+                    format!("{name} and a new track after it")
+                } else if (audio && !t.content.audio || midi && !t.content.notes)
+                    && !suhina_session::takes_any_kind(project, track)
+                {
+                    let kind = if audio { "audio" } else { "MIDI" };
+                    format!("a new {kind} track after {name}")
+                } else {
+                    name.clone()
+                });
+            }
+            if stems {
+                destinations.push(if group {
+                    format!("a new group in {name}")
+                } else {
+                    format!("a new group after {name}")
+                });
+            }
+        } else {
+            if audio || midi {
+                destinations.push("new tracks".into());
+            }
+            if stems {
+                destinations.push("a new group".into());
+            }
+        }
+        let place = format!("{} {when}", destinations.join(" and "));
+        Some(format!("Drop as with Enter: {place}"))
     }
 }
 

@@ -11,11 +11,10 @@
 //! them: first the voices the audio side asks for (a launch queued, a clip playing), then the
 //! rest in slot order.
 //!
-//! The built parts reach the audio side through a ring per graph, and the launcher moves them
-//! into their voices at the start of a block ([`ClipLauncher::service_voices`]); a voice whose clip is
-//! playing goes to where the clip is by then. Nothing is allocated or freed there: parts the
-//! launcher cannot use go back to the worker on a second ring, and it only takes parts while
-//! that ring has room.
+//! Prepared voices reach the audio side through a ring per graph. At the start of a block
+//! ([`ClipLauncher::service_voices`]) the launcher swaps them into their slots and advances any
+//! playing clips. The displaced or unused voices go back to the worker on a second ring.
+//! The launcher only takes a voice when that ring has room, so it never allocates or frees.
 //!
 //! A launch whose voice has not arrived starts on time all the same: its stretched audio is
 //! silent until the voice arrives, then plays from where the clip has got to. With a bar's
@@ -38,7 +37,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use super::{ClipLauncher, Playing};
-use crate::stretch::{StretchParts, StretchSpec, StretchVoice};
+use crate::stretch::StretchVoice;
 
 /// A voice nobody provides yet.
 const OPEN: u8 = 0;
@@ -46,7 +45,7 @@ const OPEN: u8 = 0;
 const BUILDING: u8 = 1;
 /// The swap took the voice over from the graph before.
 pub(super) const TAKEN: u8 = 2;
-/// Built parts that can wait in either direction, at most.
+/// Voices that can wait in either direction, at most.
 const RING: usize = 16;
 
 /// State both sides share.
@@ -73,14 +72,14 @@ pub(super) struct Place {
 
 /// Builds a graph's launcher voices on the stretch thread ([`crate::ahead::StretchThread`]).
 pub(crate) struct Preparer {
-    specs: Vec<StretchSpec>,
+    pending: Vec<Option<(usize, StretchVoice)>>,
     fingerprints: Vec<u64>,
     shared: Arc<Shared>,
-    parts: Producer<(usize, StretchParts)>,
-    returned: Consumer<StretchParts>,
+    ready: Producer<(usize, StretchVoice)>,
+    returned: Consumer<StretchVoice>,
     requests: Consumer<usize>,
     /// A voice built that the ring had no room for yet.
-    waiting: Option<(usize, StretchParts)>,
+    waiting: Option<(usize, StretchVoice)>,
     /// The next voice in slot order.
     next: usize,
     /// The voices the graph before has with the same audio: built only once this graph is
@@ -108,11 +107,11 @@ impl Preparer {
     /// Builds one voice, a voice the audio side asked for first; only those when
     /// `requested_only`. Drops what the audio side gave back. Returns whether it did anything.
     pub(crate) fn work(&mut self, requested_only: bool) -> bool {
-        while let Ok(parts) = self.returned.pop() {
-            drop(parts);
+        while let Ok(prepared) = self.returned.pop() {
+            drop(prepared);
         }
-        if let Some((index, parts)) = self.waiting.take() {
-            return match self.parts.push((index, parts)) {
+        if let Some((index, prepared)) = self.waiting.take() {
+            return match self.ready.push((index, prepared)) {
                 Ok(()) => true,
                 Err(rtrb::PushError::Full(item)) => {
                     self.waiting = Some(item);
@@ -124,10 +123,10 @@ impl Preparer {
             return false;
         }
         let Some(index) = self.pick(requested_only) else { return false };
-        let Some(spec) = self.specs.get(index) else { return false };
-        let parts = spec.build();
+        let Some((column, mut prepared)) = self.pending.get_mut(index).and_then(Option::take) else { return false };
+        prepared.prepare_launch(column);
         self.shared.built.fetch_add(1, Ordering::Relaxed);
-        if let Err(rtrb::PushError::Full(item)) = self.parts.push((index, parts)) {
+        if let Err(rtrb::PushError::Full(item)) = self.ready.push((index, prepared)) {
             self.waiting = Some(item);
         }
         true
@@ -150,7 +149,7 @@ impl Preparer {
         if requested_only {
             return None;
         }
-        while self.next < self.specs.len() {
+        while self.next < self.pending.len() {
             let index = self.next;
             self.next += 1;
             if !self.deferred.get(index).copied().unwrap_or(false) && claim(&self.shared, index) {
@@ -160,7 +159,7 @@ impl Preparer {
         if !self.shared.live.load(Ordering::Acquire) {
             return None;
         }
-        while self.next_deferred < self.specs.len() {
+        while self.next_deferred < self.pending.len() {
             let index = self.next_deferred;
             self.next_deferred += 1;
             if self.deferred.get(index).copied().unwrap_or(false) && claim(&self.shared, index) {
@@ -176,8 +175,8 @@ impl Preparer {
 pub(super) struct Voices {
     places: Vec<Place>,
     shared: Arc<Shared>,
-    parts: Consumer<(usize, StretchParts)>,
-    returned: Producer<StretchParts>,
+    ready: Consumer<(usize, StretchVoice)>,
+    returned: Producer<StretchVoice>,
     requests: Producer<usize>,
     /// The voices asked for already: each is asked for once.
     requested: Vec<bool>,
@@ -187,8 +186,8 @@ pub(super) struct Voices {
 }
 
 impl Voices {
-    /// The voices at `places`, each built from its spec, with the fingerprint of its audio.
-    pub(super) fn new(voices: Vec<(Place, StretchSpec, u64)>) -> Self {
+    /// The voices at `places`, with the fingerprint of its audio.
+    pub(super) fn new(voices: Vec<(Place, StretchVoice, u64)>) -> Self {
         let count = voices.len();
         let shared = Arc::new(Shared {
             claims: (0..count).map(|_| AtomicU8::new(OPEN)).collect(),
@@ -197,23 +196,23 @@ impl Voices {
             built: AtomicU64::new(0),
         });
         let ring = RING.min(count).max(1);
-        let (parts_in, parts) = RingBuffer::new(ring);
+        let (ready_in, ready) = RingBuffer::new(ring);
         let (returned, returned_out) = RingBuffer::new(ring);
         // Each voice is asked for once, so the ring never fills.
         let (requests, requests_out) = RingBuffer::new(count.max(1));
         let mut places = Vec::with_capacity(count);
-        let mut specs = Vec::with_capacity(count);
+        let mut pending = Vec::with_capacity(count);
         let mut fingerprints = Vec::with_capacity(count);
-        for (place, spec, fingerprint) in voices {
+        for (place, voice, fingerprint) in voices {
             places.push(place);
-            specs.push(spec);
+            pending.push(Some((place.column, voice)));
             fingerprints.push(fingerprint);
         }
         let preparer = Preparer {
-            specs,
+            pending,
             fingerprints,
             shared: Arc::clone(&shared),
-            parts: parts_in,
+            ready: ready_in,
             returned: returned_out,
             requests: requests_out,
             waiting: None,
@@ -221,7 +220,7 @@ impl Voices {
             deferred: vec![false; count],
             next_deferred: 0,
         };
-        Self { places, shared, parts, returned, requests, requested: vec![false; count], inline: Some(preparer) }
+        Self { places, shared, ready, returned, requests, requested: vec![false; count], inline: Some(preparer) }
     }
 
     /// Voice `index`'s claim.
@@ -275,20 +274,20 @@ impl ClipLauncher {
     }
 
     /// Moves the voices that have arrived into their clips; a voice whose clip is playing goes to
-    /// where the clip is. Takes parts only while it can give them back. Never allocates or frees.
+    /// where the clip is. Only takes a voice if it can return one. Never allocates or frees.
     pub(super) fn receive_voices(&mut self) {
         let frames_per_beat = self.frames_per_beat_at_build;
         let Self { columns, voices, .. } = self;
         while voices.returned.slots() > 0 {
-            let Ok((index, parts)) = voices.parts.pop() else { break };
+            let Ok((index, prepared)) = voices.ready.pop() else { break };
             let place = voices.places.get(index).copied();
             let column = place.and_then(|p| columns.get_mut(p.column));
             let Some((place, column)) = place.zip(column) else {
-                let _ = voices.returned.push(parts);
+                let _ = voices.returned.push(prepared);
                 continue;
             };
             let states = [column.playing, column.fading];
-            // There is room on `returned` for these parts, should the voice not take them.
+            // There is room on `returned` for the incoming or displaced voice.
             let Some(voice) = column
                 .slots
                 .get_mut(place.slot)
@@ -296,15 +295,17 @@ impl ClipLauncher {
                 .and_then(|plan| plan.audio.get_mut(place.audio))
                 .and_then(|a| a.stretch.as_mut())
             else {
-                let _ = voices.returned.push(parts);
+                let _ = voices.returned.push(prepared);
                 continue;
             };
-            let mut parts = Some(parts);
-            voice.install(&mut parts);
-            if let Some(parts) = parts {
-                let _ = voices.returned.push(parts);
+            if voice.is_prepared() {
+                let _ = voices.returned.push(prepared);
                 continue;
             }
+            // Return the unprepared voice too. Its shared playlist and audio must
+            // never be freed on the audio thread.
+            let old = std::mem::replace(voice, prepared);
+            let _ = voices.returned.push(old);
             if let Some(playing) = states.into_iter().flatten().find(|p| p.slot == place.slot) {
                 to_playing(voice, &playing, frames_per_beat);
             }
@@ -323,7 +324,7 @@ impl ClipLauncher {
             return;
         };
         for voice in plan.audio.iter_mut().filter_map(|a| a.stretch.as_mut()) {
-            voice.prepare();
+            voice.prepare_launch(column);
         }
     }
 

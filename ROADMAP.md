@@ -457,6 +457,10 @@ refused or suspended, never by losing its edits.
 - **Viola:** a bowed viola powered by the vendored Spectral FFT engine: C3/G3/D4/A4 strings, always-on simple four-voice polyphony, the shared 15 Spectral parameters, compact and expanded panels ([spec](https://github.com/suhina-daw/suhina-daw/blob/next/docs/spec/viola.md)).
 - **Violin:** a bowed violin powered by the vendored Spectral FFT engine: always-on simple four-voice polyphony, Sounding Point, Bow Noise, Vibrato Depth, Bow Lift / Decay, Mute, Pizzicato, Articulation, Harmonic, Expression CC, Pan, Volume, Mic Blend, Room, Finish and Room / Finish ([spec](https://github.com/suhina-daw/suhina-daw/blob/next/docs/spec/violin.md)).
 
+- A device added from a preset, stock preset or plug-in preset file shows the preset's name in
+  its header instead of the device's own name, and hovering the title says "Preset of <device>";
+  a device added without a preset keeps its own name.
+
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and
   macOS for every change; macOS does not block merging yet.
@@ -808,9 +812,9 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   against unstretched ones.
 - Arrangement clips are stretched 0.5 s ahead on a worker thread; the audio thread only copies
   their frames (3 % of one core on the same set, 99 % of blocks within 1.3 ms of their 10.7 ms).
-- Later, not needed for M5: launched clips stretched ahead too; formant shifting for transposed
-  vocals. Warp modes other than re-pitch share one stretcher today; separate algorithms per mode,
-  and Rubber Band for a high-quality mode if a listening test shows it is worth it.
+- Each warp mode has its own sound. In High quality, the clip's
+  [Formants](docs/spec/clip-panel.md#warp-mode-settings) control sets how much of a voice's
+  vowel character to keep when changing its pitch.
 
 - Reverse an audio clip from its menu in the Arrangement or the clip panel's Reverse switch, and
   again to play it forwards.

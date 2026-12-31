@@ -1223,6 +1223,7 @@ fn delete_preset(projects: &mut Projects, params: &Value) -> Result<Value, Comma
             Err(restore) => Err(format!("{message}; could not put the preset back from the Trash: {restore}").into()),
         };
     }
+    projects.forget_preset_steps(&preset.path);
     let library = projects.file_library_mut();
     let roots: Vec<PathBuf> =
         library.folders().into_iter().map(|folder| folder.path).filter(|root| preset.path.starts_with(root)).collect();

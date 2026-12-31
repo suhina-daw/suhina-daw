@@ -2,12 +2,12 @@
 # digest`, written by `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted`
 # (tests/painted.rs).
 agent-dialog suhina-blocks c8c346e3e803f1b9
-arrangement suhina-blocks 9500c08467f0f9a1
-arrangement-scrolled suhina-blocks c8406fc3a96f9c59
+arrangement suhina-blocks 9fefa66f22e0c82d
+arrangement-scrolled suhina-blocks 4ded1a95f5557424
 browser suhina-blocks 425f13178e144665
 browser-plug-ins suhina-blocks 76b463bff12dfd93
 browser-search suhina-blocks 6d0a64b9f094d26e
-clip-audio suhina-blocks 569593737e4ef984
+clip-audio suhina-blocks 479833276235cd25
 clip-midi suhina-blocks 4c08e17d7da96417
 color-menu-saved suhina-blocks 002638e4c03b241d
 color-picker suhina-blocks 427c3a5ae8eb0b93
@@ -36,7 +36,7 @@ expanded-vinyl-distortion suhina-blocks 397363520118d244
 expanded-viola suhina-blocks 913607c55108ecb8
 expanded-violin suhina-blocks e45a7d798885d31b
 export-dialog suhina-blocks a53d13547f50e75f
-grid-menu suhina-blocks 90faf4b37734b975
+grid-menu suhina-blocks 96815de99e10b219
 instrument-instrument suhina-blocks 71349b16f920f727
 instrument-sampler suhina-blocks db0c1988e833c736
 launcher suhina-blocks ee6ada13a4d619be
@@ -47,7 +47,7 @@ launcher-toggles suhina-blocks 748ad728314c84ef
 menu suhina-blocks 10c512263c0b1467
 missing-files suhina-blocks 33221c22ae322713
 new-theme-dialog suhina-blocks 03f1dba980381b7f
-piano-roll suhina-blocks 9837577dedce17e5
+piano-roll suhina-blocks 7f8fb3fef02a47e7
 project-dialog suhina-blocks d075708ed8d2b78d
 quantize-menu suhina-blocks a5910324d34eef41
 quick-add suhina-blocks f5e22bf0947bacb2

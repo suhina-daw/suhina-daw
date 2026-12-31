@@ -3,7 +3,7 @@ description: The Live Set (.als) format as observed: container, tracks, clips, n
 read_when: reading .als, importer, XML element, warp mode, WarpMode, automation envelope, plug-in automation, FloatEvent, CurveControl, MIDI effects, MidiChord, MidiArpeggiator, clip scale, ScaleInformation, warp markers, locators, arrangement markers, time signature, tempo envelope, tempo changes, devices, plug-in state, Utility, StereoGain, device parameters, muted note, deactivated note, IsEnabled, velocity range, VelocityDeviation, per-note expression, MPE, PerNoteEventStore, pitch bend per note
 type: spec
 status: current
-last_verified: 2026-12-25
+last_verified: 2026-12-31
 covers:
   - crates/als/src/lib.rs
   - crates/als/src/devices.rs
@@ -335,7 +335,7 @@ Every `AudioClip` stores the settings of all modes, whatever its mode, next to `
 | `GranularityTones` | Tones › Grain Size | `12`–`100`, as shown (`912`) | `30` | `grain`, ms **(hypothesis)** |
 | `GranularityTexture` | Texture › Grain Size | `2`–`263`, as shown (`913`) | `65` | `grain`, ms |
 | `FluctuationTexture` | Texture › Flux | `0`–`100`, as shown (`913`) | `25` | `scatter`, percent |
-| `ComplexProFormants` | Complex Pro › Formants | as shown | `100` | none |
+| `ComplexProFormants` | Complex Pro › Formants | as shown | `100` | `formants`, percent (0 to 100) |
 | `ComplexProEnvelope` | Complex Pro › Envelope | as shown | `128` | none |
 
 Live shows no unit for Grain Size and Flux. Bounces of a click train stretched 2× (one click a
@@ -351,8 +351,8 @@ measure its Grain Size: it is taken as milliseconds like Texture's **(hypothesis
 The importer reads the settings of the clip's own mode only, so a clip keeps Suhina's defaults for
 the others; a Tones clip's grain comes from `GranularityTones`, a Texture clip's from
 `GranularityTexture`. Each number is held within Suhina's range (`WarpSettings::held`). A Complex
-Pro clip whose Formants or Envelope differ from the defaults gets a warning: Suhina's High quality
-mode has no such controls.
+Pro clip's `ComplexProFormants` fills High quality's **Formants**. Suhina ignores Envelope and
+warns when it differs from 128.
 
 Adding the first clip to an empty track renamed the track after the clip (`4-Audio` →
 `4-loopwerk-demo`), stored in `Name/EffectiveName` and `Name/MemorizedFirstClipName`.

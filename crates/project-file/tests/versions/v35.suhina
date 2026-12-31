@@ -100,6 +100,7 @@
                 ],
                 "warp_settings": {
                   "envelope": 40.0,
+                  "formants": 70.0,
                   "grain": 120.0,
                   "scatter": 60.0,
                   "slice": "1/16",
@@ -192,11 +193,6 @@
                 "data": "AgIACwBmaWx0ZXJfZnJlcQYAdm9sdW1lAQQATGl2ZQEABABMaXZlAgALAGZpbHRlcl9mcmVxBgB2b2x1bWU=",
                 "format": "suhina",
                 "key": "parameter_map"
-              },
-              {
-                "data": "Rk0gU3ludGg=",
-                "format": "suhina",
-                "key": "presetOf"
               }
             ],
             "id": 9,

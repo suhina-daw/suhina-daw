@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use suhina_model::{Device, DeviceId, Project, TrackId, device_at, device_at_mut, walk_devices};
 
 use crate::commands::{Args, track_or_main_id};
-use crate::device_groups::{Kind, device_path, kind_of, parse_path, position_path};
+use crate::device_groups::{Kind, device_path, kind_of, position_path};
 use crate::presets::{PresetSource, Record, preset_device_id};
 use crate::{CommandError, Session};
 
@@ -129,68 +129,27 @@ impl Session {
     }
 
     /// The devices of `track` as they are heard while a preset is tried there; `None` otherwise.
-    /// A view shows these in place of the project's.
     pub fn devices_with_trial(&self, track: TrackId) -> Option<Vec<Device>> {
         self.preset_trial.as_ref().filter(|trial| trial.track == track)?;
         self.project_with_trial()?.channel_of_track(track).map(|channel| channel.devices.clone())
     }
 
-    /// The project as a track's devices are shown while a preset is tried on it; `None` otherwise.
+    /// The project as a view shows it while a preset is tried: with the tried device, except where
+    /// it is heard before devices of the project. It is not shown there until it is kept, so each
+    /// device shown has the place it has in the project, wherever it is named by it.
+    pub fn shown_with_trial(&self) -> Option<Project> {
+        let tried = self.tried_preset()?;
+        let own = self.project.channel_of_track(tried.track)?.devices.len();
+        let adds = matches!(self.preset_trial.as_ref()?.place, Place::AfterMidiEffects);
+        if adds && tried.path.first().is_some_and(|at| *at < own) { None } else { self.project_with_trial() }
+    }
+
+    /// The project as it is heard while a preset is tried on it; `None` otherwise.
     pub fn project_with_trial(&self) -> Option<Project> {
         let trial = self.preset_trial.as_ref()?;
         let mut heard = self.project.clone();
         trial.put(&mut heard, self.midi_effects_on(trial.track))?;
         Some(heard)
-    }
-
-    /// The parameters of a command that names devices by where they are shown, with each named as
-    /// the project has it. Only a tried instrument or MIDI effect stands before others there;
-    /// `None` when nothing has to be said otherwise.
-    pub fn params_from_shown(&self, params: &Value) -> Option<Value> {
-        let tried = self.shifting_trial(params)?;
-        let heard = self.devices_with_trial(tried.track)?;
-        let mut out = params.clone();
-        let mut in_tried = false;
-        let mut by_id = |value: &mut Value| {
-            let Some(path) = parse_path(value) else { return };
-            in_tried |= path.starts_with(&tried.path);
-            if let Some(id) = device_at(&heard, &path).map(|device| device.id).filter(|id| id.is_some()) {
-                *value = json!({ "id": id.0 });
-            }
-        };
-        if let Some(device) = out.get_mut("device") {
-            by_id(device);
-        }
-        out.get_mut("devices").and_then(Value::as_array_mut).into_iter().flatten().for_each(&mut by_id);
-        // A command on the tried device runs with it on the track, where the places are as shown.
-        if !in_tried {
-            for key in ["position", "to"] {
-                let Some(place) = out.get_mut(key) else { continue };
-                let Some(mut path) = parse_path(place) else { continue };
-                if let (Some(first), Some(at)) = (path.first_mut(), tried.path.first())
-                    && *first > *at
-                {
-                    *first -= 1;
-                    *place = shown_path(&path);
-                }
-            }
-        }
-        (out != *params).then_some(out)
-    }
-
-    /// Whether a command puts something at a place shown inside the tried device, a pad of a kit.
-    pub fn places_in_tried(&self, params: &Value) -> bool {
-        self.shifting_trial(params).is_some_and(|tried| {
-            ["position", "to"].into_iter().any(|key| {
-                params.get(key).and_then(parse_path).is_some_and(|p| p.len() > 1 && p.starts_with(&tried.path))
-            })
-        })
-    }
-
-    /// The trial, when it is on the track `params` name and moves the devices after it.
-    fn shifting_trial(&self, params: &Value) -> Option<TriedPreset> {
-        self.preset_trial.as_ref().filter(|trial| trial.place == Place::AfterMidiEffects)?;
-        self.tried_preset().filter(|tried| track_or_main_id(&self.project, params).ok() == Some(tried.track))
     }
 
     /// Counts what changes the devices shown: edits, undo, saved presets and trials.
@@ -475,7 +434,9 @@ fn names_tried(session: &Session, params: &Value) -> bool {
     let device = |value: &Value| {
         let named = json!({ "device": value });
         !(shifted && device_path(own, &named, "device").is_ok())
-            && device_path(&heard, &named, "device").is_ok_and(|path| path.starts_with(&tried.path))
+            && [&heard, own]
+                .into_iter()
+                .any(|devices| device_path(devices, &named, "device").is_ok_and(|path| path.starts_with(&tried.path)))
     };
     // A place in the tried device: a branch of a kit.
     let place = |key: &str| {
@@ -496,6 +457,28 @@ pub(crate) enum Edit {
     Keeps(Box<Kept>),
     /// It was about the tried device alone, and is done.
     Done(Value),
+}
+
+/// A removal's parameters with a tried instrument, named by the id it is tried with, named as the
+/// project's instrument it plays in place of; `None` when there is nothing to say otherwise.
+pub(crate) fn removes_original(session: &Session, id: &str, params: &Value) -> Option<Value> {
+    if !matches!(id, "device.remove" | "device.removeMany") {
+        return None;
+    }
+    let trial = session.preset_trial.as_ref()?;
+    let Place::Instead(original) = trial.place else { return None };
+    if track_or_main_id(&session.project, params).ok() != Some(trial.track) {
+        return None;
+    }
+    let mut out = params.clone();
+    let one = |value: &mut Value| {
+        if value["id"].as_u64() == Some(u64::from(trial.device.id.0)) {
+            *value = json!({ "id": original.0 });
+        }
+    };
+    out.get_mut("device").into_iter().for_each(one);
+    out.get_mut("devices").and_then(Value::as_array_mut).into_iter().flatten().for_each(one);
+    (out != *params).then_some(out)
 }
 
 /// Before the edit `id` runs: one that changes the tried device keeps the preset, since what is

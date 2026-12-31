@@ -379,9 +379,14 @@ fn the_details_undo_takes_back_only_that_presets_details() {
     click(&mut h, "New collection with the selected preset");
     pick(&mut h, "Browser Two", Modifiers::NONE);
     click(&mut h, "Edit preset details");
-    assert!(h.query_by_label("Undo preset details").is_none(), "the last change is a collection");
+    assert!(h.query_by_label("Undo preset details").is_none(), "nothing of its own was changed");
     click(&mut h, "Preset artist name");
     type_name(&mut h, "Me");
+    // A later change to another preset does not stand in the way.
+    pick(&mut h, "Browser Three", Modifiers::NONE);
+    click(&mut h, "New collection with the selected preset");
+    pick(&mut h, "Browser Two", Modifiers::NONE);
+    click(&mut h, "Edit preset details");
     set_gain(&mut h, 9.0);
     click(&mut h, "Undo preset details");
     assert_eq!((&*details(&dir, "Two").artist, gain_heard(&h)), ("", 9.0));
@@ -391,17 +396,18 @@ fn the_details_undo_takes_back_only_that_presets_details() {
         h.run();
         h.state_mut().projects_mut().collections().len()
     };
-    assert_eq!(undo(&mut h, "edit.redo"), 1);
+    assert_eq!(undo(&mut h, "edit.redo"), 2);
     assert_eq!(details(&dir, "Two").artist, "Me");
-    assert_eq!(undo(&mut h, "edit.undo"), 1);
+    assert_eq!(undo(&mut h, "edit.undo"), 2);
     assert_eq!((&*details(&dir, "Two").artist, gain_heard(&h)), ("", 9.0));
-    assert_eq!((undo(&mut h, "edit.undo"), gain_heard(&h)), (1, 3.0));
+    assert_eq!((undo(&mut h, "edit.undo"), gain_heard(&h)), (2, 3.0));
+    assert_eq!(undo(&mut h, "edit.undo"), 1);
     assert_eq!(undo(&mut h, "edit.undo"), 0, "then the collection");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn a_device_shown_after_a_tried_instrument_is_the_one_changed() {
+fn devices_keep_their_places_while_an_instrument_is_tried_before_them() {
     let (dir, mut h) = library("trial-places");
     let stock = suhina_device_registry::stock_presets().iter().find(|s| s.preset.device == "fm-synth").unwrap();
     let run = |h: &mut Harness<'static, App>, id: &'static str, params: serde_json::Value| {
@@ -422,22 +428,37 @@ fn a_device_shown_after_a_tried_instrument_is_the_one_changed() {
             |d: &suhina_engine::model::Device| d.params.iter().rev().find(|p| p.id == "output").map(|p| p.value);
         devices.iter().map(|d| (d.name.clone(), output(d).unwrap_or(0.0))).collect()
     };
+    run(&mut h, "track.rename", json!({ "track": track, "name": "Tried on" }));
+    click(&mut h, "Track Tried on");
+    assert_eq!(h.query_all_by_label("Device EQ").count(), 2);
     run(&mut h, "preset.try", json!({ "track": track, "stock": stock.key }));
-    // The places are the ones shown: the synth, then the two EQs.
-    run(&mut h, "device.savePreset", json!({ "track": track, "device": 1, "name": "First" }));
+    // The synth is heard, and shown once it is kept: no device moves meanwhile.
+    let session = h.state().session().unwrap();
+    assert_eq!(session.devices_with_trial(id).unwrap().len(), 3);
+    assert!(h.query_by_label(&format!("Device {}", stock.preset.name)).is_none());
+    run(&mut h, "device.savePreset", json!({ "track": track, "device": 0, "name": "First" }));
     let saved = std::fs::read(preset(&dir, "First")).unwrap();
     let saved = suhina_device_registry::preset(&saved, 1).unwrap();
     assert_eq!(saved.params.iter().find(|(id, _)| *id == "output").unwrap().1, 3.0);
-    run(&mut h, "device.setParam", json!({ "track": track, "device": 1, "param": "output", "value": 1.0 }));
-    run(&mut h, "device.move", json!({ "track": track, "device": 2, "to": 1 }));
-    run(&mut h, "device.select", json!({ "track": track, "device": 0 }));
+    run(&mut h, "device.setParam", json!({ "track": track, "device": 0, "param": "output", "value": 1.0 }));
+    run(&mut h, "device.move", json!({ "track": track, "device": 1, "to": 0 }));
+    // A number that is no device's place is not touched either: the second of two groups.
+    let group = |h: &mut Harness<'static, App>| {
+        let made = h.state_mut().projects_mut().execute("track.add", &json!({ "kind": "audio" })).unwrap();
+        let tracks = json!({ "tracks": [made["track"]] });
+        h.state_mut().projects_mut().execute("track.group", &tracks).unwrap()["track"].clone()
+    };
+    let (_, second) = (group(&mut h), group(&mut h));
+    run(&mut h, "track.setOutput", json!({ "track": track, "to": second }));
+    let project = h.state().session().unwrap().project();
+    let of = |track: &serde_json::Value| suhina_engine::model::TrackId(u32::try_from(track.as_u64().unwrap()).unwrap());
+    let to = project.track(of(&second)).unwrap().channel.unwrap();
+    assert_eq!(project.channel_of_track(id).unwrap().output, Some(to));
     assert!(h.state().session().unwrap().tried_preset().is_some());
     assert_eq!(own(&h), [("EQ".to_owned(), -4.0), ("First".to_owned(), 1.0)]);
-    // The synth itself is kept by an edit, and is then where it was shown.
-    run(&mut h, "device.setEnabled", json!({ "track": track, "device": 0, "enabled": false }));
-    assert!(h.state().session().unwrap().tried_preset().is_none());
-    assert_eq!(own(&h).len(), 3);
+    run(&mut h, "preset.keep", json!({}));
     assert_eq!(own(&h)[1..], [("EQ".to_owned(), -4.0), ("First".to_owned(), 1.0)]);
+    assert_eq!(own(&h)[0].0, stock.preset.name);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

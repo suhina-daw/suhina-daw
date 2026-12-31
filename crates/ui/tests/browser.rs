@@ -251,7 +251,6 @@ fn title_of(harness: &Harness<'static, App>, label: &str) -> Pos2 {
 /// layer reports it: hovered files for a frame, then the dropped file.
 fn system_drop(harness: &mut Harness<'static, App>, path: &Path, at: Pos2) {
     harness.hover_at(at);
-    harness.run();
     harness.input_mut().hovered_files.push(egui::HoveredFile { path: Some(path.into()), ..Default::default() });
     harness.step();
     // The windowing layer stops reporting them as hovered when they are dropped.
@@ -737,7 +736,6 @@ fn files_dropped_from_the_system_go_on_a_track_each_as_the_label_said() {
     let to = harness.get_by_label("+ Audio track").rect().center() + egui::vec2(0.0, 40.0);
     let files = [folder.join("Loop 120bpm.wav"), folder.join("Drums").join("Snare.wav")];
     harness.hover_at(to);
-    harness.run();
     harness.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
     for file in &files {
         harness.input_mut().hovered_files.push(egui::HoveredFile { path: Some(file.clone()), ..Default::default() });
@@ -1068,6 +1066,35 @@ fn chain_insertion_obeys_midi_and_instrument_slots() {
         }
         let _ = std::fs::remove_dir_all(settings);
         let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
+/// A tried instrument is heard before the track's effects and moves none of their places.
+#[test]
+fn a_drop_between_effects_lands_there_while_an_instrument_is_tried() {
+    let stock = suhina_device_registry::stock_presets().iter().find(|s| s.preset.device == "fm-synth").unwrap();
+    for stack in [false, true] {
+        for tries in [true, false] {
+            let (mut h, settings, folder) = insertion_window("trial-position", &["eq", "overdrive"], stack, false);
+            let bass = h.state().session().unwrap().project().tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+            if tries {
+                let params = json!({ "track": bass.0, "stock": stock.key });
+                h.state_mut().run(&suhina_ui::kit::widgets::Action::new("preset.try", params));
+                h.run();
+                assert_eq!(h.state().session().unwrap().devices_with_trial(bass).unwrap().len(), 3);
+            }
+            h.get_by_label(&row("Effects")).click();
+            h.run();
+            let from = h.get_by_label(&row("Utility")).rect().center();
+            let to = h.get_by_label("Bypass Overdrive").rect().center();
+            drag(&mut h, from, to);
+            assert_eq!(bass_chain(h.state()), ["EQ", "Utility", "Overdrive"]);
+            assert_eq!(h.state().session().unwrap().tried_preset().is_some(), tries);
+            h.state_mut().run(&suhina_ui::kit::widgets::Action::new("preset.endTry", json!({})));
+            assert_eq!(bass_chain(h.state()), ["EQ", "Utility", "Overdrive"]);
+            let _ = std::fs::remove_dir_all(settings);
+            let _ = std::fs::remove_dir_all(folder);
+        }
     }
 }
 
