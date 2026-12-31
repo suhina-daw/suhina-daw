@@ -1,12 +1,15 @@
 ---
 description: Presets for built-in and SDK-authored devices - where stock presets live, their licence (CC0), contribution rules and the shared format
-read_when: preset, preset author, artist name, preset description, preset tags, preset version 4, stock preset, factory preset, preset contribution, CC0, presets folder, preset format, preset licence, DX7 bank, .sd preset
+read_when: preset, preset author, artist name, preset description, preset tags, preset version 4, stock preset, preset submission, web form, factory preset, preset contribution, CC0, presets folder, preset format, preset licence, DX7 bank, .sd preset
 type: decision
 status: accepted
 built: partly
 last_verified: 2026-12-30
 covers:
   - presets/**
+  - .github/workflows/preset-submission.yml
+  - scripts/preset_submission.py
+  - scripts/test_preset_submission.py
   - .github/PULL_REQUEST_TEMPLATE/preset.md
   - .github/ISSUE_TEMPLATE/5-preset.yml
   - crates/device-registry/build.rs
@@ -224,3 +227,30 @@ A field that is empty is left out of the file.
 
 `library.search` finds a preset by these texts, `library.info` gives them, and the browser shows
 them for the selected preset.
+
+## Amendment: presets sent through the website (2026-12-30)
+
+A preset sent through the form on suhina.org waits for a maintainer's approval on the project's
+admin site. An approved submission becomes a pull request with only its files, which CI checks like
+any other (#2031). The admin site's App gets no access to code for this: it writes an issue, and
+[`preset-submission.yml`](../../.github/workflows/preset-submission.yml) makes the pull request as
+`suhina-bot`.
+
+- **The issue:** the App opens it with the label `from-web-form` and the line
+  `<!-- preset-submission: N -->` in its text, N being the number of presets, 1 to 20. It adds one
+  comment for each preset: the file's name in backticks on the first line, then one `json` code
+  block with the file as it is. It adds the label `presets` last, which starts the workflow. The
+  label says the comments are there, and the number shows if one is missing.
+- **Who wrote it** is checked by the App's user id. Other people's comments are passed over, and a
+  comment of the App's that was edited is refused, since anyone with write access can edit it.
+- **The path** is made from the device and the name in the file, once both are checked, not from the
+  comment's first line. A name whose key a stock preset has, or another one in the submission, is
+  refused.
+- **The checker** ([`suhina-cli preset check`](../spec/preset-rules.md)) runs in a job without secrets. The job that has the
+  App's key gets only the files that passed, and tries their paths again.
+- **All or nothing:** one faulty preset refuses the submission. The workflow says why in the issue
+  and opens nothing. A corrected preset is a new submission.
+- **One pull request for an issue:** the branch is `feature/preset-submission-<issue>`. A run that
+  finds its pull request, closed ones too, stops. A branch without one is used only when it holds
+  exactly the checked files. Two submissions with the same new name each get a pull request, and
+  the second cannot merge: its file or its key is taken by then.

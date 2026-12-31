@@ -1,0 +1,143 @@
+name: Preset submission
+
+# Turns a preset submission approved on the project's admin site into a pull request with only its
+# files (docs/decisions/0014-stock-presets.md › Amendment: presets sent through the website). The
+# site's App opens an issue labelled `from-web-form`, adds one comment for each preset, and adds the
+# label `presets` last, which starts this.
+#
+# `issues` runs this file and the scripts from the default branch. What people sent is read only by
+# scripts/preset_submission.py, never put into a script here with an expression.
+#
+# - `check` has no secret and a token that only reads. It writes the files, builds suhina-cli and
+#   runs its checker on them.
+# - `publish` is the only job with the App `suhina-bot`'s key. It gets the checked files and no text
+#   of the issue. A pull request opened with the workflow's own token would start no CI.
+# - `report` says in the issue what was refused, with a token that can only write issues.
+#
+# A second run, or one run again, finds the pull request or the branch by the issue's number and
+# opens no other. To try a failed one again: Re-run failed jobs, or take the label `presets` off and
+# put it back.
+#
+# Setup, by a maintainer only: besides what open-issue.yml lists, the App `suhina-bot` needs
+# Repository permissions › Contents: Read and write, to create the branch.
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+# One run at a time for an issue. Another label's run does nothing, and has a group of its own so
+# that it never takes the place of one that waits.
+concurrency:
+  group: preset-submission-${{ github.event.issue.number }}-${{ github.event.label.name == 'presets' }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    # 362878470 is the user id of suhina-admin[bot] (ADMIN_ID in the script). GitHub leaves
+    # performed_via_github_app empty on its issues.
+    if: >-
+      github.event.label.name == 'presets' && github.event.issue.user.id == 362878470
+      && contains(github.event.issue.labels.*.name, 'from-web-form')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      result: ${{ steps.check.outputs.result || steps.collect.outputs.result }}
+      refusal: ${{ steps.check.outputs.refusal || steps.collect.outputs.refusal }}
+      artifact: ${{ steps.files.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Read the presets from the issue
+        id: collect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: python3 scripts/preset_submission.py collect "$RUNNER_TEMP/submission"
+      - name: Install ALSA headers (cpal)
+        if: steps.collect.outputs.result == 'collected'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - uses: ./.github/actions/rust
+        if: steps.collect.outputs.result == 'collected'
+      # No cache: a submission is rare, and the repository's caches share 10 GB (ci.yml).
+      - name: Build the checker
+        if: steps.collect.outputs.result == 'collected'
+        run: cargo build --locked -p suhina-cli
+      - name: Check the presets
+        id: check
+        if: steps.collect.outputs.result == 'collected'
+        run: python3 scripts/preset_submission.py check "$RUNNER_TEMP/submission" target/debug/suhina-cli
+      - name: Keep the checked files
+        id: files
+        if: steps.check.outputs.result == 'passed'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checked-presets-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/submission
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: check
+    if: needs.check.outputs.result == 'passed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: suhina-bot
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # By its id, so these are the files this run checked.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.check.outputs.artifact }}
+          path: ${{ runner.temp }}/checked
+          merge-multiple: true
+      - name: Token of the suhina-bot App
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.SUHINA_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.SUHINA_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Open the pull request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUE: ${{ github.event.issue.number }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 scripts/preset_submission.py publish "$RUNNER_TEMP/checked"
+
+  report:
+    needs: [check, publish]
+    # A job that is stopped, by hand or at its timeout, can count as cancelled.
+    if: >-
+      always() && (needs.check.outputs.result == 'refused'
+      || needs.check.result == 'failure' || needs.check.result == 'cancelled'
+      || needs.publish.result == 'failure' || needs.publish.result == 'cancelled')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Say it in the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+          REFUSAL: ${{ needs.check.outputs.refusal }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/preset_submission.py report
