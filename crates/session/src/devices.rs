@@ -4218,8 +4218,9 @@ pub(crate) fn send_macro_restores(session: &mut Session, edits: &[(u64, u32, f64
 }
 
 /// Why a built-in parameter cannot be automated, if it cannot: passing state, or a parameter
-/// that decides the device's delay when the graph is built. The parameter's [`ParamInfo`] says
-/// whether it is automatable; this names the reason for the ones that are not.
+/// that decides the device's delay when the graph is built. The parameter's
+/// [`suhina_device_api::ParamInfo`] says whether it is automatable; this names the reason for
+/// the ones that are not.
 pub(crate) fn automation_refusal(id: &str, param: &str) -> Option<&'static str> {
     let info = suhina_device_registry::info(id)?;
     let parameter = info.params.iter().find(|p| p.id == param)?;

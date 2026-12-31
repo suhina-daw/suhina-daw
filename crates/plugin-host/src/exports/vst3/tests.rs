@@ -3,6 +3,7 @@
 
 use super::controller::Controller;
 use super::*;
+use std::sync::Arc;
 use std::sync::atomic::AtomicI32;
 use vst3::ComPtr;
 
@@ -54,12 +55,14 @@ impl IParameterChangesTrait for Changes {
     }
 }
 
-fn component_with_link(info: &'static DeviceInfo, link: Arc<HandlerLink>) -> Component {
+fn component_of(info: &'static DeviceInfo) -> Component {
     let component = Component {
         parameters: Parameters::new(info).unwrap(),
         runtime: RefCell::new(None),
         latency: AtomicU32::new(0),
-        link,
+        peer: AtomicPtr::new(std::ptr::null_mut()),
+        peers: Mutex::new(Vec::new()),
+        latency_message: latency_message(),
     };
     let mut setup = ProcessSetup {
         processMode: ProcessModes_::kOffline as int32,
@@ -72,8 +75,8 @@ fn component_with_link(info: &'static DeviceInfo, link: Arc<HandlerLink>) -> Com
     component
 }
 
-fn component_of(info: &'static DeviceInfo) -> Component {
-    component_with_link(info, Arc::new(HandlerLink::new()))
+fn controller_wrapper(info: &'static DeviceInfo) -> ComWrapper<Controller> {
+    ComWrapper::new(Controller { parameters: Parameters::new(info).unwrap(), handler: HandlerLink::new() })
 }
 
 fn component() -> Component {
@@ -179,14 +182,53 @@ impl IComponentHandlerTrait for Handler {
     }
 }
 
+struct Proxy {
+    target: ComPtr<IConnectionPoint>,
+}
+impl Class for Proxy {
+    type Interfaces = (IConnectionPoint,);
+}
+impl IConnectionPointTrait for Proxy {
+    unsafe fn connect(&self, _other: *mut IConnectionPoint) -> tresult {
+        kResultOk
+    }
+    unsafe fn disconnect(&self, _other: *mut IConnectionPoint) -> tresult {
+        kResultOk
+    }
+    unsafe fn notify(&self, message: *mut IMessage) -> tresult {
+        // SAFETY: the host forwards a live message to the live target connection point.
+        unsafe { self.target.notify(message) }
+    }
+}
+
+#[test]
+fn a_proxied_connection_point_delivers_the_latency_change_to_the_controller() {
+    let info = suhina_device_registry::DEVICES.iter().find(|info| info.id == "bus-compressor").unwrap();
+    let component = component_of(info);
+    let controller = controller_wrapper(info);
+    let target = controller.as_com_ref::<IConnectionPoint>().unwrap().to_com_ptr();
+    let proxy = ComWrapper::new(Proxy { target });
+    let proxy_connection = proxy.as_com_ref::<IConnectionPoint>().unwrap().as_ptr();
+    // SAFETY: the proxy is live for this call and forwards to the controller.
+    assert_eq!(unsafe { IConnectionPointTrait::connect(&component, proxy_connection) }, kResultOk);
+    let flags = Arc::new(AtomicI32::new(0));
+    let handler = ComWrapper::new(Handler { flags: Arc::clone(&flags) }).to_com_ptr::<IComponentHandler>().unwrap();
+    // SAFETY: handler is a live host handler for the controller call.
+    assert_eq!(unsafe { IEditControllerTrait::setComponentHandler(&*controller, handler.as_ptr()) }, kResultOk);
+    let index = info.param_index("oversample").unwrap();
+    let (result, _) = block(&component, vec![(index, vec![(0, 1.0)])], 16);
+    assert_eq!(result, kResultOk);
+    assert_ne!(flags.load(Ordering::Relaxed) & RestartFlags_::kLatencyChanged as int32, 0);
+}
+
 #[test]
 fn a_latency_changing_parameter_updates_reported_latency_and_notifies_the_host() {
     let info = suhina_device_registry::DEVICES.iter().find(|info| info.id == "bus-compressor").unwrap();
-    let link = Arc::new(HandlerLink::new());
-    let component = component_with_link(info, Arc::clone(&link));
-    let controller = ComWrapper::new(Controller { parameters: Parameters::new(info).unwrap(), link })
-        .to_com_ptr::<IEditController>()
-        .unwrap();
+    let component = component_of(info);
+    let controller = controller_wrapper(info).to_com_ptr::<IEditController>().unwrap();
+    let connection = controller.cast::<IConnectionPoint>().unwrap();
+    // SAFETY: the controller is live for this call.
+    assert_eq!(unsafe { IConnectionPointTrait::connect(&component, connection.as_ptr()) }, kResultOk);
     let flags = Arc::new(AtomicI32::new(0));
     let handler = ComWrapper::new(Handler { flags: Arc::clone(&flags) }).to_com_ptr::<IComponentHandler>().unwrap();
     // SAFETY: handler is a live host handler for the controller's lifetime.
@@ -255,9 +297,7 @@ fn malformed_queues_do_not_partially_apply_state_or_parameters() {
 }
 
 fn controller_for(info: &'static DeviceInfo) -> ComPtr<IEditController> {
-    ComWrapper::new(Controller { parameters: Parameters::new(info).unwrap(), link: Arc::new(HandlerLink::new()) })
-        .to_com_ptr::<IEditController>()
-        .unwrap()
+    controller_wrapper(info).to_com_ptr::<IEditController>().unwrap()
 }
 
 fn wide_text(text: &str) -> [TChar; 128] {

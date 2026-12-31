@@ -9,9 +9,9 @@ use super::{
     host_normalized_from_plain, host_plain_from_normalized, host_steps, state,
 };
 use std::cell::RefCell;
-use std::ffi::{c_char, c_void};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::ffi::{CStr, c_char, c_void};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use suhina_device_api::{DeviceInfo, ParamKind, ProcessContext as NativeContext, Role};
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
@@ -50,44 +50,88 @@ struct Component {
     parameters: Parameters,
     runtime: RefCell<Option<Runtime>>,
     latency: AtomicU32,
-    /// The host's component handler, held by the controller created with this component.
-    link: Arc<HandlerLink>,
+    /// The connected controller or host proxy, kept for latency-change notifications.
+    peer: AtomicPtr<IConnectionPoint>,
+    /// Every connection pointer the host gave, kept alive until this component drops.
+    peers: Mutex<Vec<ComPtr<IConnectionPoint>>>,
+    /// The message sent to the peer when the latency changes.
+    latency_message: Option<ComPtr<IMessage>>,
 }
 
-/// The controller and component of one VST3 instance share this link so a latency change found
-/// while processing can tell the host to restart the component.
+const LATENCY_MESSAGE_BYTES: &[u8] = b"suhina.latencyChanged";
+const LATENCY_MESSAGE_ID: &[u8] = b"suhina.latencyChanged\0";
+
+struct LatencyAttributes;
+impl Class for LatencyAttributes {
+    type Interfaces = (IAttributeList,);
+}
+impl IAttributeListTrait for LatencyAttributes {
+    unsafe fn setInt(&self, _id: IAttributeList_::AttrID, _value: int64) -> tresult {
+        kResultOk
+    }
+    unsafe fn getInt(&self, _id: IAttributeList_::AttrID, _value: *mut int64) -> tresult {
+        kResultFalse
+    }
+    unsafe fn setFloat(&self, _id: IAttributeList_::AttrID, _value: f64) -> tresult {
+        kResultOk
+    }
+    unsafe fn getFloat(&self, _id: IAttributeList_::AttrID, _value: *mut f64) -> tresult {
+        kResultFalse
+    }
+    unsafe fn setString(&self, _id: IAttributeList_::AttrID, _string: *const TChar) -> tresult {
+        kResultOk
+    }
+    unsafe fn getString(&self, _id: IAttributeList_::AttrID, _string: *mut TChar, _size_in_bytes: uint32) -> tresult {
+        kResultFalse
+    }
+    unsafe fn setBinary(&self, _id: IAttributeList_::AttrID, _data: *const c_void, _size_in_bytes: uint32) -> tresult {
+        kResultOk
+    }
+    unsafe fn getBinary(
+        &self,
+        _id: IAttributeList_::AttrID,
+        _data: *mut *const c_void,
+        _size_in_bytes: *mut uint32,
+    ) -> tresult {
+        kResultFalse
+    }
+}
+
+struct LatencyMessage {
+    attributes: ComWrapper<LatencyAttributes>,
+}
+impl Class for LatencyMessage {
+    type Interfaces = (IMessage,);
+}
+impl IMessageTrait for LatencyMessage {
+    unsafe fn getMessageID(&self) -> FIDString {
+        LATENCY_MESSAGE_ID.as_ptr().cast()
+    }
+    unsafe fn setMessageID(&self, _id: FIDString) {}
+    unsafe fn getAttributes(&self) -> *mut IAttributeList {
+        self.attributes.to_com_ptr::<IAttributeList>().map_or(std::ptr::null_mut(), |list| list.as_ptr())
+    }
+}
+
+fn latency_message() -> Option<ComPtr<IMessage>> {
+    ComWrapper::new(LatencyMessage { attributes: ComWrapper::new(LatencyAttributes) }).to_com_ptr::<IMessage>()
+}
+
+/// The host's component handler, owned by the controller and called when its component reports a
+/// latency change through the connection point.
 pub(super) struct HandlerLink {
     handler: AtomicPtr<IComponentHandler>,
-    /// Every handler the host gave, kept alive until the link is dropped so the audio thread can
-    /// read the pointer atomically without locking and a replacement cannot free the old one.
+    /// Every handler the host gave, kept alive until the link is dropped so a replacement cannot
+    /// free the pointer while the handler is read.
     handlers: Mutex<Vec<ComPtr<IComponentHandler>>>,
-    /// Which side of a factory pair still holds this link; a released side can be paired again.
-    component: AtomicBool,
-    controller: AtomicBool,
 }
 
 impl HandlerLink {
     pub(super) fn new() -> Self {
-        Self {
-            handler: AtomicPtr::new(std::ptr::null_mut()),
-            handlers: Mutex::new(Vec::new()),
-            component: AtomicBool::new(false),
-            controller: AtomicBool::new(false),
-        }
+        Self { handler: AtomicPtr::new(std::ptr::null_mut()), handlers: Mutex::new(Vec::new()) }
     }
 
-    pub(super) fn claim(&self, controller: bool) -> bool {
-        let side = if controller { &self.controller } else { &self.component };
-        side.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
-    }
-
-    pub(super) fn release(&self, controller: bool) {
-        let side = if controller { &self.controller } else { &self.component };
-        side.store(false, Ordering::Release);
-    }
-
-    /// Keeps the host's handler (or drops it from the readable pointer for null) for the
-    /// component's audio thread.
+    /// Keeps the host's handler (or drops it from the readable pointer for null).
     pub(super) fn set_handler(&self, handler: *mut IComponentHandler) {
         let mut handlers = match self.handlers.lock() {
             Ok(handlers) => handlers,
@@ -104,14 +148,13 @@ impl HandlerLink {
         self.handler.store(handler, Ordering::Release);
     }
 
-    /// Tells the host that the component's latency changed; safe from the audio thread.
+    /// Tells the host that the component's latency changed.
     pub(super) fn notify_latency_changed(&self) {
         let raw = self.handler.load(Ordering::Acquire);
         if raw.is_null() {
             return;
         }
-        // SAFETY: `handlers` keeps every stored pointer alive until the link is dropped, and the
-        // host handler accepts restartComponent from the audio thread.
+        // SAFETY: `handlers` keeps every stored pointer alive until the link is dropped.
         let Some(handler) = (unsafe { ComRef::from_raw(raw) }) else { return };
         // SAFETY: a live host handler.
         let _ = unsafe { handler.restartComponent(RestartFlags_::kLatencyChanged as int32) };
@@ -126,7 +169,37 @@ struct Runtime {
     seen_parameters: Vec<bool>,
 }
 impl Class for Component {
-    type Interfaces = (IComponent, IAudioProcessor, IProcessContextRequirements);
+    type Interfaces = (IComponent, IAudioProcessor, IProcessContextRequirements, IConnectionPoint);
+}
+impl IConnectionPointTrait for Component {
+    unsafe fn connect(&self, other: *mut IConnectionPoint) -> tresult {
+        if other.is_null() {
+            return kInvalidArgument;
+        }
+        // SAFETY: the host supplies a live peer connection point or null.
+        let Some(peer) = (unsafe { ComRef::from_raw(other) }).map(|peer| peer.to_com_ptr()) else {
+            return kInvalidArgument;
+        };
+        let pointer = peer.as_ptr();
+        let mut peers = match self.peers.lock() {
+            Ok(peers) => peers,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !peers.iter().any(|stored| stored.as_ptr() == pointer) {
+            peers.push(peer);
+        }
+        self.peer.store(pointer, Ordering::Release);
+        kResultOk
+    }
+    unsafe fn disconnect(&self, other: *mut IConnectionPoint) -> tresult {
+        if self.peer.load(Ordering::Acquire) == other {
+            self.peer.store(std::ptr::null_mut(), Ordering::Release);
+        }
+        kResultOk
+    }
+    unsafe fn notify(&self, _message: *mut IMessage) -> tresult {
+        kResultOk
+    }
 }
 impl IPluginBaseTrait for Component {
     unsafe fn initialize(&self, _context: *mut FUnknown) -> tresult {
@@ -134,12 +207,6 @@ impl IPluginBaseTrait for Component {
     }
     unsafe fn terminate(&self) -> tresult {
         kResultOk
-    }
-}
-
-impl Drop for Component {
-    fn drop(&mut self) {
-        self.link.release(false);
     }
 }
 
@@ -163,8 +230,20 @@ impl Component {
     }
     fn note_latency(&self, latency: u32) {
         if self.latency.swap(latency, Ordering::Relaxed) != latency {
-            self.link.notify_latency_changed();
+            self.notify_host_latency();
         }
+    }
+    fn notify_host_latency(&self) {
+        let pointer = self.peer.load(Ordering::Acquire);
+        if pointer.is_null() {
+            return;
+        }
+        let Some(message) = &self.latency_message else { return };
+        // SAFETY: `peers` keeps every stored pointer alive until this component drops.
+        let Some(peer) = (unsafe { ComRef::from_raw(pointer) }) else { return };
+        // SAFETY: a live peer and message; the host's connection point accepts messages from
+        // processing, and a proxy forwards them to the controller.
+        let _ = unsafe { peer.notify(message.as_ptr()) };
     }
 }
 

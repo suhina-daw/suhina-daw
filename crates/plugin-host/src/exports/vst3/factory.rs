@@ -4,17 +4,9 @@
 //! VST3 library entry and one processor/controller class pair per eligible native device.
 use super::controller::Controller;
 use super::*;
-use std::sync::Weak;
-
-#[derive(Default)]
-struct Pairs {
-    /// Live links per device id; one link pairs a component with a controller until both release.
-    links: Vec<(String, Weak<HandlerLink>)>,
-}
 
 struct Factory {
     devices: Vec<&'static DeviceInfo>,
-    pairs: Mutex<Pairs>,
 }
 impl Class for Factory {
     type Interfaces = (IPluginFactory, IPluginFactory2);
@@ -53,13 +45,18 @@ impl IPluginFactoryTrait for Factory {
         for &info in &self.devices {
             let instance = if cid == class_id(&info.id, false) {
                 let Ok(parameters) = Parameters::new(info) else { return kResultFalse };
-                let link = self.link_for(&info.id, false);
-                ComWrapper::new(Component { parameters, runtime: RefCell::new(None), latency: AtomicU32::new(0), link })
-                    .to_com_ptr::<FUnknown>()
+                ComWrapper::new(Component {
+                    parameters,
+                    runtime: RefCell::new(None),
+                    latency: AtomicU32::new(0),
+                    peer: AtomicPtr::new(std::ptr::null_mut()),
+                    peers: Mutex::new(Vec::new()),
+                    latency_message: latency_message(),
+                })
+                .to_com_ptr::<FUnknown>()
             } else if cid == class_id(&info.id, true) {
                 let Ok(parameters) = Parameters::new(info) else { return kResultFalse };
-                let link = self.link_for(&info.id, true);
-                ComWrapper::new(Controller { parameters, link }).to_com_ptr::<FUnknown>()
+                ComWrapper::new(Controller { parameters, handler: HandlerLink::new() }).to_com_ptr::<FUnknown>()
             } else {
                 continue;
             };
@@ -79,34 +76,6 @@ impl Factory {
     fn device(&self, index: i32) -> Option<(&'static DeviceInfo, bool)> {
         let index = usize::try_from(index).ok()?;
         self.devices.get(index / 2).copied().map(|info| (info, !index.is_multiple_of(2)))
-    }
-
-    /// The link shared by a component and its controller, created whichever is asked for first.
-    fn link_for(&self, id: &str, controller: bool) -> Arc<HandlerLink> {
-        let mut pairs = match self.pairs.lock() {
-            Ok(pairs) => pairs,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let Pairs { links } = &mut *pairs;
-        let mut index = 0;
-        while index < links.len() {
-            if links[index].0 != id {
-                index += 1;
-                continue;
-            }
-            let Some(link) = links[index].1.upgrade() else {
-                links.remove(index);
-                continue;
-            };
-            if link.claim(controller) {
-                return link;
-            }
-            index += 1;
-        }
-        let link = Arc::new(HandlerLink::new());
-        link.claim(controller);
-        links.push((id.to_string(), Arc::downgrade(&link)));
-        link
     }
 }
 impl IPluginFactory2Trait for Factory {
@@ -132,7 +101,7 @@ impl IPluginFactory2Trait for Factory {
 extern "system" fn GetPluginFactory() -> *mut IPluginFactory {
     let devices =
         suhina_device_registry::DEVICES.iter().copied().filter(|info| super::super::exportable(info)).collect();
-    ComWrapper::new(Factory { devices, pairs: Mutex::default() })
+    ComWrapper::new(Factory { devices })
         .to_com_ptr::<IPluginFactory>()
         .map(|factory| factory.into_raw())
         .unwrap_or(std::ptr::null_mut())
@@ -166,23 +135,4 @@ extern "system" fn bundleEntry(_handle: *mut c_void) -> bool {
 #[unsafe(no_mangle)]
 extern "system" fn bundleExit() -> bool {
     true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_component_and_controller_of_one_device_share_a_handler_link() {
-        let factory = Factory { devices: Vec::new(), pairs: Mutex::default() };
-        let first = factory.link_for("bus-compressor", false);
-        let second = factory.link_for("bus-compressor", false);
-        assert!(!Arc::ptr_eq(&first, &second));
-        let first_controller = factory.link_for("bus-compressor", true);
-        let second_controller = factory.link_for("bus-compressor", true);
-        assert!(Arc::ptr_eq(&first, &first_controller));
-        assert!(Arc::ptr_eq(&second, &second_controller));
-        let other = factory.link_for("eq", false);
-        assert!(!Arc::ptr_eq(&first, &other));
-    }
 }
