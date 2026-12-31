@@ -415,7 +415,7 @@ impl App {
         active.then(|| self.drag_pointer(ui.ctx())).flatten()
     }
 
-    fn clear_browser_drag(&mut self, ui: &Ui) {
+    pub(super) fn clear_browser_drag(&mut self, ui: &Ui) {
         ui.ctx().stop_dragging();
         self.browser.drag = None;
         self.map_window.drag = None;

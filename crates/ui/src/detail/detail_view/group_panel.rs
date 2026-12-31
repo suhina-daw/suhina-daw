@@ -1363,9 +1363,11 @@ fn drum_pads(
     let dim = super::hint_ink();
     let pointer = ui.ctx().pointer_latest_pos();
     // A drag belongs to the kit panel it started on: another visible kit grid must not switch
-    // banks or consume its release.
+    // banks or consume its release. A sample dragged over a top-level kit can switch banks by
+    // hovering the bank buttons too.
     let mut drag =
         ui.ctx().data(|d| d.get_temp::<PadDrag>(pad_drag_id())).filter(|drag| drag.track == track && drag.device == at);
+    let sample_pointer = if device.at.top() { sample_drop_pointer(ui.ctx()) } else { None };
     for bank in 0..banks {
         let tab = Rect::from_min_size(
             Pos2::new(bank_area.left() + bank as f32 * (tab_width + tab_gap), bank_area.top()),
@@ -1373,7 +1375,10 @@ fn drum_pads(
         );
         let label = format!("Show bank {}", bank + 1);
         let response = widgets::button_area(ui, tab, Id::unique(("drum-bank", track.0, &device.at, bank)), &label);
-        if response.clicked() || (drag.is_some() && response.contains_pointer()) {
+        if response.clicked()
+            || (drag.is_some() && response.contains_pointer())
+            || sample_pointer.is_some_and(|pointer| tab.contains(pointer))
+        {
             let next = (bank * DRUM_VISIBLE_ROWS).min(most);
             if next != first {
                 first = next;
@@ -1448,7 +1453,7 @@ fn drum_pads(
     let target_pad = drag.as_ref().and(pointer).and_then(pad_under);
     // A kit inside another group takes samples on its shown Sampler panel, not its pad grid:
     // only a top-level kit registers pad drop targets.
-    let sample_pad = if device.at.top() { sample_drop_pointer(ui.ctx()).and_then(pad_under) } else { None };
+    let sample_pad = sample_pointer.and_then(pad_under);
     let copy = ui.input(|i| i.modifiers.command);
     let layer = ui.input(|i| i.modifiers.alt);
     for row in first..(first + visible_rows) {

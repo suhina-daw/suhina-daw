@@ -238,6 +238,8 @@ A sample dragged from the browser, the sample map or the operating system onto a
 - For a top-level kit, before release, the pad under the pointer that can receive the sample is
   outlined in the drop target color with a tinted wash, distinct from the selected and sounding
   pad; moving to another pad moves the highlight, and leaving, cancelling or releasing clears it.
+  Hovering a bank button while the sample is dragged jumps the grid to that bank, so the sample
+  can be dropped on a pad there.
 - loads into a Sampler first on the pad through `pad.loadSample`, in one undo step, or
 - onto an empty pad, adds a Sampler at the pad's first place and loads the sample into it in the
   same `pad.loadSample` command, still one undo step.
@@ -405,7 +407,8 @@ confirm its original key is heard.
   only populated pads, named by their current sound, tied to their trigger keys across gaps and
   banks, updates a replaced sample's name, removes and restores rows on clear and Undo, and keeps
   notes on hidden rows intact; pad drags move chains with one undo and cross banks by hovering a
-  bank tab; device drags resolve pads as pad targets; sample and device drops plan
+  bank tab, and sample drags jump banks by hovering a bank tab too; device drags resolve pads as
+  pad targets; sample and device drops plan
   insert/replace/add/refuse labels, later-bank and empty-pad behavior and undo; a map selection
   fills consecutive pads;
   kit-preset drops decode on the worker and cancel on changed targets; pad mixer folds, hides
