@@ -52,7 +52,7 @@ manuals and our own sets, and the shortcuts below are Suhina's own.
 |---|---|---|---|
 | `key_low`, `key_high` | 0 … 127, low at most high | 0 and 127 | the MIDI keys the pad plays |
 | `velocity_low`, `velocity_high` | 1 … 127, low at most high | 1 and 127 | the velocities it plays |
-| `choke` | 0 … 16 | 0 | its choke group; 0 is off |
+| `choke` | 0 … 16 | 0 | its own choke group; 0 clears it (an instrument that declares a choke group, such as Drum Synth's Hi-hat, supplies its group when this is 0) |
 | `out_note` | 0 … 127, or absent | absent (pass-through) | the outgoing MIDI note sent to the pad's instrument; trigger ranges, choke and matching always use the incoming key |
 | `sends` | 0 … 1 each, at most the kit's returns | empty (all dry) | post-fader send levels into the kit's returns, by return index |
 
@@ -105,8 +105,15 @@ Before a block runs, the group copies the notes to each branch:
   The MIDI channel marker travels with each mapped event as before.
 - A note-on that a pad in choke group 1 … 16 plays puts an `AllNotesOff` at the same frame before
   it on every branch of that group, the playing pad included. The pad's own previous tail is
-  cut, and a closed hi-hat cuts an open one. A pad not in a choke group is never cut. Choke
-  matching uses the incoming key and velocity, not the outgoing note.
+  cut, and a closed hi-hat cuts an open one. A pad not in a choke group is never cut, unless an
+  instrument in its branch declares one (`Device::choke_group`), which supplies the pad's group
+  when the pad's own choke is 0; a pad's own choke group takes precedence. Drum Synth's Hi-hat
+  is the first such instrument (Choke Group 1 … 4), so two Drum Synth hi-hats on pads of the
+  same kit cut each other when their Choke Group matches; through a nested instrument group
+  (a layered pad's `Layers` group) the first branch that declares a choke group supplies the
+  pad's group. A nested drum kit declares no choke group to the group that contains it: its
+  pads' choke groups stay inside the kit. Choke matching uses the incoming key and velocity,
+  not the outgoing note.
 - A MIDI channel marker travels with the event it belongs to, including the `AllNotesOff` a choke
   inserts and the note-on after it. A branch that filters out a note-on drops its marker too, so
   it cannot put the next event at the same frame on that channel.
@@ -150,7 +157,7 @@ Every edit is one undo step and is shared by the UI, CLI and MCP:
 | `device.addDrumKit {track, position?, name?}` | Adds a kit with 128 pads, one for each MIDI key from 0 up; each pad holds a Sampler whose root is the pad's note and which plays one-shot. The kit goes after the MIDI effects that lead the chain, as an instrument does; `position` puts it elsewhere (still subject to the chain rules). On the track itself it takes the instrument's place, keeping the effects after it, and the result's `replaced` names it. |
 | `pad.setNote {track, device, pad, key, gesture?}` | Makes the pad play exactly `key`. A Sampler on the pad whose root was the old note follows it, so its sample keeps its pitch; `gesture` joins a drag. |
 | `pad.setVelocityRange {track, device, pad, low, high, gesture?}` | Sets the velocities the pad plays, from 1 to 127 with low at most high; `gesture` joins a drag. |
-| `pad.setChoke {track, device, pad, choke}` | Puts the pad in choke group 1 … 16, or takes it out with 0. |
+| `pad.setChoke {track, device, pad, choke}` | Sets the pad's own choke group 1 … 16, or clears it with 0 (the pad still joins the choke group its instrument declares). |
 | `pad.setOutNote {track, device, pad, note?}` | Sets the outgoing note sent to the pad's instrument (0 … 127), or leaves it out/`null` for pass-through. Takes a `gesture` for a drag. |
 | `pad.addReturn {track, device, name?}` | Adds an empty shared return (at most 4); every pad gains a send to it at 0. |
 | `pad.removeReturn {track, device, return}` | Removes a return and drops its send from every pad. |

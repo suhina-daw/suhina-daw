@@ -120,6 +120,11 @@ never take a fraction. The contract tests add, for instruments, a fixed performa
 that start inside blocks, the sustain pedal, bend, the wheel, pressure) in every block size,
 `reset` while notes sound, hostile events (keys over 127, values that are not numbers, far
 more notes than voices), silence after all notes are released, and every sample rate.
+An instrument can also declare a choke group (`Device::choke_group`, 1 to 16; 0 for none): a
+device group uses it for a branch that has no choke group of its own, looking through nested
+instrument groups (the first branch declaring a group supplies it), cutting the group's branches
+with an `AllNotesOff` before a note-on in that group, as a drum kit pad's choke does
+([drum kit](drum-kit.md)).
 
 An instrument that works in fixed internal blocks (the FM synth renders 64 frames at a time)
 applies an event at its next internal block boundary on a grid counted from `reset`, which
