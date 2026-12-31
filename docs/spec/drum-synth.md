@@ -3,7 +3,7 @@ description: The built-in Drum Synth instrument - one-shot Kick, Snare, Hi-hat, 
 read_when: Drum Synth, drum synth, synthesized drum, kick, snare, hi-hat, clap, tom, cymbal, choke group, one-shot drum voice
 type: spec
 status: current
-last_verified: 2026-12-29
+last_verified: 2026-12-31
 covers:
   - devices/drum-synth/**
   - crates/dsp/src/drum/**

@@ -37,6 +37,7 @@ expanded-viola suhina-glass cdba162e1f396155
 expanded-violin suhina-glass cba86d973e55fdee
 export-dialog suhina-glass cbdc8258d7fba590
 grid-menu suhina-glass 63619be5a5f5f11b
+instrument-drum-synth suhina-glass 340a653a8f70a133
 instrument-instrument suhina-glass 8a0b5b99e3e53cbd
 instrument-sampler suhina-glass 6673b440624fe495
 launcher suhina-glass 1cbb82b62460ec0d
@@ -50,7 +51,7 @@ new-theme-dialog suhina-glass 41b836344d648ec8
 piano-roll suhina-glass b5995d1e787aa019
 project-dialog suhina-glass 42e590ec49232663
 quantize-menu suhina-glass f257821ef72710e9
-quick-add suhina-glass 67e4f7f601d31d0d
+quick-add suhina-glass fa2dfc70872d4c34
 sample-map suhina-glass 82d28a04ba4c66ee
 save-dialog suhina-glass c4ae7aadf5c75e8a
 settings suhina-glass 5afa9344b7bd566f
