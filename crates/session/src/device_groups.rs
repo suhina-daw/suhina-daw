@@ -895,12 +895,13 @@ pub(crate) fn pad_set_velocity_range(session: &mut Session, params: &Value) -> R
     })
 }
 
-/// `pad.setChoke {track, device, pad, choke}`: 0 takes the pad out of its choke group; a note on
-/// a pad in group 1 to 16 cuts the other pads in the same group.
+/// `pad.setChoke {track, device, pad, choke}`: 0 clears the pad's own choke group, letting its
+/// instrument's declared group apply; a note on a pad in group 1 to 16 cuts the other pads in
+/// the same group.
 pub(crate) fn pad_set_choke(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let choke = Args::new(params).index("choke", "from 0 to 16")?;
     if choke > usize::from(MAX_CHOKE_GROUP) {
-        return Err(format!("choke must be from 0 to {MAX_CHOKE_GROUP}; 0 is off").into());
+        return Err(format!("choke must be from 0 to {MAX_CHOKE_GROUP}; 0 clears the pad's own group").into());
     }
     edit_group(session, params, |group| {
         let index = pad_index(group, params)?;

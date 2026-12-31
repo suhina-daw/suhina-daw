@@ -3,7 +3,7 @@ description: Functional spec of the audio clip's panel in the detail area (the c
 read_when: clip panel, clip column, audio clip properties, gain fader, pitch knob, cents, clip tempo, find tempo, tempo source, Set to playhead, audio clip scale, lists under a field, gain envelope, clip.setEnvelope, clip.setTempo, per-clip gain
 type: spec
 status: draft
-last_verified: 2026-12-26
+last_verified: 2026-12-31
 covers:
   - crates/ui/src/detail/detail_view/clip_properties.rs
   - crates/ui/src/detail/detail_view/clip_panel.rs
@@ -85,7 +85,7 @@ Warp part shows the settings of the clip's mode under *Mode settings*. Every set
 own, a `clip.setAudio` parameter and one undo step (a drag one step); a clip keeps the settings of
 every mode, so a mode picked again has its settings back, except that Tonal and Texture share one
 **Grain**: a grain length set in one is the other's too. They are saved with the clip
-([format](suhina-format.md), version 16).
+([format](suhina-format.md), version 16; `formants` from version 35).
 
 A setting changed is heard at once, while the clip plays: the clip's stretched sound is made again
 with it, as it is after a tempo change.
@@ -98,7 +98,11 @@ with it, as it is after a tempo change.
 | Tonal | **Grain**: the length of the grains the sound is made of, each lined up with the one before; longer suits low notes, shorter fast ones | 10 to 400 ms | 60 ms | `grain` |
 | Texture | **Grain**: Tonal's (one setting for both), played without the lining up | 10 to 400 ms | 60 ms | `grain` |
 | | **Scatter**: how far each grain's start moves at random, from none to a grain either way: the sound smears into a cloud as it rises | 0 to 100 % | 25 % | `scatter` |
-| Re-pitch, Smooth, High quality | No settings: the Warp part is left out, and the other parts take its room | | | |
+| High quality | **Formants**: how much of a transposed clip's vowel character stays where it was; at 100 % the formants stay at their original frequencies, at 0 % they move with the pitch as before | 0 to 100 % | 100 % | `formants` |
+| Re-pitch, Smooth | No settings: the Warp part is left out, and the other parts take its room | | | |
+
+A breath or consonant without a clear pitch gets the same envelope correction whether playback
+starts there or follows a vowel. A new clip's Formants is 100 %. A project saved before version 35 has 0 %, so it sounds as it did.
 
 **The audio editor's tools** are in the [audio editor](ui-audio-editor.md)'s own header, right
 of its tabs (› Header), not in a part of the panel: a column of the panel for five small controls

@@ -134,11 +134,6 @@ impl DeviceGraph {
                 {
                     midi_sources += 1
                 }
-                NodeKind::VoiceGroup { graph, voices }
-                    if graph.len() > crate::MAX_FILE_BYTES || *voices == 0 || *voices > 32 =>
-                {
-                    return Err(fail("voice groups need a bounded graph and 1..32 voices"));
-                }
                 NodeKind::Component { name, version, graph }
                     if name.is_empty() || name.len() > 128 || *version == 0 || graph.len() > crate::MAX_FILE_BYTES =>
                 {

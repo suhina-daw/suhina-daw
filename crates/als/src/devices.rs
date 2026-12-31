@@ -220,6 +220,7 @@ pub(crate) fn builtin(
         "Reverb" => Some(("reverb", "Reverb", reverb(node, warn))),
         "Delay" => Some(("delay", "Delay", delay(node, warn))),
         "Saturator" => Some(("saturator", "Saturator", saturator(node, warn))),
+        "DrumBuss" => Some(("drum-enhancer", "Drum Enhancer", drum_enhancer(node, warn))),
         "Eq8" => Some(("eq", "EQ", eq(node, warn))),
         "FilterEQ3" => Some(("dj-eq", "DJ EQ", eq3(node, warn))),
         "MultibandDynamics" => Some(("multiband", "Multiband", multiband(node, warn))),
@@ -405,6 +406,33 @@ fn saturator(node: Node, warn: &mut dyn FnMut(String)) -> Vec<DeviceParam> {
     p.set("shaperDamp", manual(node, "WsDamp"));
     p.set("shaperPeriod", manual(node, "WsPeriod"));
     p.set("dcFilter", flag("PreDcFilter"));
+    p.0
+}
+
+/// A stored linear gain as decibels held in `min..=max`; zero or a negative gain is `min`.
+fn linear_gain_db(gain: f64, min: f64, max: f64) -> f64 {
+    if gain.is_finite() && gain > 0.0 { (20.0 * gain.log10()).clamp(min, max) } else { min }
+}
+
+/// The observed drum bus processor (`DrumBuss`) as Suhina's `drum-enhancer`
+/// (`docs/spec/drum-enhancer.md` › Import). Every value is stored in our unit; the linear gains
+/// (trim and output) are stored as linear factors and become decibels.
+fn drum_enhancer(node: Node, warn: &mut dyn FnMut(String)) -> Vec<DeviceParam> {
+    let mut p = Params::default();
+    let flag = |name| manual_flag(node, name).map(toggle);
+    p.set("trim", manual(node, "InputTrim").map(|g| linear_gain_db(g, -70.0, 0.0)));
+    p.set("comp", flag("EnableCompression"));
+    p.set("driveType", step(node, "DriveType", 3, "Drum Enhancer drive type", warn));
+    p.set("drive", manual(node, "DriveAmount"));
+    p.set("crunch", manual(node, "CrunchAmount"));
+    p.set("damp", manual(node, "DampingFrequency"));
+    p.set("transients", manual(node, "TransientShaping"));
+    p.set("boom", manual(node, "BoomAmount"));
+    p.set("boomFrequency", manual(node, "BoomFrequency"));
+    p.set("boomDecay", manual(node, "BoomDecay"));
+    p.set("boomAudition", flag("BoomAudition"));
+    p.set("mix", manual(node, "DryWet"));
+    p.set("output", manual(node, "OutputGain").map(|g| linear_gain_db(g, -40.0, 3.0)));
     p.0
 }
 

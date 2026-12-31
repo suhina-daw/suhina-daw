@@ -4102,6 +4102,143 @@ fn an_arrow_steps_a_semitone_dial_by_one_and_shift_by_an_octave() {
     }
 }
 
+#[test]
+fn a_transparent_bound_readout_stays_transparent_under_panel_text_color() {
+    let mut amount = parameter("amount", false);
+    amount.value = 0.2;
+    let canvas = Arc::new(DeviceUi {
+        size: [80.0, 30.0],
+        style: Some("device-panel { color: #112233; --text-primary: #AABBCC; text-shadow: 0 1px 1px #000; }".into()),
+        controls: vec![CustomControl {
+            active_when: None,
+            id: "amount".into(),
+            name: "Amount".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 80.0, 30.0],
+            widget: None,
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("amount")),
+            drawing: vec![
+                Draw::Value {
+                    position: [40.0.into(), 4.0.into()],
+                    value: UiValue::parameter("amount", false) * UiValue::from(100.0),
+                    prefix: String::new(),
+                    suffix: " %".into(),
+                    color: [3, 1, 1, 255],
+                    size: 9.0,
+                    decimals: 0,
+                    align: TextAlign::Center,
+                },
+                Draw::Text {
+                    position: [40.0.into(), 4.0.into()],
+                    text: String::new(),
+                    color: [3, 1, 1, 0],
+                    size: 9.0,
+                    parameter: Some("amount".into()),
+                    decimals: 0,
+                    align: TextAlign::Center,
+                    format: TextFormat::Percent,
+                },
+            ],
+        }],
+        ..Default::default()
+    });
+    let parameters = [amount];
+    let mut actions = Vec::new();
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _frame = crate::kit::native_css::frame(ui);
+        show(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(80.0, 30.0)),
+            &canvas,
+            &crate::detail::device_widgets::PanelState::none(),
+            &parameters,
+            TrackId(1),
+            &crate::detail::detail_view::DeviceAt(vec![0]),
+            &mut actions,
+        );
+    });
+    output.textures_delta.clear();
+    let visible_text = |expected: &str| {
+        output.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == expected => text.override_text_color.map_or_else(
+                || text.galley.job.sections.iter().any(|section| section.format.color.a() > 0),
+                |color| color.a() > 0,
+            ),
+            _ => false,
+        })
+    };
+    assert!(!visible_text("20%"), "the transparent bound readout became visible");
+    assert!(visible_text("20 %"), "the visible value was not drawn");
+    let visible_color = output.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.job.text == "20 %" => {
+            text.galley.job.sections.first().map(|section| section.format.color)
+        }
+        _ => None,
+    });
+    assert_eq!(visible_color, Some(Color32::from_rgb(0xAA, 0xBB, 0xCC)), "palette token kept its theme color");
+}
+
+#[test]
+fn a_control_id_color_still_colors_token_drawings() {
+    let mut amount = parameter("amount", false);
+    amount.value = 0.2;
+    let canvas = Arc::new(DeviceUi {
+        size: [80.0, 30.0],
+        style: Some("#amount { color: #445566; }".into()),
+        controls: vec![CustomControl {
+            active_when: None,
+            id: "amount".into(),
+            name: "Amount".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 80.0, 30.0],
+            widget: None,
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("amount")),
+            drawing: vec![Draw::Text {
+                position: [40.0.into(), 4.0.into()],
+                text: String::new(),
+                color: [3, 1, 1, 255],
+                size: 9.0,
+                parameter: Some("amount".into()),
+                decimals: 0,
+                align: TextAlign::Center,
+                format: TextFormat::Percent,
+            }],
+        }],
+        ..Default::default()
+    });
+    let parameters = [amount];
+    let mut actions = Vec::new();
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _frame = crate::kit::native_css::frame(ui);
+        show(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(80.0, 30.0)),
+            &canvas,
+            &crate::detail::device_widgets::PanelState::none(),
+            &parameters,
+            TrackId(1),
+            &crate::detail::detail_view::DeviceAt(vec![0]),
+            &mut actions,
+        );
+    });
+    output.textures_delta.clear();
+    let color = output.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.job.text == "20%" => {
+            text.galley.job.sections.first().map(|section| section.format.color)
+        }
+        _ => None,
+    });
+    assert_eq!(color, Some(Color32::from_rgb(0x44, 0x55, 0x66)));
+}
+
 /// A number typed into a dial shows on its value text under it (`0 st`): on the readout's line, as
 /// wide as the dial, not over the dial, which stays in sight. A button is its own text, so the
 /// whole button takes it.
@@ -6327,11 +6464,98 @@ fn the_double_basses_dial_captions_fit_without_shrinking() {
     dial_captions_fit("double-bass");
 }
 
+#[test]
+fn the_drum_synths_dial_captions_fit_without_shrinking() {
+    dial_captions_fit("drum-synth");
+}
+
+/// A drop-down bound to a parameter inside a group with macros (Drum Synth's Choke Group in a
+/// Drum Kit): a left-click opens its own list, while the right-click Map to macro menu keeps
+/// its popup apart, so neither menu closes or draws over the other.
+#[test]
+fn a_macro_mappable_menu_opens_on_left_click_and_maps_on_right_click() {
+    use crate::detail::macro_map::{MacroTargets, publish};
+    use egui_kittest::kittest::Queryable;
+    let panel = suhina_device_registry::panel("drum-synth").unwrap();
+    let mut parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    parameters.iter_mut().find(|p| p.id == "voice").unwrap().value = 2.;
+    let canvas = panel.ui.clone().unwrap();
+    let preview = canvas.clone();
+    let params = parameters.clone();
+    let size = Vec2::new(1000.0, 300.0);
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 0]);
+    let targets = MacroTargets {
+        group: Some((serde_json::json!(0), "0/0".into(), (1..=8).map(|n| format!("Macro {n}")).collect())),
+        mapped: vec![],
+    };
+    let mut harness = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(size).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            crate::kit::theme::install(ui.ctx());
+            publish(ui.ctx(), TrackId(1), &at, &targets);
+            show(
+                ui,
+                Rect::from_min_size(Pos2::new(0.0, 20.0), Vec2::new(canvas.size[0], canvas.size[1])),
+                &preview,
+                &crate::detail::device_widgets::PanelState::none(),
+                &params,
+                TrackId(1),
+                &at,
+                actions,
+            );
+        },
+        Vec::new(),
+    );
+    harness.run_steps(2);
+    harness.get_by_label("Choke Group").click();
+    harness.run();
+    let mut previous = None;
+    for choice in ["Off", "1", "2", "3", "4"] {
+        let rect = harness.get_by_label(choice).rect();
+        assert!(rect.right() <= size.x && rect.bottom() <= size.y, "{choice} is listed on screen: {rect:?}");
+        if let Some(previous) = previous {
+            assert!(rect.top() >= previous, "{choice} is listed under the row above: {rect:?}");
+        }
+        previous = Some(rect.bottom());
+    }
+    assert!(harness.state().is_empty(), "opening the list edits nothing");
+    harness.get_by_label("2").click();
+    harness.run();
+    let set: Vec<_> = harness.state().iter().filter(|action| action.id == "device.setParam").collect();
+    assert_eq!(set.len(), 1, "{:?}", harness.state());
+    assert_eq!(set[0].params["param"], "hihat_choke");
+    assert_eq!(set[0].params["value"], 2.0);
+    assert_eq!(set[0].params["gesture"], "hihat_choke_menu");
+
+    // A right-click offers the group's macro mapping instead, in a popup of its own.
+    harness.state_mut().clear();
+    harness.get_by_label("Choke Group").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Map to macro").is_some());
+    assert!(harness.query_by_label("Off").is_none(), "the choices do not share the context menu's popup");
+    harness.get_by_label("Map to macro").hover();
+    harness.run();
+    harness.get_by_label("Macro 2").click();
+    harness.run();
+    let map: Vec<_> = harness.state().iter().filter(|action| action.id == "macro.map").collect();
+    assert_eq!(map.len(), 1, "{:?}", harness.state());
+    assert_eq!(map[0].params["track"], 1);
+    assert_eq!(map[0].params["device"], 0);
+    assert_eq!(map[0].params["macro"], 2);
+    assert_eq!(map[0].params["target"], "0/0");
+    assert_eq!(map[0].params["param"], "hihat_choke");
+}
+
 fn dial_captions_fit(id: &str) {
     let panel = suhina_device_registry::panel(id).unwrap();
     let parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
-    for (canvas_name, canvas) in [("compact", panel.ui.clone().unwrap()), ("expanded", panel.expanded.clone().unwrap())]
-    {
+    let mut canvases: Vec<(&str, std::sync::Arc<DeviceUi>)> = Vec::new();
+    if let Some(compact) = panel.ui.clone() {
+        canvases.push(("compact", compact));
+    }
+    if let Some(expanded) = panel.expanded.clone() {
+        canvases.push(("expanded", expanded));
+    }
+    for (canvas_name, canvas) in canvases {
         let preview = canvas.clone();
         let params = parameters.clone();
         let size = Vec2::new(canvas.size[0], canvas.size[1]);

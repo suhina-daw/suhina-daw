@@ -2,12 +2,12 @@
 # digest`, written by `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted`
 # (tests/painted.rs).
 agent-dialog suhina-studio@light 4d63e7545f74dcdf
-arrangement suhina-studio@light 58fa7c8d9e2b761d
-arrangement-scrolled suhina-studio@light ab7c309cf8a7d425
-browser suhina-studio@light 520cb314ba1b6ca8
+arrangement suhina-studio@light ce550c3b73da2f14
+arrangement-scrolled suhina-studio@light 4b913eed81391d00
+browser suhina-studio@light c6ca95f492f09ceb
 browser-plug-ins suhina-studio@light e3ebc156d30ff19b
 browser-search suhina-studio@light f7fa2b70c3a21acc
-clip-audio suhina-studio@light fcbd8a3c85189304
+clip-audio suhina-studio@light 5d7905b61c6ccbb7
 clip-midi suhina-studio@light 32fc77f6c33b3757
 color-menu-saved suhina-studio@light 68d6fa4ac7a9c744
 color-picker suhina-studio@light 087dd43549430322
@@ -18,7 +18,7 @@ count-in-menu suhina-studio@light 7cf76b59bfd8b189
 cpu suhina-studio@light cc5041a89e5c6067
 detail-beside suhina-studio@light 6e03b578c850dad7
 device-group suhina-studio@light 14bd19da200a6ab2
-devices suhina-studio@light c410160a8ff1657e
+devices suhina-studio@light 9f4c12426204857b
 empty-space-menu suhina-studio@light 05f9d5f630489742
 expanded-cello suhina-studio@light e448b07d4a3e30a0
 expanded-delay suhina-studio@light 4854c24c5c296780
@@ -36,7 +36,8 @@ expanded-vinyl-distortion suhina-studio@light ebe0f0306d02b4ec
 expanded-viola suhina-studio@light 0ffe976309e96cd5
 expanded-violin suhina-studio@light 758baceeeb2c30aa
 export-dialog suhina-studio@light 2928c361c493c7e3
-grid-menu suhina-studio@light 75dd54947c573c20
+grid-menu suhina-studio@light c9b7b298eae295a1
+instrument-drum-synth suhina-studio@light 8158a904bb6bc7cc
 instrument-instrument suhina-studio@light 3a6306d16980dfff
 instrument-sampler suhina-studio@light 54fb758352e81ccf
 launcher suhina-studio@light 5ff9997f19b789b7
@@ -47,10 +48,10 @@ launcher-toggles suhina-studio@light f4a48b3a00605853
 menu suhina-studio@light 2bf6c6bf95d4b084
 missing-files suhina-studio@light 6e168655980cb729
 new-theme-dialog suhina-studio@light c8967f9fb6098e4d
-piano-roll suhina-studio@light 9e14a345ddb63f75
+piano-roll suhina-studio@light cfa2738affca1344
 project-dialog suhina-studio@light 0d6b05e24a5f9cf9
 quantize-menu suhina-studio@light 9b3239ced14d09ea
-quick-add suhina-studio@light da1339e6b5eed6d5
+quick-add suhina-studio@light 651f521a1e014860
 sample-map suhina-studio@light 9968c5975fb704a7
 save-dialog suhina-studio@light 739427687c3983df
 settings suhina-studio@light 228c7b75bad40266

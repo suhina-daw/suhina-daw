@@ -49,6 +49,8 @@ pub struct DeviceBox {
     /// For a device group: its settings and branches.
     pub group: Option<GroupBox>,
     pub name: String,
+    /// The device's own name before a preset named it, for the header's hover text.
+    pub preset_of: Option<String>,
     /// What it is: a built-in effect or instrument, a plug-in format, or one Suhina cannot run.
     pub kind: String,
     /// What a theme selects its panel by, after `#device-`: a built-in device's id
@@ -1694,6 +1696,7 @@ pub(super) fn device_box(
         faust: matches!(d.kind, DeviceKind::Faust { .. }),
         group: d.as_group().map(|g| group_box(g, d, path, id, plugins, configured)),
         name: device_display_name(d),
+        preset_of: d.preset_of().map(str::to_owned),
         has_sample: d.sample_file().is_some(),
         theme_id: match &d.kind {
             DeviceKind::Builtin(id) => id.to_ascii_lowercase(),

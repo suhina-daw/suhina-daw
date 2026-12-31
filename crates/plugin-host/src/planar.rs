@@ -136,6 +136,11 @@ impl ParamQueue {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).extend(values);
     }
 
+    /// Drops the values still waiting. Main thread only: it waits for the lock.
+    pub(crate) fn clear(&self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
     /// Whether no value is waiting. Waits for the lock: not for an audio thread.
     pub(crate) fn is_empty(&self) -> bool {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).is_empty()

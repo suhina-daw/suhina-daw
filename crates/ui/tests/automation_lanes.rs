@@ -12,7 +12,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use suhina_engine::model::automation::{self, Curve};
 use suhina_engine::model::{
-    AutomationLane, AutomationPoint, Device, DeviceKind, DeviceParam, Extensions, Project, TrackId,
+    AutomationLane, AutomationPoint, ChannelRole, Device, DeviceKind, DeviceParam, Extensions, Project, TrackId,
 };
 use suhina_session::Session;
 use suhina_ui::demo::demo_project;
@@ -2008,4 +2008,47 @@ fn fixed_automation_colors_keep_a_lane_off_and_a_picked_point_apart() {
     harness.hover_at(Pos2::new(4.0, 4.0));
     harness.run();
     assert_eq!(circles_filled(&harness, point), 1, "the picked point is drawn apart");
+}
+
+/// The returns and Main take at most half the room under the rulers, however many returns there are
+/// and however low the window is, and the clock shows only where they still fit clear of each other.
+#[test]
+fn returns_and_main_leave_half_the_room_to_the_tracks_and_the_clock_clears_them() {
+    for added in [0, 2, 4] {
+        let mut session = Session::new(suhina_session::blank_project());
+        for _ in 0..added {
+            session.execute("return.add", &serde_json::json!({})).unwrap();
+        }
+        let project = session.project();
+        let is_return = |id| project.channel_of_track(id).is_some_and(|c| c.role == ChannelRole::Effect);
+        let returns: Vec<String> = project.tracks.iter().filter(|t| is_return(t.id)).map(|t| t.name.clone()).collect();
+        let (first, last) = (returns.first().unwrap().clone(), returns.last().unwrap().clone());
+        let mut h = session_sized(session, (1280., 900.));
+        for automation in [false, true] {
+            if automation {
+                h.key_press(Key::A);
+                h.run();
+            }
+            let last_row = if automation { format!("Volume automation on {last}") } else { format!("Track {last}") };
+            for height in [900., 800., 765., 764., 660., 641., 640., 517., 516., 490., 485., 480., 900.] {
+                h.set_size(vec2(1280., height));
+                h.run();
+                let at = format!("{} returns, automation {automation}, height {height}", returns.len());
+                let main = h.get_by_label("Select Main").rect();
+                // Main's own lanes are under its row.
+                let main_lane = h.query_by_label("Volume automation on Main").map(|lane| lane.rect().bottom());
+                let fixed_bottom = main_lane.unwrap_or(main.bottom()).max(main.bottom());
+                let fixed_top = h.get_by_label(&format!("Track {first}")).rect().top();
+                let tracks = fixed_top - h.get_by_label("Markers").rect().bottom();
+                assert!(tracks + 1.0 >= fixed_bottom - fixed_top, "{at}: the tracks have {tracks} points");
+                let clock = h.query_by_label("Elapsed time").is_some();
+                if clock {
+                    assert!(h.get_by_label(&last_row).rect().bottom() <= main.top(), "{at}: a return lies over Main");
+                }
+                if height == 900. && !automation {
+                    assert!(clock, "{at}: the clock shows");
+                }
+            }
+        }
+    }
 }

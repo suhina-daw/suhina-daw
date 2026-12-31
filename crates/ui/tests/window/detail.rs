@@ -206,6 +206,114 @@ fn a_devices_menu_saves_a_preset_under_the_typed_name() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A device added from a preset shows the preset's name in its header; the device added without
+/// one keeps its own name.
+#[test]
+fn a_device_header_shows_the_presets_name() {
+    let mut session = Session::new(suhina_session::blank_project());
+    session.execute("device.add", &json!({ "track": 1, "stock": "fm-synth/warm-fm-bass" })).unwrap();
+    session.execute("device.add", &json!({ "track": 2, "id": "fm-synth" })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Track 1 Warm FM Bass").click();
+    harness.run();
+    assert!(harness.query_by_label("Device Warm FM Bass").is_some(), "the preset's name is the header");
+    assert!(harness.query_by_label("Device FM Synth").is_none());
+    let panel = harness.get_by_label("Device Warm FM Bass").rect();
+    harness.hover_at(egui::pos2(panel.left() + 50.0, panel.top() + 10.0));
+    for _ in 0..8 {
+        harness.step();
+    }
+    harness.run();
+    assert!(
+        harness.query_by_label("Preset of FM Synth").is_some(),
+        "hovering the title says which device the preset is for"
+    );
+    harness.get_by_label("Track 2 FM Synth").click();
+    harness.run();
+    assert!(harness.query_by_label("Device FM Synth").is_some(), "a device without a preset keeps its name");
+    let panel = harness.get_by_label("Device FM Synth").rect();
+    harness.hover_at(egui::pos2(panel.left() + 50.0, panel.top() + 10.0));
+    for _ in 0..8 {
+        harness.step();
+    }
+    harness.run();
+    assert!(
+        harness.query_by_label_contains("Preset of").is_none(),
+        "a device added without a preset has no preset hover text"
+    );
+}
+
+/// A folded strip keeps its double-click hint under the preset hover line; a plain strip shows
+/// only the hint.
+#[test]
+fn a_folded_strip_keeps_its_hint_under_the_preset_hover_text() {
+    let mut session = Session::new(suhina_session::blank_project());
+    session.execute("device.add", &json!({ "track": 1, "stock": "fm-synth/warm-fm-bass" })).unwrap();
+    session.execute("device.setCollapsed", &json!({ "track": 1, "device": 0, "collapsed": true })).unwrap();
+    session.execute("device.add", &json!({ "track": 2, "id": "fm-synth" })).unwrap();
+    session.execute("device.setCollapsed", &json!({ "track": 2, "device": 0, "collapsed": true })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Track 1 Warm FM Bass").click();
+    harness.run();
+    let strip = harness.get_by_label("Device Warm FM Bass").rect();
+    harness.hover_at(strip.center());
+    for _ in 0..8 {
+        harness.step();
+    }
+    harness.run();
+    assert!(harness.query_by_label_contains("Preset of FM Synth").is_some());
+    assert!(harness.query_by_label_contains("double-click to open its panel again").is_some());
+    harness.get_by_label("Track 2 FM Synth").click();
+    harness.run();
+    let strip = harness.get_by_label("Device FM Synth").rect();
+    harness.hover_at(strip.center());
+    for _ in 0..8 {
+        harness.step();
+    }
+    harness.run();
+    assert!(harness.query_by_label_contains("double-click to open its panel again").is_some());
+    assert!(harness.query_by_label_contains("Preset of").is_none());
+}
+
+/// The device menu's name fields drop a draft from another device at the same place, so a
+/// preset that replaces it shows its own name in Rename and Save as preset….
+#[test]
+fn a_devices_menu_fields_follow_a_new_device_at_the_same_place() {
+    let mut session = Session::new(suhina_session::blank_project());
+    session.execute("device.add", &json!({ "track": 1, "stock": "fm-synth/warm-fm-bass" })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Track 1 Warm FM Bass").click();
+    harness.run();
+    harness.get_by_label("Device Warm FM Bass").click_secondary();
+    harness.run();
+    assert_eq!(harness.get_by_label("Rename Warm FM Bass").value().as_deref(), Some("Warm FM Bass"));
+    assert_eq!(harness.get_by_label("Preset name for Warm FM Bass").value().as_deref(), Some("Warm FM Bass"));
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Preset name for Warm FM Bass").is_none());
+    harness.state_mut().run(&Action::new("device.add", json!({ "track": 1, "stock": "fm-synth/struck-fm-keys" })));
+    harness.run();
+    harness.get_by_label("Device Struck FM Keys").click_secondary();
+    harness.run();
+    assert_eq!(harness.get_by_label("Rename Struck FM Keys").value().as_deref(), Some("Struck FM Keys"));
+    assert_eq!(harness.get_by_label("Preset name for Struck FM Keys").value().as_deref(), Some("Struck FM Keys"));
+    // What is typed into the open menu survives the frames while typing.
+    harness.get_by_label("Preset name for Struck FM Keys").click();
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    harness.get_by_label("Preset name for Struck FM Keys").type_text("My Keys");
+    harness.run();
+    harness.run();
+    assert_eq!(harness.get_by_label("Preset name for Struck FM Keys").value().as_deref(), Some("My Keys"));
+}
+
 #[test]
 fn clicking_a_second_device_moves_the_selection_so_delete_takes_it() {
     use suhina_engine::model::{Device, DeviceKind, DeviceParam, Extensions};
@@ -1204,6 +1312,30 @@ fn the_warp_part_shows_the_modes_settings_and_the_editors_buttons() {
     harness.run();
     assert!(harness.query_by_label("Grain: 60 ms").is_none(), "Rhythmic has its own settings");
     assert!(harness.query_by_label("Envelope: 100 %").is_some());
+    // High quality has one setting: Formants. It takes a typed number like the other fields.
+    harness.state_mut().run(&Action::new("clip.setAudio", json!({ "clip": id, "mode": "high-quality" })));
+    harness.run();
+    assert!(harness.query_by_label("Formants: 100 %").is_some());
+    assert!(harness.query_by_label("Envelope: 100 %").is_none(), "High quality has only Formants");
+    harness.get_by_label("Formants: 100 %").click();
+    harness.run();
+    harness.get_by_label("Formants: 100 %").type_text("50");
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    let formants = harness
+        .state()
+        .session()
+        .unwrap()
+        .project()
+        .all_clips()
+        .find(|clip| clip.id == suhina_engine::model::ClipId(id))
+        .unwrap()
+        .audio
+        .warp
+        .formants;
+    assert_eq!(formants, 50.0);
+    assert!(harness.query_by_label("Formants: 50 %").is_some());
     // Snap off from the panel: the editor's grid stops snapping.
     harness.get_by_label("Snap to grid: On").click();
     harness.run();
@@ -1259,6 +1391,29 @@ fn the_audio_clips_panel_narrows_and_folds_its_parts() {
     double_click_at(&mut harness, handle);
     harness.run();
     assert_eq!(harness.get_by_label("Audio editor").rect().left(), wide.left());
+}
+
+#[test]
+fn the_audio_ruler_tracks_the_drag_back_to_fit_through_release() {
+    let mut h = opened_audio_editor();
+    let fitted = h.state().audio_editor().beat_width();
+    let editor = h.get_by_label("Audio editor").rect();
+    let origin = egui::pos2(editor.center().x, editor.top() + 34.0);
+    h.hover_at(origin);
+    h.step();
+    h.drag_at(origin);
+    h.step();
+    h.hover_at(origin - egui::vec2(0.0, 20.0));
+    h.step();
+    h.hover_at(origin);
+    h.step();
+    assert!((h.state().audio_editor().beat_width() - fitted).abs() < 1e-3);
+    h.hover_at(origin + egui::vec2(0.0, 40.0));
+    h.step();
+    assert!(h.state().audio_editor().beat_width() > fitted * 1.5);
+    h.drop_at(origin);
+    h.run();
+    assert!((h.state().audio_editor().beat_width() - fitted).abs() < 1e-3);
 }
 
 /// A double-click on the audio editor's ruler fits the file again; a click on the ruler seeks at
@@ -1403,6 +1558,44 @@ fn the_duplicate_key_duplicates_a_device_picked_by_its_panel_or_a_control_on_it(
         harness.run();
         assert_eq!(device_count(&harness), 1, "{preset:?}: one undo step");
     }
+}
+
+/// The kit's mixer opens beside the pads. Its controls, returns and macro row fit inside
+/// the same device panel through every change of state.
+#[test]
+fn a_drum_kit_never_moves_the_detail_area() {
+    use super::detail_height::{assert_stays, run, two_tracks, widget};
+    use suhina_engine::model::MAX_RETURNS;
+    use suhina_ui::detail::detail_view::DeviceAt;
+
+    let (mut harness, resting) = two_tracks();
+    let kit = DeviceAt::at(0);
+    run(&mut harness, "device.addDrumKit", json!({ "track": 2 }));
+    run(&mut harness, "device.add", json!({ "track": 2, "position": "0/0/0", "id": "fm-synth" }));
+    let closed = assert_stays(&mut harness, resting, "a drum kit");
+    widget(&harness, ("drum-mixer-toggle", 2_u32, &kit)).click();
+    let open = assert_stays(&mut harness, resting, "its open mixer");
+    assert_eq!(open.height(), closed.height());
+    assert!(open.width() > closed.width(), "the mixer opens beside the pads");
+    for _ in 0..MAX_RETURNS {
+        run(&mut harness, "pad.addReturn", json!({ "track": 2, "device": 0 }));
+    }
+    assert_stays(&mut harness, resting, "all the kit's returns");
+    let map = json!({ "track": 2, "device": 0, "macro": 1, "target": "0/0", "param": "volume" });
+    run(&mut harness, "macro.map", map);
+    let panel = assert_stays(&mut harness, resting, "a kit's macros");
+    let knob = widget(&harness, ("group-macro", 2_u32, &kit, 0_usize)).rect();
+    assert!(panel.contains_rect(knob), "the macro row fits");
+    widget(&harness, ("drum-mixer-empty-toggle", 2_u32, &kit)).click();
+    let panel = assert_stays(&mut harness, resting, "every pad in the mixer");
+    for (control, index) in [("drum-pad", 15), ("mixer-pad", 0), ("return-remove", MAX_RETURNS - 1)] {
+        let rect = widget(&harness, (control, 2_u32, &kit, index)).rect();
+        assert!(panel.contains_rect(rect), "{control} {index}: {rect:?} is cut off by the panel {panel:?}");
+    }
+    run(&mut harness, "pad.beginSampleReplace", json!({ "track": 2, "device": 0, "pad": 1 }));
+    let panel = assert_stays(&mut harness, resting, "a sample replacement on a kit");
+    let accept = widget(&harness, ("replace-accept", 2_u32, &kit)).rect();
+    assert!(panel.contains_rect(accept), "the sample replacement bar fits");
 }
 
 #[test]

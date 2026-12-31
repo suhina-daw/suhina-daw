@@ -248,7 +248,6 @@ fn title_of(harness: &Harness<'static, App>, label: &str) -> Pos2 {
 /// layer reports it: hovered files for a frame, then the dropped file.
 fn system_drop(harness: &mut Harness<'static, App>, path: &Path, at: Pos2) {
     harness.hover_at(at);
-    harness.run();
     harness.input_mut().hovered_files.push(egui::HoveredFile { path: Some(path.into()), ..Default::default() });
     harness.step();
     // The windowing layer stops reporting them as hovered when they are dropped.
@@ -733,7 +732,6 @@ fn files_dropped_from_the_system_go_on_a_track_each_as_the_label_said() {
     let to = harness.get_by_label("+ Audio track").rect().center() + egui::vec2(0.0, 40.0);
     let files = [folder.join("Loop 120bpm.wav"), folder.join("Drums").join("Snare.wav")];
     harness.hover_at(to);
-    harness.run();
     harness.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
     for file in &files {
         harness.input_mut().hovered_files.push(egui::HoveredFile { path: Some(file.clone()), ..Default::default() });
@@ -1100,7 +1098,7 @@ fn chain_insertion_places_plugin_preset_before_a_device() {
     hold_drag(&mut h, from, to);
     assert_eq!(insertion_lines(&mut h).len(), 1);
     finish_drag(&mut h, to);
-    assert_eq!(bass_chain(h.state()), ["Overdrive", "Alpha Verb", "Utility"]);
+    assert_eq!(bass_chain(h.state()), ["Overdrive", "Alpha Plate", "Utility"]);
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run();
     assert_eq!(bass_chain(h.state()), ["Overdrive", "Utility"]);

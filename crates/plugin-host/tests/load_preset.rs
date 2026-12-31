@@ -153,7 +153,11 @@ fn a_preset_file_adds_its_plug_in_starting_on_the_preset() {
     assert_eq!(session.project().tracks.len(), tracks, "and no track is left behind");
 
     let added = session.execute("device.add", &json!({ "track": 1, "preset": text(&own) })).unwrap();
-    assert_eq!((&added["format"], &added["name"]), (&json!("vst3"), &json!("Test vst3")));
+    let preset_name = own.file_stem().unwrap().to_string_lossy();
+    assert_eq!((&added["format"], &added["name"]), (&json!("vst3"), &json!(preset_name.as_ref())));
+    let preset_device = &session.project().channels[0].devices[0];
+    assert_eq!((preset_device.name.as_str(), preset_device.plugin_name()), (preset_name.as_ref(), "Test vst3"));
+    assert_eq!(preset_device.preset_of(), Some("Test vst3"));
     let device = json!({ "track": 1, "device": 0 });
     until(&mut session, &mut renderer, "starting on the preset", |s| {
         s.execute("device.plugin", &device).unwrap()["status"] == "running"

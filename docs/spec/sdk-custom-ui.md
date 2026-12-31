@@ -3,7 +3,7 @@ description: Self-contained device canvases, image assets, drawing expressions a
 read_when: custom SDK control, device background, icon, photo, texture, XY pad, drawing API, image asset
 type: spec
 status: current
-last_verified: 2026-12-30
+last_verified: 2026-12-31
 covers:
   - crates/device-sdk/src/builtin.rs
   - crates/device-registry/src/lib.rs
@@ -301,7 +301,9 @@ A rule on `:root` or `.device-panel` sets a token for every device, one on `#dev
 `#device-multiband`) for one; the panel works its tokens out once a frame, in its own scope, and the
 expanded panel in the device's too. A token's color keeps its own alpha, multiplied by the
 drawing's: a translucent theme color stays translucent, and a drawing at half alpha shows it at
-half of that. A `handle` widget (`{"kind": "handle", "color": [r, g, b, a], "span": [from, to]}`,
+half of that. Palette and device tokens keep their own colors under a `color` inherited from the
+panel; a rule on the control itself still colors its drawing. An alpha-zero text is invisible and
+paints no shadow. A `handle` widget (`{"kind": "handle", "color": [r, g, b, a], "span": [from, to]}`,
 gesture `position`) draws a line where its parameter is, across its bounds (an X binding: a vertical
 line moved sideways; Y: a horizontal one moved up and down), and is grabbed within 7 points of it:
 dragging sets the value from the pointer as `position` does, a double click resets it, and a drag is

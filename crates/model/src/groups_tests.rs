@@ -422,6 +422,14 @@ fn a_return_refuses_instruments_and_midi_effects() {
         vec![ValidationError::GroupReturns { channel: ChannelId(1), device: vec![0] }]
     );
     assert_eq!(
+        returns(vec![builtin("drum-synth")]),
+        vec![ValidationError::GroupReturns { channel: ChannelId(1), device: vec![0] }]
+    );
+    assert_eq!(
+        returns(vec![builtin("violin")]),
+        vec![ValidationError::GroupReturns { channel: ChannelId(1), device: vec![0] }]
+    );
+    assert_eq!(
         returns(vec![builtin("pitch")]),
         vec![ValidationError::GroupReturns { channel: ChannelId(1), device: vec![0] }]
     );
