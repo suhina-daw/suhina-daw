@@ -67,7 +67,7 @@ its copyright notices kept and credited in [`ATTRIBUTION.md`](ATTRIBUTION.md).
   and tested: [`docs/spec/device-import.md`](docs/spec/device-import.md). The sampler and drum kit
   as import targets: [#101](https://github.com/suhina-daw/suhina-daw/issues/101).
 - **Order:** EQ and filter first, then bus compressor and the modulation delay (the delay and
-  reverb are done, and multiband dynamics); saturation and the sampler later
+  reverb are done, and multiband dynamics and saturation); the sampler later
   ([ADR 0016](docs/decisions/0016-scope.md)).
 
 ### The devices

@@ -898,7 +898,10 @@ fn lion_indexed(index: &RoarIndex, warn: &mut dyn FnMut(String)) -> Vec<DevicePa
         }
     }
     if index.node("AudioSideChain").is_some_and(|node| boolean(node, &["OnOff", "Manual"]) == Some(true)) {
-        warn("Roar: the side-chain is not imported; the envelope follower listens to its own input".to_owned());
+        warn(
+            "Roar: the side-chain routing is not imported; its gain and mix are mapped, and the envelope follower listens to its own input"
+                .to_owned(),
+        );
     }
     if index.number("Feedback_FeedbackNoteSource").is_some_and(|v| v != 0.0) {
         warn("Roar: MIDI feedback pitch is not imported".to_owned());

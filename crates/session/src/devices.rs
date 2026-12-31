@@ -1108,6 +1108,9 @@ pub(crate) fn set_key_enabled(session: &mut Session, params: &Value) -> Result<V
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
     let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+    if !reads_a_key(device) {
+        return Err(format!("{} has no sidechain input", device.name).into());
+    }
     if path.len() > 1 {
         return Err(format!("{} is inside a device group, where a sidechain is not read yet", device.name).into());
     }

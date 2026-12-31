@@ -329,6 +329,52 @@ impl Default for EnvControls {
     }
 }
 
+/// A linear ramp in frames kept in `f64`: at the delay lines' frame counts an `f32` step can
+/// round away until the end of the ramp, jumping the read tap.
+#[derive(Debug, Clone, Copy)]
+struct DelaySmoother {
+    current: f64,
+    target: f64,
+    step: f64,
+    remaining: u32,
+    ramp: u32,
+}
+
+impl DelaySmoother {
+    fn new(value: f64, ramp: u32) -> Self {
+        let value = if value.is_finite() { value } else { 0.0 };
+        Self { current: value, target: value, step: 0.0, remaining: 0, ramp: ramp.max(1) }
+    }
+
+    fn set_ramp(&mut self, ramp: u32) {
+        self.ramp = ramp.max(1);
+    }
+
+    fn reset(&mut self, value: f64) {
+        if value.is_finite() {
+            *self = Self { current: value, target: value, step: 0.0, remaining: 0, ramp: self.ramp };
+        }
+    }
+
+    fn set_target(&mut self, target: f64) {
+        if !target.is_finite() || target == self.target {
+            return;
+        }
+        self.target = target;
+        self.remaining = self.ramp;
+        let difference = target - self.current;
+        self.step = if difference.is_finite() { difference / f64::from(self.ramp) } else { 0.0 };
+    }
+
+    fn next_value(&mut self) -> f64 {
+        if self.remaining > 0 {
+            self.remaining -= 1;
+            self.current = if self.remaining == 0 { self.target } else { self.current + self.step };
+        }
+        self.current
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct Controls {
     drive_gain: f64,
@@ -521,7 +567,7 @@ pub struct Lion {
     /// Fades the wet signal out before a discrete switch changes and back in after it.
     switch_fade: Smoother,
     /// Effective feedback/delay time in frames, glided so synced and note choices never jump.
-    feedback_delay_smoother: Smoother,
+    feedback_delay_smoother: DelaySmoother,
     target_switches: Switches,
     base_norm: [f64; param::COUNT],
     ramp_frames: u32,
@@ -622,7 +668,7 @@ impl Lion {
             slot_of_param,
             smoothers: [Smoother::new(0.0, 1); SMOOTHED_COUNT],
             switch_fade: Smoother::new(1.0, Smoother::ramp_frames(SWITCH_FADE_SECONDS, sample_rate)),
-            feedback_delay_smoother: Smoother::new(0.0, 1),
+            feedback_delay_smoother: DelaySmoother::new(0.0, 1),
             target_switches: Controls::default().switches(),
             base_norm: [0.0; param::COUNT],
             ramp_frames,
@@ -740,26 +786,7 @@ impl Lion {
                 channel.reset();
             }
         }
-        for xover in &mut self.crossover_low {
-            xover.reset();
-        }
-        for xover in &mut self.crossover_high {
-            xover.reset();
-        }
-        for xover in &mut self.crossover_low_allpass {
-            xover.reset();
-        }
-        for line in &mut self.feedback_delay {
-            line.clear();
-        }
-        for band in &mut self.feedback_band {
-            band.reset();
-        }
-        for branch in &mut self.align {
-            for line in branch {
-                line.clear();
-            }
-        }
+        self.clear_routing_history();
         for line in self.dry_align.iter_mut().chain(&mut self.output_pad) {
             line.clear();
         }
@@ -1095,14 +1122,14 @@ impl Lion {
             },
         };
         if !self.controls_ready {
-            self.feedback_delay_smoother.reset(feedback_delay_frames as f32);
+            self.feedback_delay_smoother.reset(feedback_delay_frames);
             self.ctrl = ctrl;
             self.target_switches = self.ctrl.switches();
             self.controls_ready = true;
             self.apply_controls(&ctrl);
             return;
         }
-        self.feedback_delay_smoother.set_target(feedback_delay_frames as f32);
+        self.feedback_delay_smoother.set_target(feedback_delay_frames);
         let mut ctrl = ctrl;
         let desired = ctrl.switches();
         let active = self.ctrl.switches();
@@ -1125,6 +1152,31 @@ impl Lion {
         }
     }
 
+    /// Clears the filters, delay line and alignment lines that belong to a routing, leaving the
+    /// always-running tone, compressor, detector and output history alone.
+    fn clear_routing_history(&mut self) {
+        for xover in &mut self.crossover_low {
+            xover.reset();
+        }
+        for xover in &mut self.crossover_high {
+            xover.reset();
+        }
+        for xover in &mut self.crossover_low_allpass {
+            xover.reset();
+        }
+        for line in &mut self.feedback_delay {
+            line.clear();
+        }
+        for band in &mut self.feedback_band {
+            band.reset();
+        }
+        for branch in &mut self.align {
+            for line in branch {
+                line.clear();
+            }
+        }
+    }
+
     /// Runs the wet fade one sample and, when it reaches zero, applies the queued switches while
     /// the wet path is silent before fading it back in.
     fn step_switch_fade(&mut self) {
@@ -1139,6 +1191,7 @@ impl Lion {
                             channel.reset();
                         }
                     }
+                    self.clear_routing_history();
                 } else {
                     for (index, (old, new)) in previous.stages.iter().zip(&next.stages).enumerate() {
                         if old != new
@@ -1191,6 +1244,10 @@ impl Lion {
         for side in 0..2 {
             self.tone_low[side].set(low_coeff);
             self.tone_high[side].set(high_coeff);
+            if !hp_active {
+                self.tone_hp[side].reset();
+                self.tone_comp[side].reset();
+            }
             self.tone_hp[side].set(hp_coeff);
             self.tone_comp[side].set(comp_coeff);
         }
@@ -1237,8 +1294,10 @@ impl Lion {
             band.set(SvfCoefficients::bandpass(sr, ctrl.feedback_frequency.clamp(20.0, sr * 0.49), q));
         }
 
-        for (side, hp) in self.comp_highpass.iter_mut().enumerate() {
-            let _ = side;
+        for hp in &mut self.comp_highpass {
+            if !ctrl.comp_high_pass {
+                hp.reset();
+            }
             hp.set(if ctrl.comp_high_pass {
                 FirstOrderCoefficients::highpass(sr, COMP_SIDECHAIN_HP_HZ)
             } else {
@@ -1343,7 +1402,7 @@ impl Lion {
         // so a sample arrives after exactly the chosen delay once the loop's shaper latency is
         // taken out of the tap.
         let capacity = self.feedback_delay.first().map_or(2.0, |line| line.capacity().max(2.0));
-        let delay_frames = f64::from(self.feedback_delay_smoother.next_value()).clamp(2.0, capacity);
+        let delay_frames = self.feedback_delay_smoother.next_value().clamp(2.0, capacity);
         let read_frames = feedback_read_frames(delay_frames, loop_latency, capacity);
         let mut loop_signal = [0.0; 2];
         let mut routing_delayed = [0.0; 2];
@@ -1804,7 +1863,9 @@ fn lfo_wave(wave: usize, cycles: f64, morph: f64) -> f64 {
     let morph = if morph.is_finite() { morph.clamp(-1.0, 1.0) } else { 0.0 };
     let phase = cycles - cycles.floor();
     let warped = if morph.abs() > 1e-9 {
-        let shift = 0.16 * morph * (std::f64::consts::TAU * phase).sin();
+        // Keep the warp slope below one so the phase never folds backward at ±100 % Morph.
+        const MAX_WARP: f64 = 0.159;
+        let shift = (0.16 * morph).clamp(-MAX_WARP, MAX_WARP) * (std::f64::consts::TAU * phase).sin();
         let p = phase + shift;
         p - p.floor()
     } else {

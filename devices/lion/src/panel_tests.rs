@@ -204,6 +204,18 @@ fn every_parameter_is_bound_on_the_expanded_canvas_and_reachable() {
 }
 
 #[test]
+fn saved_pages_above_the_panels_last_page_show_stage_one() {
+    for page in 7..=suhina_device_sdk::ui::MAX_PAGE {
+        let shown = stage_page_visible(0).evaluate(&|id, _normalized, _logarithmic| match id {
+            PAGE_ID => f64::from(page),
+            "routing" => 3.0,
+            _ => 0.0,
+        });
+        assert!(shown > 0.0, "saved page {page} leaves Lion's center card blank");
+    }
+}
+
+#[test]
 fn no_interactive_controls_overlap_in_any_page_state() {
     let loaded = layout().panel(&INFO).expect("Lion layout loads");
     let compact = loaded.ui.as_ref().expect("compact canvas");

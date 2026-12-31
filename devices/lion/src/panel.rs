@@ -22,8 +22,8 @@ pub const EXPANDED_HEIGHT: f32 = 249.0;
 
 const TEXT: [u8; 4] = [3, 1, 1, 255];
 const TEXT_SOFT: [u8; 4] = [3, 1, 1, 172];
-/// Text and icons drawn on the dark `--device-display` ground.
-const ON_DISPLAY: [u8; 4] = [240, 240, 238, 255];
+/// Text and icons drawn on the `--device-display` ground.
+const ON_DISPLAY: [u8; 4] = [3, 0, 7, 255];
 const PANEL: [u8; 4] = [3, 1, 2, 255];
 const CONTROL: [u8; 4] = [3, 1, 3, 255];
 const BORDER: [u8; 4] = [3, 1, 4, 255];
@@ -89,10 +89,15 @@ fn routing_in(values: &[f32]) -> UiValue {
 }
 
 /// The stage page shown, falling back to stage 1 when the routing has fewer stages than the
-/// page left open.
+/// page left open or the saved page is outside the seven pages Lion defines.
 fn stage_page_visible(stage: usize) -> UiValue {
     match stage {
-        0 => sum_terms(vec![page_is(0), page_is(1) * routing_is(0.0), page_is(2) * not_expr(routing_is(3.0))]),
+        0 => sum_terms(vec![
+            page_is(0),
+            page_is(1) * routing_is(0.0),
+            page_is(2) * not_expr(routing_is(3.0)),
+            not_expr(sum_terms((0..=6).map(page_is).collect())),
+        ]),
         1 => page_is(1) * not_expr(routing_is(0.0)),
         _ => page_is(2) * routing_is(3.0),
     }

@@ -191,14 +191,14 @@ of a device panel is `#its-id`, for example:
 device-panel knob:hover { color: #ffffff; }
 ```
 
-Built-in devices that draw displays (the FM synth, Multiband) take five more colors as custom
-properties: `--device-display`, a display's dark ground, and `--device-series-1` to
-`--device-series-5`, a device's series of colors (bands, operators, a gain line, a spectrum).
-Each takes any CSS color, its alpha too. Set them on `:root` or `device-panel` for every device,
-or on `#device-<id>` for one (its expanded panel included):
+Built-in devices that draw displays (the FM synth, Multiband, Lion) take more colors as custom
+properties: `--device-display`, a display's dark ground, `--device-display-ink`, the text and
+icons on it, and `--device-series-1` to `--device-series-5`, a device's series of colors (bands,
+operators, a gain line, a spectrum). Each takes any CSS color, its alpha too. Set them on `:root`
+or `device-panel` for every device, or on `#device-<id>` for one (its expanded panel included):
 
 ```css
-:root { --device-display: #101418; }
+:root { --device-display: #101418; --device-display-ink: #f0f0ee; }
 #device-multiband { --device-series-1: #ff6b6b; --device-series-2: #ffd93d; }
 ```
 

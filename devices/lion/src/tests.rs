@@ -743,15 +743,19 @@ fn disabling_envelope_hold_clears_its_countdown() {
 
 #[test]
 fn switching_a_stage_off_and_on_clears_its_history() {
-    let settings = bypass(&[
+    let filter = bypass(&[
         (param::STAGE1SHAPERON, 0.0),
         (param::STAGE1FILTERON, 1.0),
         (param::STAGE1FILTERTYPE, 6.0),
         (param::STAGE1FILTERFREQUENCY, 20.0),
         (param::STAGE1FILTERRESONANCE, 1.0),
     ]);
-    for toggle in [param::STAGE1FILTERON, param::STAGE1ON] {
-        let mut device = lion(&settings);
+    let shaper =
+        bypass(&[(param::STAGE1SHAPERON, 1.0), (param::STAGE1SHAPERTYPE, 6.0), (param::STAGE1SHAPERAMOUNT, 0.5)]);
+    for (settings, toggle) in
+        [(&filter, param::STAGE1FILTERON), (&filter, param::STAGE1ON), (&shaper, param::STAGE1SHAPERON)]
+    {
+        let mut device = lion(settings);
         let input = tone(110.0, 0.3);
         let _ = render(&mut device, 3_000, &input);
         device.set_param(toggle, 0.0);
@@ -761,6 +765,122 @@ fn switching_a_stage_off_and_on_clears_its_history() {
         let peak = after.iter().map(|f| f[0].abs().max(f[1].abs())).fold(0.0f32, f32::max);
         assert!(peak < 1e-5, "param {toggle} replayed stale audio after re-enabling: {peak}");
     }
+}
+
+#[test]
+fn identity_tone_and_compressor_filters_clear_their_history() {
+    let mut device = lion(&bypass(&[]));
+    let active = Controls { tone_amount: 0.5, comp_high_pass: true, ..Controls::default() };
+    device.apply_controls(&active);
+    device.tone_hp[0].process(1.0);
+    device.tone_comp[0].process(1.0);
+    device.comp_highpass[0].process(1.0);
+    let inactive = Controls { tone_amount: 0.0, comp_high_pass: false, ..Controls::default() };
+    device.apply_controls(&inactive);
+    assert_eq!(device.tone_hp[0].process(0.0), 0.0, "tone high-pass history leaked");
+    assert_eq!(device.tone_comp[0].process(0.0), 0.0, "tone compensation history leaked");
+    assert_eq!(device.comp_highpass[0].process(0.0), 0.0, "compressor high-pass history leaked");
+}
+
+#[test]
+fn lfo_morph_does_not_fold_the_phase_at_either_extreme() {
+    for morph in [-1.0, -0.995, 0.995, 1.0] {
+        let mut transitions = 0;
+        let mut previous = lfo_wave(2, 0.0, morph);
+        for step in 1..=1_000 {
+            let value = lfo_wave(2, step as f64 / 1_000.0, morph);
+            if value != previous {
+                transitions += 1;
+            }
+            previous = value;
+        }
+        assert!(transitions <= 2, "square LFO at morph {morph} had {transitions} transitions in one cycle");
+    }
+}
+
+#[test]
+fn routing_changes_clear_their_history() {
+    // Crossovers only run in Multi Band, so stale state would return with that routing.
+    let mut multiband = lion(&bypass(&[(param::ROUTING, 3.0)]));
+    let _ = render(&mut multiband, 2_000, tone(110.0, 0.3));
+    multiband.set_param(param::ROUTING, 0.0);
+    let _ = render(&mut multiband, 20_000, |_| [0.0, 0.0]);
+    multiband.set_param(param::ROUTING, 3.0);
+    let after = render(&mut multiband, 2_500, |_| [0.0, 0.0]);
+    let peak = after.iter().map(|f| f[0].abs().max(f[1].abs())).fold(0.0f32, f32::max);
+    assert!(peak < 1e-5, "routing history returned after entering Multi Band: {peak}");
+
+    // Delay-line history from before a routing switch must not return with Delay.
+    let delay_frames = (0.05 * SR) as usize;
+    let mut delayed = lion(&bypass(&[
+        (param::ROUTING, 6.0),
+        (param::BLEND, 0.0),
+        (param::FEEDBACKAMOUNT, 0.0),
+        (param::FEEDBACKTIMEMODE, 0.0),
+        (param::FEEDBACKTIME, 0.05),
+    ]));
+    let _ = render(&mut delayed, 1, |_| [0.3, 0.3]);
+    delayed.set_param(param::ROUTING, 0.0);
+    let _ = render(&mut delayed, 500, |_| [0.0, 0.0]);
+    let _ = render(&mut delayed, 100, |_| [0.0, 0.0]);
+    delayed.set_param(param::ROUTING, 6.0);
+    let out = render(&mut delayed, delay_frames + 1_000, |_| [0.0, 0.0]);
+    let echo = out.iter().map(|f| f[0].abs().max(f[1].abs())).fold(0.0f32, f32::max);
+    assert!(echo < 1e-5, "Delay replayed history from before the routing switch: {echo}");
+}
+
+#[test]
+fn delay_smoother_keeps_small_steps_at_long_frames() {
+    // 76,800 frames is 0.4 s at 192 kHz; its f32 ULP would swallow a one-frame step.
+    let mut smoother = DelaySmoother::new(76_800.0, 1);
+    smoother.set_ramp(3_840);
+    smoother.set_target(76_801.0);
+    let first = smoother.next_value();
+    assert!(first > 76_800.0 && first < 76_801.0, "small delay step rounded away: {first}");
+    let mut previous = first;
+    for _ in 1..3_839 {
+        let next = smoother.next_value();
+        assert!(next > previous && next < 76_801.0, "delay ramp stalled or overshot at {next}");
+        previous = next;
+    }
+    assert_eq!(smoother.next_value(), 76_801.0);
+}
+
+#[test]
+fn feedback_delay_glides_synced_tempo_and_mode_changes() {
+    let settings = bypass(&[
+        (param::ROUTING, 6.0),
+        (param::FEEDBACKAMOUNT, 0.0),
+        (param::FEEDBACKTIMEMODE, 1.0),
+        (param::FEEDBACKSYNCED, 4.0),
+    ]);
+    let mut device = lion(&settings);
+    let run = |device: &mut Lion, frames: usize, tempo: f64| {
+        let mut buffer = vec![0.0f32; frames * 2];
+        device.process(&ProcessContext { tempo, ..ProcessContext::default() }, &mut buffer);
+    };
+    run(&mut device, 32, 120.0);
+    let synced_eighth = device.feedback_delay_smoother.current;
+    assert!((synced_eighth - device.feedback_delay_smoother.target).abs() < 1e-9);
+    // Synced division 1/8 -> 1/4 at 120 BPM: 0.25 s to 0.5 s (12,000 to 24,000 frames).
+    device.set_param(param::FEEDBACKSYNCED, 5.0);
+    run(&mut device, 32, 120.0);
+    let mid = device.feedback_delay_smoother.current;
+    assert!(mid > synced_eighth && mid < device.feedback_delay_smoother.target, "synced division jumped: {mid}");
+    let quarter = device.feedback_delay_smoother.target;
+    assert!((quarter - 24_000.0).abs() < 1e-6, "chosen synced delay: {quarter}");
+    run(&mut device, 2_000, 120.0);
+    // Tempo 120 -> 119 BPM extends the same division; it too glides from where it is.
+    run(&mut device, 32, 119.0);
+    let mid = device.feedback_delay_smoother.current;
+    assert!(mid > quarter && mid < device.feedback_delay_smoother.target, "tempo change jumped: {mid}");
+    let at_119 = device.feedback_delay_smoother.target;
+    run(&mut device, 2_000, 119.0);
+    // Switching to Time narrows the delay to the free Time value.
+    device.set_param(param::FEEDBACKTIMEMODE, 0.0);
+    run(&mut device, 32, 119.0);
+    let mid = device.feedback_delay_smoother.current;
+    assert!(mid < at_119 && mid > device.feedback_delay_smoother.target, "mode change jumped: {mid}");
 }
 
 #[test]

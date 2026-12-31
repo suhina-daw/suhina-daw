@@ -108,8 +108,8 @@ input + feedback_return ─► Drive ─► drive limiter ─► Tone ─► rou
   ┌─────────────────────────────────────────────────────────────┘
   ▼
 Color Compensation ─► Compressor ─► Output Gain ─► hard clip ─► DC blocker ─► Dry/Wet ─► out
-  │
-  └─► feedback loop (band-pass, delay, invert, gate, amount) ─► back to the input
+                      │
+                      └─► feedback loop (band-pass, delay, invert, gate, amount) ─► back to the input
 ```
 
 - **Drive and tone.** Drive is a gain. A stereo-linked level limiter follows it: above 0 dBFS
@@ -170,8 +170,9 @@ Color Compensation ─► Compressor ─► Output Gain ─► hard clip ─► 
   (stage, shaper or filter type or enable, Filter Pre, routing, High Quality, Color or feedback
   polarity) fades the wet path out over 10 ms, applies at silence and fades it back in; the dry
   path is not faded. Applying a stage, filter, shaper or routing switch clears the affected stage
-  filters, comb buffers, resampler holds and shapers, so re-enabling a stage does not replay audio
-  from before it was bypassed.
+  filters, comb buffers, resampler holds and shapers, and a routing change also clears the
+  route-specific crossover, feedback-band, delay and alignment history, so re-enabling a stage or
+  routing does not replay audio from before it was switched away.
 - **Compressor and output.** A stereo-linked soft-knee compressor after Color Compensation has
   threshold `−0.9 − 21.76·amount` dB, gain-reduction slope 0.695 (output slope 0.305, about
   3.3:1) and a 0.2 dB knee, an 11 ms attack and 30 ms release, and an optional 80 Hz high-pass
@@ -212,8 +213,9 @@ The stage tabs and `#page` select the view, shared by both canvases and kept wit
 pages 0 to 2 are the stages, page 3 is modulation, and pages 4 to 6 are the three pages of the
 modulation matrix. Stage tab names follow the routing: Low, Mid and High for Multi Band; Mid and
 Side for Mid Side; Stage 1 and Stage 2 for Serial, Parallel, Feedback and Delay; and Stage 1 for
-Single. A page left on a stage the routing does not use shows Stage 1. On a stage page the center
-card shows Amount, Bias and Frequency knobs, Pre and Stage toggles, a shaper display plotting
+Single. A page left on a stage the routing does not use, or a saved page above 6, shows Stage 1.
+On a stage page the center card shows Amount, Bias and Frequency knobs, Pre and Stage toggles, a
+shaper display plotting
 the selected shaper's curve from its type, amount and bias, a filter display plotting the
 selected frequency response from its frequency, resonance, type, morph and peak gain, the shaper
 and filter enable squares, the shaper and filter type menus, and the level and resonance fields.
@@ -369,18 +371,18 @@ Each preset names every parameter and has a golden render (`preset-<name>.f32` i
 bypass path, Drive and shapers, every shaper type, Bias, Tone and Color Compensation including
 small Tone Amounts, all filter types, Filter Pre, Serial/Parallel/Mid Side/Multi Band, the
 compressor, side-chain key, the feedback and Delay loops at their chosen time with High Quality on
-and off (including short sub-two-frame taps), the modulation matrix with LFO, Envelope, Global
+and off, the sub-two-frame read helpers, the modulation matrix with LFO, Envelope, Global
 amount and synced rate targets, song-locked sync phase and continuity under rate modulation and
 slow synced smoothing, every routing's stability, High Quality aliasing and latency alignment,
 block-size invariance, reset, sample-rate consistency and parameter-change smoothing. It also
-covers clearing stage filter/shaper history on bypass switches, gliding synced and note feedback
-delay choices, opening the feedback gate smoothly, ending an Envelope Hold countdown when Hold is
-turned off, the Bit Crusher's step symmetry, Color Compensation's running inverse filters and the
-keyed sidechain's fallback to internal detection. `devices/lion/src/golden_tests.rs` renders the
-six golden scenarios (defaults, Single Soft Sine, filter Morph, feedback, modulation and live
-parameter changes) and the twenty stock presets against `devices/lion/tests/golden/`. The crate's
-conformance is also run by
-`crates/device-registry`. Import tests are in `crates/als/src/devices_tests.rs`.
+covers clearing stage and routing history on switches, gliding synced, tempo, mode and note
+feedback delay choices, opening the feedback gate smoothly, ending an Envelope Hold countdown when
+Hold is turned off, the Bit Crusher's step symmetry, Color Compensation's running inverse filters
+and the keyed sidechain's fallback to internal detection. `devices/lion/src/golden_tests.rs`
+renders the six golden scenarios (defaults, Single Soft Sine, filter Morph, feedback, modulation
+and live parameter changes) and the twenty stock presets against `devices/lion/tests/golden/`. The
+crate's conformance is also run by `crates/device-registry`. Import tests are in
+`crates/als/src/devices_tests.rs`.
 
 ## Cost
 
@@ -393,7 +395,7 @@ series) and compensates the integer shaper latency, delaying dry and wet and ali
 routing branches to it; the dry path itself stays at the fixed reported latency. The 4×
 oversampler's exact low-frequency group delay is about 3.29 frames per shaper and grows near
 Nyquist, so the High Quality wet path can differ from dry by a fraction of a frame. Feedback and
-Delay taps subtract the loop's shaper latency, so their chosen repeats stay on time with High
-Quality on. On one cloud core at 48 kHz in a release build, the defaults took 2.0 % of a core and
-High Quality 3.8 %, against 0.44 % for Saturator on the same core; this is above the 1 % budget
-the other specs use.
+Delay taps subtract the loop's integer shaper latency; the oversampler's fractional group delay
+remains in each loop pass (see Known differences). On one cloud core at 48 kHz in a release build,
+the defaults took 2.0 % of a core and High Quality 3.8 %, against 0.44 % for Saturator on the same
+core; this is above the 1 % budget the other specs use.
