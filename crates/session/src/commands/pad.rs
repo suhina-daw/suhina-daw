@@ -31,8 +31,13 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "pad.setChoke",
-        label: "Put a drum kit's pad in a choke group, or take it out with 0: a note on a pad in a group cuts the other pads in it",
-        params: &[TRACK, GROUP, PAD, param("choke", ParamType::Integer, "the choke group, from 0 (off) to 16")],
+        label: "Set a drum kit pad's own choke group, 1 to 16, or clear it with 0: a note on a pad in a group cuts the other pads in it; with 0 the pad still joins the group its instrument declares",
+        params: &[
+            TRACK,
+            GROUP,
+            PAD,
+            param("choke", ParamType::Integer, "the pad's own choke group, from 0 (none) to 16"),
+        ],
         kind: CommandKind::EDIT,
         run: device_groups::pad_set_choke,
         policy: Policy::DEFAULT,

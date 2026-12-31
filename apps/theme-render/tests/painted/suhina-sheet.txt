@@ -37,6 +37,7 @@ expanded-viola suhina-sheet 20c475e7ebff51f4
 expanded-violin suhina-sheet 1e6c42b89932296b
 export-dialog suhina-sheet 8d4abce68d2242e9
 grid-menu suhina-sheet 6ab17d00e2e70a00
+instrument-drum-synth suhina-sheet 7fb8d1b10a3de67c
 instrument-instrument suhina-sheet 3e2f14b2ec43e96c
 instrument-sampler suhina-sheet 4a1ebc15a79db5dc
 launcher suhina-sheet 20de29ac30ee9bab
@@ -50,7 +51,7 @@ new-theme-dialog suhina-sheet b6cd71f6b2d8ea5f
 piano-roll suhina-sheet 506bfd60a8d22c04
 project-dialog suhina-sheet b4c53d498aa00208
 quantize-menu suhina-sheet 0bfcba3b1b254e3a
-quick-add suhina-sheet 81e953e1f1e479b5
+quick-add suhina-sheet 635f50702ece9d90
 sample-map suhina-sheet 8ab201c8cd26ae3e
 save-dialog suhina-sheet 815b8dc6a7bfed9b
 settings suhina-sheet 2413e47bc185ec3b

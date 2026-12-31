@@ -37,6 +37,7 @@ expanded-viola suhina-studio 9d4607d83432f5f6
 expanded-violin suhina-studio c9a3785152e5245d
 export-dialog suhina-studio ad650ae1cf9ab060
 grid-menu suhina-studio 17f5f028831d86c9
+instrument-drum-synth suhina-studio 6bca535d103970ee
 instrument-instrument suhina-studio c9fa28e5307c99f8
 instrument-sampler suhina-studio e86fed6d68f068d0
 launcher suhina-studio d6a0e087c2004e98
@@ -50,7 +51,7 @@ new-theme-dialog suhina-studio 96917ca5218250d1
 piano-roll suhina-studio cfda211c7cc7da19
 project-dialog suhina-studio e33f21be326035f0
 quantize-menu suhina-studio f46b1dc7ed78d5c6
-quick-add suhina-studio c80f478a1fa38eee
+quick-add suhina-studio f55459dfafa4fe13
 sample-map suhina-studio d16ebdf62c1b5b63
 save-dialog suhina-studio 9f056e78b1fed88d
 settings suhina-studio 10d213883ab96e03

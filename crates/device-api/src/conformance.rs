@@ -168,6 +168,10 @@ fn check_info(device: &dyn Device, failures: &mut Vec<String>) {
     if info.id.is_empty() || info.name.is_empty() {
         failures.push("device id and name must not be empty".into());
     }
+    let choke_group = device.choke_group();
+    if choke_group > 16 {
+        failures.push(format!("choke_group returns {choke_group}, above 16"));
+    }
     for (i, p) in info.params.iter().enumerate() {
         if p.id.is_empty() || info.params.iter().take(i).any(|q| q.id == p.id) {
             failures.push(format!("parameter {i}: id {:?} is empty or used twice", p.id));
