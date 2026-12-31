@@ -4,7 +4,7 @@
 agent-dialog nord ec48b83189c8557a
 arrangement nord 21bf03c1baa7aa2d
 arrangement-scrolled nord 35a7c8de5eae07df
-browser nord 800bfa51d3b37d7c
+browser nord 8e591d5632e6d0f1
 browser-plug-ins nord 9ce0f55d220ec84f
 browser-search nord 23c2ecc5acc58c53
 clip-audio nord fa1b1da51ebd4b6d
@@ -18,7 +18,7 @@ count-in-menu nord 719b59e8a8e59a1c
 cpu nord b61a986cf5478ff6
 detail-beside nord 85a4018ac327ce68
 device-group nord 6b9d6a5469f34c11
-devices nord d399f2d36c9d8b3c
+devices nord 2de79697bb98dbec
 empty-space-menu nord 93c0affd8e9150b4
 expanded-cello nord 077228a641c7543d
 expanded-delay nord ecc360a8bd72d812

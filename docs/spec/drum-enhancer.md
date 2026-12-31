@@ -3,7 +3,7 @@ description: The built-in drum bus processor, Drum Enhancer - its input trim and
 read_when: drum enhancer, drum bus, drum buss, drive types, soft medium hard drive, crunch, damp, transients, boom, resonance, sub bass boost, parallel mix, importing DrumBuss, DrumBuss elements
 type: spec
 status: current
-last_verified: 2026-12-29
+last_verified: 2026-12-31
 covers:
   - devices/drum-enhancer/**
   - crates/als/src/devices.rs

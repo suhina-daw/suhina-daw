@@ -643,6 +643,8 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   Stored resonances become its playable sound, shaped by the same Model controls, and survive
   project save/reopen without refitting. The original model revision keeps its existing sound.
 
+- Drum Enhancer: an all-in-one drum bus effect with input Trim, fixed Comp, Soft, Medium and Hard Drive, Crunch, Damp, Transients, Boom with Decay and Audition, Dry/Wet and Output, its own theme-colored panel, and a matching device from a Live Set imports into it ([spec](docs/spec/drum-enhancer.md)).
+
 ### M3 Commands and agents (in progress)
 - Every edit is a command with an id, typed parameters and one undo step; failed or invalid edits
   leave the project unchanged ([ADR 0002](docs/decisions/0002-commands.md)).
