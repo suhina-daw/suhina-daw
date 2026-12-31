@@ -219,7 +219,7 @@ buttons jumps a bank, and the wheel over the grid and its scroll bar move throug
 Each pad has an edge of its own (`button[kind="pad"]`), and one that can sound is filled lighter
 than an empty one. Each pad shows its number, its
 note in the accent color, and its sound: the sample's file name, nothing for a Sampler
-with no source, "Empty" for a pad with no device, another instrument's name, or a layered pad's
+with no source or a pad with no device, another instrument's name, or a layered pad's
 layer count ("2 layers"); its `[selected]`
 state follows the branch whose chain the detail area shows. Clicking a pad selects it, sounds it, and shows its chain after
 the panel. The **play button** at a pad's lower right (`button[kind="pad-play"]`) sounds the pad and

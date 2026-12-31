@@ -4977,6 +4977,7 @@ fn option_dragging_a_pad_layers_it_and_clear_pad_menu_clears_it() {
     harness.run();
     let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
     assert!(group.branches[2].devices.is_empty(), "Clear pad removes the chain in one step");
+    assert!(harness.query_all_by_label_contains("(Empty)").next().is_none(), "a cleared pad carries no Empty text");
 }
 
 /// Clicks a menu slider's rail at `along` (0 to 1) and runs the frame.
@@ -5144,6 +5145,11 @@ fn dragging_a_pad_in_the_grid_moves_its_chain_one_undo_step() {
     assert!(group.branches[0].devices.is_empty(), "the source pad is emptied");
     assert_eq!(group.branches[1].devices[0].name, "FM Synth");
     assert_eq!(group.branches[1].key_low, 1, "the moved chain plays the destination key");
+    assert!(harness.query_by_label("Pad 1 C-2").is_some(), "the emptied source pad shows only its number and note");
+    assert!(
+        harness.query_all_by_label_contains("(Empty)").next().is_none(),
+        "an emptied source pad carries no Empty text"
+    );
     // One undo step puts the pad back where it was.
     harness.state_mut().run(&Action::new("edit.undo", json!({})));
     harness.run();

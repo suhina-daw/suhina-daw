@@ -1463,7 +1463,7 @@ fn drum_pads(
                 Vec2::new(cell_width, pad_height),
             );
             let sound = match branch.devices.iter().find(|device| !device.midi_effect) {
-                None if branch.devices.is_empty() => "Empty".to_string(),
+                None if branch.devices.is_empty() => String::new(),
                 None => branch.devices.first().map(|device| device.name.clone()).unwrap_or_default(),
                 Some(first) if first.theme_id == "sampler" && !first.has_sample => String::new(),
                 Some(first) => match &first.group {
