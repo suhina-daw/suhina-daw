@@ -110,7 +110,8 @@ fn check(args: &[String]) -> Result<(usize, Vec<String>), String> {
     for path in given {
         let shown = printable(&path.to_string_lossy());
         let before = found.files.len() + found.faults.len();
-        if path.is_symlink() {
+        // The parts put together again have no slash at the end, which would lead behind the link.
+        if path.components().collect::<PathBuf>().is_symlink() {
             found.faults.push(line(path, "file", LINK));
         } else if path.is_dir() {
             found.search(path, limit);
