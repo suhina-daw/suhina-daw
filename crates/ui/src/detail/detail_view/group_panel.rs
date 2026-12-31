@@ -1446,7 +1446,9 @@ fn drum_pads(
         None
     };
     let target_pad = drag.as_ref().and(pointer).and_then(pad_under);
-    let sample_pad = sample_drop_pointer(ui.ctx()).and_then(pad_under);
+    // A kit inside another group takes samples on its shown Sampler panel, not its pad grid:
+    // only a top-level kit registers pad drop targets.
+    let sample_pad = if device.at.top() { sample_drop_pointer(ui.ctx()).and_then(pad_under) } else { None };
     let copy = ui.input(|i| i.modifiers.command);
     let layer = ui.input(|i| i.modifiers.alt);
     for row in first..(first + visible_rows) {

@@ -1286,6 +1286,21 @@ fn a_pads_sampler_publishes_its_read_heads_at_its_nested_path() {
 }
 
 #[test]
+fn a_busy_sample_position_publication_keeps_the_last_coherent_read_heads() {
+    let ctx = egui::Context::default();
+    let id = egui::Id::unique("test-sample-panel");
+    let mut heads = [None; 32];
+    heads[0] = Some(0.4);
+    detail_area::store_sample_positions(&ctx, id, suhina_engine::SamplePositions::Positions(heads));
+    detail_area::store_sample_positions(&ctx, id, suhina_engine::SamplePositions::Busy);
+    let kept = ctx.data(|d| d.get_temp::<[Option<f32>; 32]>(id.with("position")));
+    assert_eq!(kept, Some(heads), "a busy publication leaves the last coherent display in place");
+    detail_area::store_sample_positions(&ctx, id, suhina_engine::SamplePositions::Absent);
+    let cleared = ctx.data(|d| d.get_temp::<[Option<f32>; 32]>(id.with("position")));
+    assert_eq!(cleared, Some([None; 32]));
+}
+
+#[test]
 fn sample_drops_into_empty_device_area_load_sampler() {
     let path = std::env::temp_dir().join(format!("suhina-device-drop-{}.wav", std::process::id()));
     let mut writer = hound::WavWriter::create(

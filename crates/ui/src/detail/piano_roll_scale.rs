@@ -107,12 +107,30 @@ impl KeyRows {
     }
 
     /// The semitones a vertical drag of `rows_up` rows moves a note on `key` by: it steps through
-    /// the shown rows, stopping at the top and the bottom one. Unfolded, a row is a semitone.
+    /// the shown rows, stopping at the top and the bottom one. A note on a hidden key steps first
+    /// to the nearest shown key in the move's direction, then through the rows from there; with no
+    /// shown key in that direction it stays on its key. Unfolded, a row is a semitone.
     pub fn semitones(&self, key: u8, rows_up: i32) -> i32 {
-        let Some(row) = self.row_of(key).filter(|_| self.folded()) else { return rows_up };
-        let last = self.len.saturating_sub(1) as i64;
-        let target = (row as i64 - i64::from(rows_up)).clamp(0, last);
-        self.key_of(target as usize).map_or(0, |to| i32::from(to) - i32::from(key))
+        if rows_up == 0 || !self.folded() {
+            return rows_up;
+        }
+        if let Some(row) = self.row_of(key) {
+            let last = self.len.saturating_sub(1) as i64;
+            let target = (row as i64 - i64::from(rows_up)).clamp(0, last);
+            return self.key_of(target as usize).map_or(0, |to| i32::from(to) - i32::from(key));
+        }
+        if self.len == 0 {
+            return 0;
+        }
+        let shown = self.keys.iter().take(self.len).copied();
+        let first = if rows_up > 0 { shown.filter(|k| *k > key).min() } else { shown.filter(|k| *k < key).max() };
+        let Some(first) = first else { return 0 };
+        let Some(row) = self.row_of(first) else { return 0 };
+        let remaining = i64::from(rows_up) - i64::from(rows_up.signum());
+        let last = self.len as i64 - 1;
+        let target = (row as i64 - remaining).clamp(0, last) as usize;
+        let to = self.key_of(target).unwrap_or(first);
+        i32::from(to) - i32::from(key)
     }
 
     /// The row the middle of `low` to `high` falls in, for centring the view on the notes; the row
@@ -249,7 +267,8 @@ pub(crate) fn key_readers(
         if !rect.is_positive() {
             continue;
         }
-        let label = match clip.drum_row_label(key) {
+        let drum_name = clip.drum_row_label(key);
+        let label = match drum_name {
             Some(name) => format!("Key {name}"),
             None => match clip.scale {
                 Some(scale) if scale.contains(key) => format!("Key {} in scale", key_name(key)),
@@ -258,6 +277,9 @@ pub(crate) fn key_readers(
         };
         let response = ui.interact(rect, Id::unique(("piano-roll-key-row", key)), Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, &label));
+        if let Some(name) = drum_name {
+            let _ = response.on_hover_text(name);
+        }
     }
 }
 

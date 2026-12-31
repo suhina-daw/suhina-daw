@@ -10,7 +10,9 @@ use egui::{Pos2, Rect, pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
-use suhina_engine::model::{Branch, Clip, ContentId, Device, DeviceKind, DeviceParam, LaneData, Note, Project};
+use suhina_engine::model::{
+    Branch, Clip, ContentId, Device, DeviceGroup, DeviceKind, DeviceParam, LaneData, Note, Project,
+};
 use suhina_session::Session;
 use suhina_ui::App;
 use suhina_ui::kit::widgets::Action;
@@ -184,5 +186,55 @@ fn a_sample_dragged_from_the_system_highlights_the_pad_under_the_pointer() {
     h.input_mut().hovered_files.clear();
     h.step();
     assert!(!highlighted(&h, pad2));
+    let _ = std::fs::remove_file(&file);
+}
+
+/// A long drum row's clipped label still exposes its full sound name in a tooltip.
+#[test]
+fn a_long_drum_row_name_is_available_in_a_tooltip() {
+    let name = "A Very Long Kick Sample Name";
+    let project = drum_project(4.0, &[(36, "A Very Long Kick Sample Name.wav")]);
+    let mut session = Session::new(project);
+    let mut renderer = suhina_engine::Renderer::stopped(
+        session.project(),
+        &suhina_engine::AudioPool::new(),
+        48_000,
+        suhina_session::devices(),
+    )
+    .unwrap();
+    session.attach_player(suhina_session::Player::new(renderer.controller(), None));
+    let mut app = App::new();
+    app.set_browser_open(false);
+    app.set_session(session, &[]);
+    let mut h = crate::window::window_with_step(app, 0.05);
+    open_clip_of(&mut h);
+    let row = h.get_by_label(&format!("Key {name}")).rect();
+    h.hover_at(row.center());
+    h.run_steps(20);
+    assert!(h.query_all_by_label(name).next().is_some(), "hovering the clipped row shows its full name in a tooltip");
+}
+
+/// A kit inside another group takes samples on its shown Sampler panel, not its pad grid, so its
+/// pads do not highlight as drop targets.
+#[test]
+fn a_sample_dragged_over_a_nested_drum_kit_does_not_highlight_its_pad() {
+    let mut project = drum_project(4.0, &[]);
+    let kit = project.channels[0].devices.remove(0);
+    let branch = Branch { devices: vec![kit], ..Branch::new("Kit branch") };
+    project.channels[0].devices.push(Device::group("Outer", DeviceGroup::with_branches(vec![branch])));
+    project.assign_ids().unwrap();
+    let file = std::env::temp_dir().join(format!("suhina-ui-kit-nested-{}.wav", std::process::id()));
+    suhina_test_support::write_wav(&file, 8_000, 1, suhina_test_support::WavFormat::Int16, &vec![0.25; 800]);
+    let mut app = App::new();
+    app.set_browser_open(false);
+    app.set_session(Session::new(project), &[]);
+    let mut h = crate::window::window_with_step(app, 0.05);
+    h.get_by_label("Track Drums").click();
+    h.run_steps(8);
+    let pad = h.get_by_label("Pad 1 C-2").rect();
+    h.input_mut().hovered_files.push(egui::HoveredFile { path: Some(file.clone()), ..Default::default() });
+    h.hover_at(pad.center());
+    h.step();
+    assert!(!highlighted(&h, pad), "a nested kit's pad is not registered as a drop target");
     let _ = std::fs::remove_file(&file);
 }

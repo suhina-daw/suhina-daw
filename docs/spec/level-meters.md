@@ -45,7 +45,11 @@ up to 32 devices per metered track, in fixed atomic slots beside the levels: rea
 levels. Each device is keyed by its path on the track (its index, or its path through groups:
 position, branch, position), so nested Samplers such as a drum kit pad's have their own heads. An
 inactive voice is absent, so no stale line stays on the waveform, and a device with no active
-voice publishes nothing. A chain writes them through the meter slots it was assigned, so the
+voice publishes nothing. The path key and all 32 voice positions are read as one validated
+snapshot: a reader never pairs one path's key with another's positions, retries a bounded number
+of times while the audio thread publishes the table, and reports Busy rather than absent meanwhile
+so the window keeps its last coherent read heads until the next publication. Publication takes no
+allocation or lock. A chain writes them through the meter slots it was assigned, so the
 render callback does not search the meter rows for each chain.
 
 ## Ballistics

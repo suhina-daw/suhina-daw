@@ -483,9 +483,10 @@ pull up.
   longer neighbours. Everything that turns a height into a key goes through the rows shown: a
   click or double-click lands on the row's key, painting and the key column play and select that
   key, and a note dragged up or down steps through the shown rows (the grabbed note lands on the
-  key of the row under the pointer, and the other selected notes move by as many semitones, which
-  may put one on a key that was not shown: its row appears, as Fold shows every key with notes).
-  The arrow keys still move notes by a semitone or an octave. Ghost notes on a key that is not
+  key of the row under the pointer, and each other selected note steps through the rows from its
+  own key; a note on a hidden key steps first to the nearest shown key in the move's direction,
+  or stays put if there is none there). Unfolded, the arrow keys move notes by a semitone or an
+  octave; folded, each note steps to the next row shown (› Moving). Ghost notes on a key that is not
   shown are not drawn. Picking a fold (**Fold** or **Scale**), or another scale while the rows
   fold to it, centres the notes again in the rows that show then, so they stay in view wherever
   the rows were scrolled. It is window state, kept until
@@ -656,7 +657,8 @@ one undo step, so Ctrl+Z (Cmd+Z on macOS) takes back exactly what it did.
   as plain named rows (the sample's file name without its extension, another instrument's name,
   or the layer count) tied to each pad's trigger key, and untouched pads with an empty Sampler are
   hidden (`docs/spec/drum-kit.md` › Piano roll). The row under the pointer shows that name in the
-  scale strip, and the key column labels it for screen readers.
+  scale strip, and the key column labels it for screen readers. The key column and scale strip
+  clip long names, so hovering a drum row shows the full name in a tooltip.
 - **Key style:** Bone (light, the default), Stone (mid) and Night (dark). A theme's sheet sets
   anything about the keys over the chosen style (`docs/spec/theme-skins.md`); when it sets their
   colors, the menu shows **Theme** in place of a choice.
@@ -759,6 +761,14 @@ keys do.
   held, and the pointer shows the copy cursor): what it is when the button is let go decides. A move that would put a note before the
   content's start or outside keys 0 to 127 stops at that limit, for the whole selection, so the
   selection keeps its shape.
+- **Folded rows and hidden notes:** a drag through the shown rows steps each note by the same
+  number of shown rows from its own row, so none lands on a hidden key. A note already on a hidden
+  key (a cleared drum-kit pad's) steps first to the nearest shown key in the move's direction,
+  then through the rows from there; with no shown key in that direction it stays on its key.
+  Up and Down leave a hidden note with no target out of the move, and leave it out of both
+  `note.move`'s `notes` and `keys` so they stay paired, while the shown notes still move; a shown
+  note at the top or bottom shown row still stops the whole key move, as an unfolded key move at
+  0 or 127 does.
 - **Built ([#344](https://github.com/suhina-daw/suhina-daw/issues/344)):** while the piano roll has
   the keyboard, **Left** and **Right** move the selection one grid step earlier or later (the grid
   as drawn; a beat with `none`), **Up** and **Down** a semitone, **Shift+Up** and **Shift+Down** an
@@ -1416,7 +1426,7 @@ Built (the first version, and keyboard editing from [#344](https://github.com/su
 | Double-click on a note | Deletes it (Select tool; › Double-click) |
 | Click, Shift+click, Ctrl+click | Selects a note, adds or takes it out of the selection (a note not selected is selected as the button goes down; a selected note keeps the selection until the click ends, so it can be dragged) |
 | Drag from an empty spot | Selects the notes in the rectangle |
-| Drag a note | Moves the selection (time snapped by grid steps; a grabbed note off the grid moves freely to the first grid line, then snaps to a line or to its own offset from the grid, whichever is nearer, so it can be put back on the grid; pitch by semitones; folded, each note by the same number of shown rows from its own key, so none lands on a hidden key) |
+| Drag a note | Moves the selection (time snapped by grid steps; a grabbed note off the grid moves freely to the first grid line, then snaps to a line or to its own offset from the grid, whichever is nearer, so it can be put back on the grid; pitch by semitones; folded, each note by the same number of shown rows from its own key — or from the nearest shown key in the move's direction for a hidden note — so none lands on a hidden key if a target exists) |
 | Drag a note's right edge | Changes the selection's length (the grabbed end snaps as a move does: magnetically when it is off the grid) |
 | Drag a note's left edge | Moves the selection's starts, keeping their ends |
 | Ctrl+drag a note (Cmd on macOS) | Copies the selection to where it is let go (folded, each copy by the same number of shown rows from its note's key, as a move); Ctrl pressed or let go during a drag switches between moving and copying |
@@ -1432,7 +1442,7 @@ Built (the first version, and keyboard editing from [#344](https://github.com/su
 | Ctrl+U | Quantises the selected notes, or every note, with the last settings |
 | Ctrl+A, Escape | Selects every note, clears the selection |
 | Left, Right | Moves the selection one grid step earlier, later |
-| Up, Down; Shift+Up, Shift+Down | Moves the selection a semitone (folded, each note to the next row shown, so it stays in the scale: `note.move` with `keys`); an octave |
+| Up, Down; Shift+Up, Shift+Down | Moves the selection a semitone (folded, each note to the next row shown, so it stays in the scale: `note.move` with `keys`; a hidden note with no row in that direction stays put and is left out of `notes` and `keys`); an octave |
 | Shift+Left, Shift+Right | Takes the selection's ends to the previous, the next grid line; with stacked notes off, never past the next selected note of the key (› Resizing) |
 | Alt+Left, Alt+Right; Alt+Shift+Left, Alt+Shift+Right | Moves the selection, or changes its length, by a 1/128 note, off the grid (› Moving, › Resizing) |
 | Ctrl+Right, Ctrl+Left | Each selected key's selection goes to its next, previous note; the notes stay (› Selecting from the keyboard) |

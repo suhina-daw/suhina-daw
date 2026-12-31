@@ -361,6 +361,55 @@ fn a_fold_maps_heights_to_the_shown_keys_and_back() {
     assert_eq!(layout.key_at(24.0 + 67.0 * 10.0 + 1.0), Some(60));
 }
 
+/// Folded rows never put a note on a hidden key: a hidden note steps to the nearest shown key in
+/// its direction, or stays put; on the arrow keys a hidden note with no target is skipped from
+/// both `notes` and `keys`, while the shown notes still move.
+#[test]
+fn folded_moves_keep_hidden_notes_off_hidden_keys() {
+    let rows = KeyRows::only(|k| [36, 38, 60].contains(&k));
+    assert_eq!(rows.semitones(37, 1), 1, "a hidden key between shown ones goes up to the next shown");
+    assert_eq!(rows.semitones(37, -1), -1, "and down to the previous shown");
+    assert_eq!(rows.semitones(37, 2), 23, "two rows go past the nearest shown key to the next");
+    assert_eq!(rows.semitones(61, 1), 0, "nothing shown above leaves the hidden note put");
+    assert_eq!(rows.semitones(35, -1), 0, "nothing shown below leaves the hidden note put");
+    let all = KeyRows::only(|k| [60, 38, 36].contains(&k));
+    assert_eq!(edits::moved_key(&all, 37, 1, Some(1)), 38);
+    assert_eq!(edits::moved_key(&all, 37, 1, Some(-1)), 36);
+    assert_eq!(edits::moved_key(&all, 61, 1, Some(1)), 61, "a drag may leave a hidden note without a target");
+
+    let mut kit = drum_kit_project(vec![note(0.0, 1.0, 36), note(0.0, 1.0, 38)]);
+    kit.channels[0].devices[0].as_group_mut().unwrap().branches[36].devices.clear();
+    let clip_id = kit.arrangement.lanes[0].clips[0].id;
+    let clip = arrangement_clip(&kit, TrackId(1), clip_id).unwrap();
+    let rows = scale_view::rows(&clip, Fold::Off);
+    assert!(!rows.shows(36), "the cleared pad's key is hidden");
+    assert!(rows.shows(38) && rows.shows(60));
+    let mut state = focused_on(&clip);
+    state.selected = BTreeSet::from([0, 1]);
+    state.audition = true;
+    let up = state.key_action("pianoRoll.up", &clip, 0.0, None).expect("the notes move");
+    assert_eq!(up.params["notes"], json!([0, 1]));
+    assert_eq!(up.params["keys"], json!([38, 60]), "36 to 38 and 38 to 60");
+    assert_eq!(state.audition_pending, [38, 60]);
+
+    // A hidden note above every shown key has no target upward: it is skipped from both lists,
+    // and the shown note alone moves.
+    let kit = drum_kit_project(vec![note(0.0, 1.0, 70), note(0.0, 1.0, 38)]);
+    let clip_id = kit.arrangement.lanes[0].clips[0].id;
+    let clip = arrangement_clip(&kit, TrackId(1), clip_id).unwrap();
+    let rows = scale_view::rows(&clip, Fold::Off);
+    assert!(!rows.shows(70) && rows.shows(38) && rows.shows(60));
+    let mut state = focused_on(&clip);
+    state.selected = BTreeSet::from([0, 1]);
+    state.audition = true;
+    let up = state.key_action("pianoRoll.up", &clip, 0.0, None).expect("the shown note moves");
+    assert_eq!(up.params["notes"], json!([1]), "the skipped hidden note is left out of notes");
+    assert_eq!(up.params["keys"], json!([60]), "keys pairs one-to-one with notes");
+    assert_eq!(state.audition_pending, [60]);
+    state.selected = BTreeSet::from([0]);
+    assert!(state.key_action("pianoRoll.up", &clip, 0.0, None).is_none(), "nothing to move for a lone hidden note");
+}
+
 /// Folded to the scale, Up and Down take each selected note to the next key the rows show, so
 /// a note never lands on a key the fold hides; unfolded they go a semitone.
 #[test]

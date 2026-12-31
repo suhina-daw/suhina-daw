@@ -235,9 +235,9 @@ device preset menu.
 
 A sample dragged from the browser, the sample map or the operating system onto a pad:
 
-- Before release, the pad under the pointer that can receive the sample is outlined in the drop
-  target color with a tinted wash, distinct from the selected and sounding pad; moving to
-  another pad moves the highlight, and leaving, cancelling or releasing clears it.
+- For a top-level kit, before release, the pad under the pointer that can receive the sample is
+  outlined in the drop target color with a tinted wash, distinct from the selected and sounding
+  pad; moving to another pad moves the highlight, and leaving, cancelling or releasing clears it.
 - loads into a Sampler first on the pad through `pad.loadSample`, in one undo step, or
 - onto an empty pad, adds a Sampler at the pad's first place and loads the sample into it in the
   same `pad.loadSample` command, still one undo step.
@@ -249,7 +249,8 @@ A sample dragged from the browser, the sample map or the operating system onto a
 
 A pad whose first instrument after any leading MIDI effects is not a Sampler is left alone; its own instrument and effects are
 edited in its chain. A drum kit inside another group is filled from the Sampler panel its pad
-shows, because the pad drop addresses a kit on the track.
+shows, because the pad drop addresses a kit on the track; its pad grid neither registers drop
+targets nor highlights during a sample drag.
 
 **Mixer** in the panel's header opens the pad mixer and the kit's returns beside the pads, each a
 column within the panel's height, which makes the panel wider and never taller. In the stacked
@@ -396,9 +397,11 @@ confirm its original key is heard.
   display that identity in `record.state`, survive a pad move, and never commit into an unrelated
   or removed device.
 - UI: the pad grid shows the first bank and scrolls; a partially clipped pad is not a drop target;
-  a sample dragged over a pad that can take it is highlighted before release, moves to the pad
-  under the pointer, clears on leaving, cancelling and dropping, and the highlighted pad receives
-  the sample on an empty pad and when replacing a sound; the piano roll on a drum kit track shows
+  a sample dragged over a top-level pad that can take it is highlighted before release, moves to
+  the pad under the pointer, clears on leaving, cancelling and dropping, and the highlighted pad
+  receives the sample on an empty pad and when replacing a sound (a kit inside another group
+  highlights neither its pads nor drops there, taking samples on its shown Sampler panel); the
+  piano roll on a drum kit track shows
   only populated pads, named by their current sound, tied to their trigger keys across gaps and
   banks, updates a replaced sample's name, removes and restores rows on clear and Undo, and keeps
   notes on hidden rows intact; pad drags move chains with one undo and cross banks by hovering a
