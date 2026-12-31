@@ -1560,6 +1560,44 @@ fn the_duplicate_key_duplicates_a_device_picked_by_its_panel_or_a_control_on_it(
     }
 }
 
+/// The kit's mixer opens beside the pads. Its controls, returns and macro row fit inside
+/// the same device panel through every change of state.
+#[test]
+fn a_drum_kit_never_moves_the_detail_area() {
+    use super::detail_height::{assert_stays, run, two_tracks, widget};
+    use suhina_engine::model::MAX_RETURNS;
+    use suhina_ui::detail::detail_view::DeviceAt;
+
+    let (mut harness, resting) = two_tracks();
+    let kit = DeviceAt::at(0);
+    run(&mut harness, "device.addDrumKit", json!({ "track": 2 }));
+    run(&mut harness, "device.add", json!({ "track": 2, "position": "0/0/0", "id": "fm-synth" }));
+    let closed = assert_stays(&mut harness, resting, "a drum kit");
+    widget(&harness, ("drum-mixer-toggle", 2_u32, &kit)).click();
+    let open = assert_stays(&mut harness, resting, "its open mixer");
+    assert_eq!(open.height(), closed.height());
+    assert!(open.width() > closed.width(), "the mixer opens beside the pads");
+    for _ in 0..MAX_RETURNS {
+        run(&mut harness, "pad.addReturn", json!({ "track": 2, "device": 0 }));
+    }
+    assert_stays(&mut harness, resting, "all the kit's returns");
+    let map = json!({ "track": 2, "device": 0, "macro": 1, "target": "0/0", "param": "volume" });
+    run(&mut harness, "macro.map", map);
+    let panel = assert_stays(&mut harness, resting, "a kit's macros");
+    let knob = widget(&harness, ("group-macro", 2_u32, &kit, 0_usize)).rect();
+    assert!(panel.contains_rect(knob), "the macro row fits");
+    widget(&harness, ("drum-mixer-empty-toggle", 2_u32, &kit)).click();
+    let panel = assert_stays(&mut harness, resting, "every pad in the mixer");
+    for (control, index) in [("drum-pad", 15), ("mixer-pad", 0), ("return-remove", MAX_RETURNS - 1)] {
+        let rect = widget(&harness, (control, 2_u32, &kit, index)).rect();
+        assert!(panel.contains_rect(rect), "{control} {index}: {rect:?} is cut off by the panel {panel:?}");
+    }
+    run(&mut harness, "pad.beginSampleReplace", json!({ "track": 2, "device": 0, "pad": 1 }));
+    let panel = assert_stays(&mut harness, resting, "a sample replacement on a kit");
+    let accept = widget(&harness, ("replace-accept", 2_u32, &kit)).rect();
+    assert!(panel.contains_rect(accept), "the sample replacement bar fits");
+}
+
 #[test]
 fn a_drum_kit_shows_a_pad_grid_and_a_click_picks_its_chain() {
     let dir = std::env::temp_dir().join(format!("suhina-ui-kit-preset-{}", std::process::id()));

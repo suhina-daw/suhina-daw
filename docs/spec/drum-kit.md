@@ -398,7 +398,7 @@ confirm its original key is heard.
   ranges, unassigned keys, track input routing, rapid notes and switches off without changing the
   selection; the pad menu edits the trigger note and velocity range, Alt-drag layers pads, layered
   pads show their layer count, MIDI effects do not hide a pad's sound, and Clear pad removes the
-  chain; the detail area stays where it was when a kit's track is picked, its mixer opened, returns
-  added and a macro mapped (`crates/ui/tests/window/detail_height.rs`, which holds every built-in
-  device to one height and changes only with a maintainer's approval); a pad's play button sounds it without picking it.
+  chain. The kit test in `crates/ui/tests/window/detail.rs` checks that the mixer, returns, macros
+  and sample replacement bar fit the panel. It uses the same height check as every built-in
+  device in `crates/ui/tests/window/detail_height.rs`. A pad's play button sounds it without picking it.
 - Pad-controller hardware check: the manual MIDI controller steps above.
