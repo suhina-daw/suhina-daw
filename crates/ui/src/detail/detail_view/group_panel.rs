@@ -1532,7 +1532,7 @@ fn drum_pads(
                 crate::kit::menu::separator(ui);
                 crate::kit::menu::submenu(ui, "Choke group", branch.choke != 0, |ui| {
                     for choke in 0..=suhina_engine::model::MAX_CHOKE_GROUP {
-                        let label = if choke == 0 { "Off".to_string() } else { format!("Group {choke}") };
+                        let label = if choke == 0 { "No pad group".to_string() } else { format!("Group {choke}") };
                         if crate::kit::menu::item(ui, &label, branch.choke == choke).clicked() {
                             actions.push(Action::new(
                                 "pad.setChoke",

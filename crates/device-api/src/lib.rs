@@ -833,8 +833,9 @@ pub trait SampleSource {
 ///
 /// `new`-style constructors, [`prepare`](Self::prepare) and dropping run off the audio thread
 /// and may allocate. [`reset`](Self::reset), [`set_param`](Self::set_param),
-/// [`param`](Self::param) and [`process`](Self::process) run on the audio thread: they never
-/// allocate, free, lock, block, log or do I/O, and never panic, whatever values they get.
+/// [`param`](Self::param), [`choke_group`](Self::choke_group) and [`process`](Self::process) run
+/// on the audio thread: they never allocate, free, lock, block, log or do I/O, and never panic,
+/// whatever values they get.
 pub trait Device: Send {
     /// Whether this MIDI effect preserves identified occurrences for every transformation.
     /// False selects ordinary-note compatibility for its entire input chain.
@@ -998,6 +999,16 @@ pub trait Device: Send {
 
     /// Delay the device adds, in frames, for the host to compensate.
     fn latency(&self) -> u32 {
+        0
+    }
+
+    /// The choke group this instrument's notes belong to, `0` for none (1 to 16): a device group
+    /// routes an all-notes-off to the branches of a group that matches before a note-on in it,
+    /// as a drum kit pad's own choke group does. A branch's own choke group, when set, takes
+    /// precedence over its instrument's. Ignored for effects and MIDI effects. Read on the audio
+    /// thread at the start of a group's block: it never allocates, frees, locks, blocks, logs or
+    /// panics, and returns a value no greater than 16 (checked by the conformance suite).
+    fn choke_group(&self) -> u8 {
         0
     }
 

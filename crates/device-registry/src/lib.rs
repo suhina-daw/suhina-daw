@@ -80,7 +80,7 @@ enum LayoutSource {
 }
 
 /// The built-in effects, instruments and MIDI effects, in the order a device browser lists them.
-pub const ENTRIES: [Entry; 26] = [
+pub const ENTRIES: [Entry; 27] = [
     Entry {
         info: &suhina_device_instrument::INFO,
         make: |rate| boxed(suhina_device_instrument::Instrument::with_rate(rate)),
@@ -127,6 +127,12 @@ pub const ENTRIES: [Entry; 26] = [
         info: &suhina_device_sampler::INFO,
         make: |rate| boxed(suhina_device_sampler::Sampler::with_rate(rate)),
         layout: LayoutSource::Rust(suhina_device_sampler::layout),
+        file: None,
+    },
+    Entry {
+        info: &suhina_device_drum_synth::INFO,
+        make: |rate| boxed(suhina_device_drum_synth::DrumSynth::with_rate(rate)),
+        layout: LayoutSource::Rust(suhina_device_drum_synth::layout),
         file: None,
     },
     Entry {

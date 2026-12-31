@@ -97,10 +97,14 @@ comes in as it (otherwise as a placeholder):
 | Simpler, Sampler | sampler ([spec](sampler.md)) | own | DSP done; import done for Simpler and a Sampler with one sample ([`als-format.md`](als-format.md) › Simpler and Sampler); several samples wait for zones (#739) |
 | Audio Effect Rack, Instrument Rack | device group ([spec](device-groups.md)) | | import done: chains as branches with volume, pan, mute and solo, their devices read like a track's, macro names and positions ([`als-format.md`](als-format.md) › Audio Effect Rack and Instrument Rack); macro mappings and an Instrument Rack's key and velocity zones not yet |
 | Drum Rack | drum kit ([spec](drum-kit.md)) | own | device done (#392); the mapping is #101 |
+| DS Kick, DS Snare, DS HH, DS Clap, DS Tom, DS Cymbal (Max for Live) | drum synth ([spec](drum-synth.md)), with Voice Kick, Snare, Hi-hat, Clap, Tom or Cymbal | own | DSP done; import waits for corpus series 8 and the Drum Rack import (#101) |
 | Collision, Tension, Electric | physical-modelling synth | Mutable Instruments Rings and Elements (MIT) | planned |
 
 ## Devices Suhina cannot run
 
-Max for Live devices are planned to come in as placeholders that keep their parameters, with the
-device's own files copied along with the project, so a set opened in Suhina and saved again still
-has them.
+Max for Live devices come in today as placeholders that keep only their type, name and on/off
+state. Keeping their parameters and copying the device's own files along with the project is
+planned, so a set opened in Suhina and saved again still has them. The six DS drum synths above
+will map to drum synth once corpus series 8 records how a set stores their parameters and the
+drum kit import (#101) places them on pads; the rest of the Max for Live family stays a
+placeholder unless a Suhina counterpart is decided.

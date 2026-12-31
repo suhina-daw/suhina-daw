@@ -408,6 +408,7 @@ fn search_finds_built_in_devices_by_category() {
             "Sampler",
             "Drum Kit",
             "FM Synth",
+            "Drum Synth",
             "Subtractive",
             "Cello (experimental)",
             "Viola (experimental)",
@@ -416,9 +417,9 @@ fn search_finds_built_in_devices_by_category() {
             "Double Bass (experimental)"
         ]
     );
-    assert_eq!(instruments["items"][4]["item"], "device:cello");
-    assert_eq!(instruments["items"][5]["item"], "device:viola");
-    assert_eq!(instruments["items"][6]["item"], "device:violin");
+    assert_eq!(instruments["items"][5]["item"], "device:cello");
+    assert_eq!(instruments["items"][6]["item"], "device:viola");
+    assert_eq!(instruments["items"][7]["item"], "device:violin");
     let kits = run(&mut p, "library.search", json!({ "text": "Drum Kit" })).unwrap();
     assert!(kits["items"].as_array().unwrap().iter().any(|item| item["item"] == "device:drum-kit"), "{kits}");
     let info = run(&mut p, "library.info", json!({ "item": "device:drum-kit" })).unwrap();

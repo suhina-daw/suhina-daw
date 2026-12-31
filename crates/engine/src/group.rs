@@ -124,13 +124,17 @@ pub(crate) struct Zone {
     key_high: u8,
     velocity_low: u8,
     velocity_high: u8,
+    /// The effective choke group: `own_choke` when set, otherwise the branch instrument's
+    /// declared group (`Device::choke_group`).
     choke: u8,
+    /// The branch's own choke group from the project; 0 lets the instrument supply its group.
+    own_choke: u8,
     out_note: Option<u8>,
 }
 
 impl Zone {
     const FULL: Self =
-        Self { key_low: 0, key_high: 127, velocity_low: 1, velocity_high: 127, choke: 0, out_note: None };
+        Self { key_low: 0, key_high: 127, velocity_low: 1, velocity_high: 127, choke: 0, own_choke: 0, out_note: None };
 
     pub(crate) fn of(branch: &suhina_model::Branch) -> Self {
         Self {
@@ -139,6 +143,7 @@ impl Zone {
             velocity_low: branch.velocity_low,
             velocity_high: branch.velocity_high,
             choke: branch.choke,
+            own_choke: branch.choke,
             out_note: branch.out_note,
         }
     }
@@ -190,6 +195,33 @@ impl HeldOut {
     fn clear(&mut self) {
         self.len = 0;
     }
+}
+
+/// The choke group the branch's instrument declares, or 0 when it has none. The first
+/// instrument among a branch's devices supplies the group; a nested instrument group (such as
+/// a layered pad's `Layers` group) supplies the first group declared by its branches in order.
+/// A nested drum kit keeps its pads' choke groups inside the kit and declares none.
+fn instrument_choke_group(slots: &[DeviceSlot]) -> u8 {
+    for slot in slots {
+        match slot {
+            DeviceSlot::Device(device) if device.info().role == Role::Instrument => {
+                return device.choke_group().min(suhina_model::MAX_CHOKE_GROUP);
+            }
+            DeviceSlot::Group(group) if group.drum_kit => return 0,
+            DeviceSlot::Group(group) if group.instrument => {
+                return group
+                    .branches
+                    .iter()
+                    .find_map(|branch| {
+                        let choke = instrument_choke_group(&branch.slots);
+                        (choke != 0).then_some(choke)
+                    })
+                    .unwrap_or(0);
+            }
+            _ => {}
+        }
+    }
+    0
 }
 
 /// Fills `out` with the events `zone` hears: note-ons only when it plays them, mapped to the
@@ -514,8 +546,7 @@ impl SlotFactory<'_> {
         let mut active = Vec::new();
         let mut zones = Vec::with_capacity(group.branches.len());
         for (b, branch) in group.branches.iter().enumerate().take(suhina_model::MAX_DRUM_PADS) {
-            let zone = Zone::of(branch);
-            zones.push(zone);
+            let mut zone = Zone::of(branch);
             let runs = !group.drum_kit || drum_pad_active(branch);
             let mut run = BranchRun {
                 slots: Vec::new(),
@@ -581,6 +612,14 @@ impl SlotFactory<'_> {
                 }
             }
             run.identity = identity.join(",");
+            // A pad or branch without a choke group of its own joins the group its instrument
+            // declares (the Hi-hat's Choke Group), so Drum Synth instances on different pads
+            // choke one another.
+            if zone.own_choke == 0 {
+                zone.choke = instrument_choke_group(&run.slots);
+            }
+            run.zone = zone;
+            zones.push(zone);
             let (left, right) = run.mix.heard_gains(any_solo);
             (run.left.value, run.left.target, run.right.value, run.right.target) = (left, left, right, right);
             ids.push(run.identity.clone());
@@ -1172,6 +1211,13 @@ impl GroupSlot {
         }
         self.returns_started = false;
         let Self { branches, active, zones, processed, midi_scratch, dry, dry_delay, .. } = self;
+        // Refresh the instrument-declared choke groups so a Voice or Choke Group change takes
+        // effect without rebuilding the graph.
+        for (branch, zone) in branches.iter().zip(zones.iter_mut()) {
+            if zone.own_choke == 0 {
+                zone.choke = instrument_choke_group(&branch.slots);
+            }
+        }
         let Some(input) = buffer.get(from * 2..to * 2) else { return };
         let Some(dry) = dry.get_mut(from * 2..to * 2) else { return };
         dry.copy_from_slice(input);
