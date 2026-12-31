@@ -784,6 +784,44 @@ pub(crate) fn visit_readouts(
     }
 }
 
+/// Hands `visit` the active sample read heads of each device among `slots` and inside their
+/// groups, with the device's path key from `parent`. Never allocates.
+pub(crate) fn visit_sample_positions(
+    slots: &[DeviceSlot],
+    positions: &[usize],
+    parent: u64,
+    visit: &mut dyn FnMut(u64, [Option<f32>; 32]),
+) {
+    for (slot, &position) in slots.iter().zip(positions) {
+        let path = crate::meters::readout_step(parent, position);
+        match slot {
+            DeviceSlot::Device(device) => {
+                let Some(positions) = device.samples_ref().map(|source| source.sample_positions()) else { continue };
+                if positions.iter().any(Option::is_some) {
+                    visit(path, positions);
+                }
+            }
+            DeviceSlot::Group(group) => {
+                for (index, branch) in group.branches.iter().enumerate() {
+                    if branch.slots.is_empty() {
+                        continue;
+                    }
+                    let branch_path = crate::meters::readout_step(path, index);
+                    visit_sample_positions(&branch.slots, &branch.positions, branch_path, visit);
+                }
+                for (index, ret) in group.returns.iter().enumerate() {
+                    if ret.run.slots.is_empty() {
+                        continue;
+                    }
+                    let ret_path = crate::meters::readout_step(path, suhina_model::MAX_DRUM_PADS + index);
+                    visit_sample_positions(&ret.run.slots, &ret.run.positions, ret_path, visit);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// What a branch's gains follow.
 #[derive(Debug, Clone, Copy)]
 struct BranchMix {

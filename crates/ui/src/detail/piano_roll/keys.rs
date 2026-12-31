@@ -318,7 +318,7 @@ pub(super) fn draw_keys(painter: &egui::Painter, layout: &Layout, clip: &PianoCl
         hover: if selecting { None } else { state.hover_key() },
         ranges: state.key_live.into_iter().collect(),
     };
-    let folded = layout.rows.folded();
+    let folded = layout.rows.folded() || clip.drum_rows.is_some();
     let (white_gradient, black_gradient) = (has_gradient("piano-key"), has_gradient("piano-key-black"));
     let black_right = layout.keys.left() + (layout.keys.width() * BLACK_KEY_SHARE).round();
     let edge = (layout.keys.width() * BLACK_KEY_SHARE).round() / layout.keys.width().max(1.0);
@@ -380,12 +380,17 @@ pub(super) fn draw_keys(painter: &egui::Painter, layout: &Layout, clip: &PianoCl
             }
         }
         scale_view::key_mark(&key_painter, clip.scale.filter(|_| state.highlight_scale), key, row, colors.scale);
-        if named(key, state.key_names, folded, layout.key_height) {
+        let label = clip
+            .drum_row_label(key)
+            .filter(|_| layout.key_height >= LEAST_NAMED_ROW)
+            .map(str::to_owned)
+            .or_else(|| named(key, state.key_names, folded, layout.key_height).then(|| key_name(key)));
+        if let Some(label) = label {
             let right = if black && !folded { black_right - BLACK_NAME_INSET } else { row.right() - NAME_INSET };
             key_painter.text(
                 Pos2::new(right, row.center().y),
                 Align2::RIGHT_CENTER,
-                key_name(key),
+                &label,
                 theme::mono_font(theme::TEXT_TINY),
                 states.text(key),
             );
@@ -414,7 +419,7 @@ pub(super) fn draw_keys(painter: &egui::Painter, layout: &Layout, clip: &PianoCl
 }
 
 /// The scale strip: the octaves' names, and the name of the row under the pointer at its row.
-pub(super) fn draw_strip(ui: &Ui, layout: &Layout, state: &PianoRollState) {
+pub(super) fn draw_strip(ui: &Ui, layout: &Layout, clip: &PianoClip, state: &PianoRollState) {
     let strip = layout.strip;
     if strip.width() < 1.0 {
         return;
@@ -436,13 +441,15 @@ pub(super) fn draw_strip(ui: &Ui, layout: &Layout, state: &PianoRollState) {
     }
     if let Some(key) = pointer.filter(|k| layout.rows.shows(*k)) {
         let center = Pos2::new(strip.center().x, layout.y_of(key) + layout.key_height / 2.0);
-        let chip = Rect::from_center_size(center, POINTER_NAME);
         // `piano-scale-strip[kind="pointer"]`: its `background-color` and `color`, so the chip
         // stands out on a strip a theme colors.
         let own = crate::kit::element::PIANO_SCALE_STRIP.attribute("kind", "pointer").look();
-        painter.rect_filled(chip, 1.0, own.background());
-        let name = key_name(key);
+        let name = clip.drum_row_label(key).map(str::to_owned).unwrap_or_else(|| key_name(key));
         let ink = own.color();
+        let galley = painter.layout_no_wrap(name.clone(), font.clone(), ink);
+        let width = (galley.size().x + 8.0).max(POINTER_NAME.x).min(strip.width());
+        let chip = Rect::from_center_size(center, Vec2::new(width, POINTER_NAME.y));
+        painter.rect_filled(chip, 1.0, own.background());
         painter.text(center, Align2::CENTER_CENTER, &name, font, ink);
         let response = ui.interact(chip.intersect(strip), Id::unique("piano-roll-pointer-key"), Sense::hover());
         response.widget_info(|| {

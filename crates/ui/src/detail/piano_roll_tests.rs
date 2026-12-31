@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::detail::piano_roll_grid::{GridMode, Width};
+use suhina_engine::model::{Branch, Clip, ContentId, Device, DeviceKind, DeviceParam};
 
 fn note(time: f64, duration: f64, key: u8) -> Note {
     Note {
@@ -273,6 +274,7 @@ fn clip(notes: Vec<Note>) -> PianoClip {
         shape: ClipShape { offset: 0.0, length: 8.0, loop_range: None, room: None },
         ghosts: Ghosts::default(),
         scale: None,
+        drum_rows: None,
         others_first: None,
         swings: false,
     }
@@ -357,6 +359,55 @@ fn a_fold_maps_heights_to_the_shown_keys_and_back() {
     let layout = folded_layout(KeyRows::default());
     assert_eq!(layout.y_of(127), 24.0);
     assert_eq!(layout.key_at(24.0 + 67.0 * 10.0 + 1.0), Some(60));
+}
+
+/// Folded rows never put a note on a hidden key: a hidden note steps to the nearest shown key in
+/// its direction, or stays put; on the arrow keys a hidden note with no target is skipped from
+/// both `notes` and `keys`, while the shown notes still move.
+#[test]
+fn folded_moves_keep_hidden_notes_off_hidden_keys() {
+    let rows = KeyRows::only(|k| [36, 38, 60].contains(&k));
+    assert_eq!(rows.semitones(37, 1), 1, "a hidden key between shown ones goes up to the next shown");
+    assert_eq!(rows.semitones(37, -1), -1, "and down to the previous shown");
+    assert_eq!(rows.semitones(37, 2), 23, "two rows go past the nearest shown key to the next");
+    assert_eq!(rows.semitones(61, 1), 0, "nothing shown above leaves the hidden note put");
+    assert_eq!(rows.semitones(35, -1), 0, "nothing shown below leaves the hidden note put");
+    let all = KeyRows::only(|k| [60, 38, 36].contains(&k));
+    assert_eq!(edits::moved_key(&all, 37, 1, Some(1)), 38);
+    assert_eq!(edits::moved_key(&all, 37, 1, Some(-1)), 36);
+    assert_eq!(edits::moved_key(&all, 61, 1, Some(1)), 61, "a drag may leave a hidden note without a target");
+
+    let mut kit = drum_kit_project(vec![note(0.0, 1.0, 36), note(0.0, 1.0, 38)]);
+    kit.channels[0].devices[0].as_group_mut().unwrap().branches[36].devices.clear();
+    let clip_id = kit.arrangement.lanes[0].clips[0].id;
+    let clip = arrangement_clip(&kit, TrackId(1), clip_id).unwrap();
+    let rows = scale_view::rows(&clip, Fold::Off);
+    assert!(!rows.shows(36), "the cleared pad's key is hidden");
+    assert!(rows.shows(38) && rows.shows(60));
+    let mut state = focused_on(&clip);
+    state.selected = BTreeSet::from([0, 1]);
+    state.audition = true;
+    let up = state.key_action("pianoRoll.up", &clip, 0.0, None).expect("the notes move");
+    assert_eq!(up.params["notes"], json!([0, 1]));
+    assert_eq!(up.params["keys"], json!([38, 60]), "36 to 38 and 38 to 60");
+    assert_eq!(state.audition_pending, [38, 60]);
+
+    // A hidden note above every shown key has no target upward: it is skipped from both lists,
+    // and the shown note alone moves.
+    let kit = drum_kit_project(vec![note(0.0, 1.0, 70), note(0.0, 1.0, 38)]);
+    let clip_id = kit.arrangement.lanes[0].clips[0].id;
+    let clip = arrangement_clip(&kit, TrackId(1), clip_id).unwrap();
+    let rows = scale_view::rows(&clip, Fold::Off);
+    assert!(!rows.shows(70) && rows.shows(38) && rows.shows(60));
+    let mut state = focused_on(&clip);
+    state.selected = BTreeSet::from([0, 1]);
+    state.audition = true;
+    let up = state.key_action("pianoRoll.up", &clip, 0.0, None).expect("the shown note moves");
+    assert_eq!(up.params["notes"], json!([1]), "the skipped hidden note is left out of notes");
+    assert_eq!(up.params["keys"], json!([60]), "keys pairs one-to-one with notes");
+    assert_eq!(state.audition_pending, [60]);
+    state.selected = BTreeSet::from([0]);
+    assert!(state.key_action("pianoRoll.up", &clip, 0.0, None).is_none(), "nothing to move for a lone hidden note");
 }
 
 /// Folded to the scale, Up and Down take each selected note to the next key the rows show, so
@@ -1629,4 +1680,75 @@ pub(super) fn clip_with(notes: Vec<Note>) -> PianoClip {
 /// The whole keyboard laid out as [`folded_layout`] does, for the MPE tests.
 pub(super) fn layout_for(_clip: &PianoClip, _state: &PianoRollState) -> Layout {
     folded_layout(KeyRows::default())
+}
+
+/// A project whose Drums track holds a drum kit with sampled pads on C1 and D1 and an FM Synth
+/// on C4, all other pads untouched silent Samplers; one empty arrangement clip.
+fn drum_kit_project(notes: Vec<Note>) -> Project {
+    let mut project = suhina_test_support::ProjectBuilder::new()
+        .midi_track(1, "Drums")
+        .notes(1, "Drums", 4.0, notes)
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .build();
+    let fresh = |key: u8| {
+        let mut sampler = Device::new("Sampler", DeviceKind::Builtin("sampler".into()));
+        sampler.params = vec![DeviceParam::new("root", f64::from(key)), DeviceParam::new("playback", 1.0)];
+        sampler
+    };
+    let mut pads: Vec<Branch> = (0..128)
+        .map(|i| Branch { devices: vec![fresh(i as u8)], ..Branch::pad(format!("Pad {}", i + 1), i as u8) })
+        .collect();
+    let mut kick = fresh(36);
+    kick.set_sample_file("Kick.wav");
+    pads[36].devices[0] = kick;
+    let mut snare = fresh(38);
+    snare.set_sample_file("Snare.wav");
+    pads[38].devices[0] = snare;
+    pads[60].devices = vec![Device::new("FM Synth", DeviceKind::Builtin("fm-synth".into()))];
+    project.channels[0].devices.push(Device::drum_kit("Kit", pads));
+    project.assign_ids().unwrap();
+    project
+}
+
+#[test]
+fn a_drum_kit_clip_shows_only_populated_pad_rows_named_by_their_sounds() {
+    let project = drum_kit_project(Vec::new());
+    let clip_id = project.arrangement.lanes[0].clips[0].id;
+    let clip = arrangement_clip(&project, TrackId(1), clip_id).unwrap();
+    assert_eq!(
+        clip.drum_rows.as_ref().map(|rows| rows.iter().map(|(key, name)| (*key, name.as_str())).collect::<Vec<_>>()),
+        Some(vec![(36, "Kick"), (38, "Snare"), (60, "FM Synth")]),
+    );
+    let rows = scale_view::rows(&clip, Fold::Off);
+    assert_eq!(rows.len(), 3);
+    assert_eq!((0..3).map(|row| rows.key_of(row)).collect::<Vec<_>>(), [Some(60), Some(38), Some(36)]);
+    assert_eq!(rows.row_of(37), None, "a gap between populated pads has no row");
+    assert_eq!(rows.semitones(36, 1), 2, "moving up a row crosses the gap to D1");
+    assert_eq!(rows.semitones(38, 1), 22);
+    // A regular track keeps the 128-key keyboard.
+    let plain = suhina_test_support::ProjectBuilder::new()
+        .midi_track(1, "Keys")
+        .notes(1, "Keys", 4.0, Vec::new())
+        .clip(1, suhina_engine::model::Clip::new(suhina_engine::model::ContentId(1), 0.0, 4.0))
+        .build();
+    let plain_id = plain.arrangement.lanes[0].clips[0].id;
+    let plain_clip = arrangement_clip(&plain, TrackId(1), plain_id).unwrap();
+    assert!(plain_clip.drum_rows.is_none());
+    assert_eq!(scale_view::rows(&plain_clip, Fold::Off).len(), 128);
+
+    // Replacing a sample changes the row's name; clearing a pad hides its row and keeps its notes
+    // in the clip, and Undo brings the row back.
+    let mut project = drum_kit_project(vec![note(0.0, 0.5, 36)]);
+    let clip_id = project.arrangement.lanes[0].clips[0].id;
+    let mut kick = Device::new("Sampler", DeviceKind::Builtin("sampler".into()));
+    kick.set_sample_file("Punch.wav");
+    project.channels[0].devices[0].as_group_mut().unwrap().branches[36].devices[0] = kick;
+    let replaced = arrangement_clip(&project, TrackId(1), clip_id).unwrap();
+    assert_eq!(replaced.drum_row_label(36), Some("Punch"));
+    project.channels[0].devices[0].as_group_mut().unwrap().branches[36].devices.clear();
+    let cleared = arrangement_clip(&project, TrackId(1), clip_id).unwrap();
+    assert_eq!(cleared.drum_row_label(36), None);
+    assert_eq!(scale_view::rows(&cleared, Fold::Off).len(), 2);
+    assert_eq!(cleared.notes.len(), 1, "the note on the hidden row stays in the clip");
+    assert_eq!(scale_view::rows(&cleared, Fold::Off).row_of(36), None);
 }

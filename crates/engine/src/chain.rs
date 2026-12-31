@@ -545,14 +545,10 @@ impl Chain {
         crate::group::visit_readouts(&self.slots, &self.positions, crate::meters::READOUT_PATH, visit);
     }
 
-    pub(crate) fn sample_positions(&self) -> Option<(usize, [Option<f32>; 32])> {
-        self.slots.iter().zip(&self.positions).find_map(|(slot, &position)| match slot {
-            DeviceSlot::Device(device) => {
-                let positions = device.samples_ref()?.sample_positions();
-                positions.iter().any(Option::is_some).then_some((position, positions))
-            }
-            _ => None,
-        })
+    /// Hands `visit` the active sample read heads of every sample device, inside groups too,
+    /// with the device's path key from `crate::meters::READOUT_PATH`. Never allocates.
+    pub(crate) fn visit_sample_positions(&self, visit: &mut dyn FnMut(u64, [Option<f32>; 32])) {
+        crate::group::visit_sample_positions(&self.slots, &self.positions, crate::meters::READOUT_PATH, visit);
     }
 
     /// The chain for `track` at `sample_rate`, or `None` when its channel holds no device

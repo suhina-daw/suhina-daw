@@ -824,21 +824,33 @@ impl PianoRollState {
                 if crate::detail::piano_roll_scale::rows(clip, self.fold_for(clip)).folded() =>
             {
                 // Folded, each note steps to the next row shown (a key of the scale, or one with
-                // notes), so a move never lands on a key the fold hides.
+                // notes), so a move never lands on a key the fold hides. A note on a hidden key
+                // with no shown row in that direction stays put and is left out of the command,
+                // while the shown notes move.
                 let rows = crate::detail::piano_roll_scale::rows(clip, self.fold_for(clip));
                 let up = if action == "pianoRoll.up" { 1 } else { -1 };
+                let mut notes = Vec::with_capacity(acting.len());
                 let mut keys = Vec::with_capacity(acting.len());
                 for &index in &acting {
                     let note = clip.notes.get(index)?;
                     let key = super::edits::moved_key(&rows, note.key, up, Some(up));
-                    // A note at the top or the bottom row stops the whole move, as the plain one does.
                     if key == note.key {
-                        return None;
+                        // A note at the top or the bottom shown row stops the whole move, as the
+                        // plain one does; a hidden note with no target is skipped.
+                        if rows.shows(note.key) {
+                            return None;
+                        }
+                        continue;
                     }
+                    notes.push(index);
                     keys.push(i32::from(key));
+                }
+                if notes.is_empty() {
+                    return None;
                 }
                 // The notes sound where they go, as any other move by the keys does.
                 self.audition_keys(keys.iter().filter_map(|k| u8::try_from(*k).ok()));
+                params["notes"] = json!(notes);
                 params["keys"] = json!(keys);
                 self.replacing(&mut params);
                 self.reveal_selection = 2;

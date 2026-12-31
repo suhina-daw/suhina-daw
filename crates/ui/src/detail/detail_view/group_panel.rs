@@ -74,6 +74,27 @@ pub(crate) fn set_sample_replacement_view(ctx: &egui::Context, view: Option<Samp
     });
 }
 
+/// The pointer of a sample drag over the main window, published before the detail area draws:
+/// the pad under it is outlined as the one a release would fill.
+fn sample_drop_pointer_id() -> Id {
+    Id::unique("drum-pad-sample-drop")
+}
+
+pub(crate) fn set_sample_drop_pointer(ctx: &egui::Context, pointer: Option<Pos2>) {
+    ctx.data_mut(|d| match pointer {
+        Some(pointer) => {
+            d.insert_temp(sample_drop_pointer_id(), pointer);
+        }
+        None => {
+            d.remove::<Pos2>(sample_drop_pointer_id());
+        }
+    });
+}
+
+fn sample_drop_pointer(ctx: &egui::Context) -> Option<Pos2> {
+    ctx.data(|d| d.get_temp::<Pos2>(sample_drop_pointer_id()))
+}
+
 /// The visible 4 by 4 bank of a drum kit panel for the pad controller mapping and MIDI follow
 /// (#1901, #1902): which kit is drawn this pass and the keys/pads of its sixteen visible pads.
 #[derive(Debug, Clone, PartialEq)]
@@ -1342,9 +1363,11 @@ fn drum_pads(
     let dim = super::hint_ink();
     let pointer = ui.ctx().pointer_latest_pos();
     // A drag belongs to the kit panel it started on: another visible kit grid must not switch
-    // banks or consume its release.
+    // banks or consume its release. A sample dragged over a top-level kit can switch banks by
+    // hovering the bank buttons too.
     let mut drag =
         ui.ctx().data(|d| d.get_temp::<PadDrag>(pad_drag_id())).filter(|drag| drag.track == track && drag.device == at);
+    let sample_pointer = if device.at.top() { sample_drop_pointer(ui.ctx()) } else { None };
     for bank in 0..banks {
         let tab = Rect::from_min_size(
             Pos2::new(bank_area.left() + bank as f32 * (tab_width + tab_gap), bank_area.top()),
@@ -1352,7 +1375,10 @@ fn drum_pads(
         );
         let label = format!("Show bank {}", bank + 1);
         let response = widgets::button_area(ui, tab, Id::unique(("drum-bank", track.0, &device.at, bank)), &label);
-        if response.clicked() || (drag.is_some() && response.contains_pointer()) {
+        if response.clicked()
+            || (drag.is_some() && response.contains_pointer())
+            || sample_pointer.is_some_and(|pointer| tab.contains(pointer))
+        {
             let next = (bank * DRUM_VISIBLE_ROWS).min(most);
             if next != first {
                 first = next;
@@ -1425,6 +1451,9 @@ fn drum_pads(
         None
     };
     let target_pad = drag.as_ref().and(pointer).and_then(pad_under);
+    // A kit inside another group takes samples on its shown Sampler panel, not its pad grid:
+    // only a top-level kit registers pad drop targets.
+    let sample_pad = sample_pointer.and_then(pad_under);
     let copy = ui.input(|i| i.modifiers.command);
     let layer = ui.input(|i| i.modifiers.alt);
     for row in first..(first + visible_rows) {
@@ -1439,9 +1468,9 @@ fn drum_pads(
                 Vec2::new(cell_width, pad_height),
             );
             let sound = match branch.devices.iter().find(|device| !device.midi_effect) {
-                None if branch.devices.is_empty() => "Empty".to_string(),
+                None if branch.devices.is_empty() => String::new(),
                 None => branch.devices.first().map(|device| device.name.clone()).unwrap_or_default(),
-                Some(first) if first.theme_id == "sampler" && !first.has_sample => "Drop a sample".to_string(),
+                Some(first) if first.theme_id == "sampler" && !first.has_sample => String::new(),
                 Some(first) => match &first.group {
                     Some(group) if first.name == "Layers" && !group.drum_kit => match group.branches.len() {
                         1 => "1 layer".to_string(),
@@ -1463,11 +1492,20 @@ fn drum_pads(
                 Some(out) => format!("{note}→{}", crate::interaction::key_name::key_name(out)),
                 None => note.clone(),
             };
-            let label = format!("Pad {} {} ({sound})", index + 1, shown_note);
+            let label = if sound.is_empty() {
+                format!("Pad {} {}", index + 1, shown_note)
+            } else {
+                format!("Pad {} {} ({sound})", index + 1, shown_note)
+            };
             let response =
                 ui.interact(cell, Id::unique(("drum-pad", track.0, &device.at, index)), egui::Sense::click_and_drag());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
-            let response = response.on_hover_text(format!("{} · {} · {}", branch.name, shown_note, sound));
+            let hover = if sound.is_empty() {
+                format!("{} · {}", branch.name, shown_note)
+            } else {
+                format!("{} · {} · {}", branch.name, shown_note, sound)
+            };
+            let response = response.on_hover_text(hover);
             // The pad's play button sounds it and leaves the selection alone; a pad with nothing
             // to sound shows it dim, and a click there picks the pad as anywhere else on it.
             let sounds = branch
@@ -1684,6 +1722,19 @@ fn drum_pads(
             drop(el);
             if index == shown {
                 painter.rect_stroke(cell, 3.0, theme::hairline(accent), egui::StrokeKind::Inside);
+            }
+            // The pad a dragged sample would fill stands out from the selected and sounding pad:
+            // a wash of `drop-target[kind="area"]` and its 2 px outline. A pad whose instrument is
+            // not a Sampler refuses the sample and stays unmarked.
+            let sample_accepts = match branch.devices.iter().find(|device| !device.midi_effect) {
+                None => true,
+                Some(first) => first.theme_id == "sampler",
+            };
+            if sample_pad == Some(index) && sample_accepts {
+                let target = crate::kit::element::DROP_TARGET.attribute("kind", "area").look();
+                let ink = target.color();
+                painter.rect_filled(cell, 3.0, target.background_or(ink.gamma_multiply(0.16)));
+                painter.rect_stroke(cell, 3.0, egui::Stroke::new(2.0, ink), egui::StrokeKind::Inside);
             }
             if let Some(drag) = &drag
                 && target_pad == Some(index)
