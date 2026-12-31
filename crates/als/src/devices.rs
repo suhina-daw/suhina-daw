@@ -224,6 +224,7 @@ pub(crate) fn builtin(
         "Eq8" => Some(("eq", "EQ", eq(node, warn))),
         "FilterEQ3" => Some(("dj-eq", "DJ EQ", eq3(node, warn))),
         "MultibandDynamics" => Some(("multiband", "Multiband", multiband(node, warn))),
+        "Roar" => Some(("lion", "Lion", lion(node, warn))),
         "MidiPitcher" => Some(("pitch", "Pitch", pitch(node, warn))),
         _ => None,
     }
@@ -602,6 +603,190 @@ fn multiband(node: Node, warn: &mut dyn FnMut(String)) -> Vec<DeviceParam> {
     }
     if boolean(node, &["SideChain", "OnOff", "Manual"]) == Some(true) {
         warn("Multiband Dynamics: the side-chain is not imported; the device listens to its own input".to_owned());
+    }
+    p.0
+}
+
+/// Positive gain into decibels, limited to the parameter's range; zero or less gives the floor.
+fn gain_to_db(gain: f64, floor_db: f64, top_db: f64) -> f64 {
+    if gain > 0.0 { (20.0 * gain.log10()).clamp(floor_db, top_db) } else { floor_db }
+}
+
+const ROAR_MATRIX_TARGETS: [&str; 36] = [
+    "Input",
+    "ToneAmount",
+    "ToneFrequency",
+    "Blend",
+    "DryWet",
+    "Stage1Amount",
+    "Stage1Bias",
+    "Stage1Trim",
+    "Stage1Frequency",
+    "Stage1Resonance",
+    "Stage1Morph",
+    "Stage1PeakGain",
+    "Stage2Amount",
+    "Stage2Bias",
+    "Stage2Trim",
+    "Stage2Frequency",
+    "Stage2Resonance",
+    "Stage2Morph",
+    "Stage2PeakGain",
+    "Stage3Amount",
+    "Stage3Bias",
+    "Stage3Trim",
+    "Stage3Frequency",
+    "Stage3Resonance",
+    "Stage3Morph",
+    "Stage3PeakGain",
+    "FeedbackAmount",
+    "FeedbackBandwidth",
+    "FeedbackFrequency",
+    "FeedbackTime",
+    "Lfo1Morph",
+    "Lfo1Rate",
+    "Lfo2Morph",
+    "Lfo2Rate",
+    "NoiseRate",
+    "Output",
+];
+const ROAR_MATRIX_SOURCES: [&str; 4] = ["Lfo1", "Lfo2", "Env", "Noise"];
+
+/// A stored rate index from -6..3 (or -7..0 for the feedback delay) as one of our choices.
+fn shifted_choice(
+    node: Node,
+    name: &str,
+    shift: f64,
+    count: usize,
+    what: &str,
+    warn: &mut dyn FnMut(String),
+) -> Option<f64> {
+    let stored = manual(node, name)?;
+    let index = (stored + shift).round();
+    if (0.0..count as f64).contains(&index) {
+        Some(index)
+    } else {
+        warn(format!("{what} {stored} is not understood; using the default"));
+        None
+    }
+}
+
+/// Live's Roar as Suhina's `lion` (docs/spec/lion.md › Import).
+fn lion(node: Node, warn: &mut dyn FnMut(String)) -> Vec<DeviceParam> {
+    let mut p = Params::default();
+    p.set("drive", manual(node, "Input_InputGain").map(|g| gain_to_db(g, -24.0, 24.0)));
+    p.set("toneAmount", manual(node, "Input_ToneAmount").map(|v| v.clamp(-1.0, 1.0)));
+    p.set("toneFrequency", manual(node, "Input_ToneFrequency").map(|v| v.clamp(80.0, 2000.0)));
+    p.set("color", manual_flag(node, "Input_ColorOn").map(toggle));
+    // Live stores the stage 1 / stage 2 split as 0 = 100 / 0 (stage 1 alone) to 1 = 0 / 100;
+    // Lion's blend weights stage 1 as its own value, so the import turns it around.
+    p.set("blend", manual(node, "Input_Blend").map(|v| 1.0 - v.clamp(0.0, 1.0)));
+    p.set("lowCrossover", manual(node, "Input_LowMidCrossover").map(|v| v.clamp(20.0, 5000.0)));
+    p.set("highCrossover", manual(node, "Input_MidHighCrossover").map(|v| v.clamp(200.0, 18000.0)));
+    // The routing mode is a plain value on the device, not an automatable parameter.
+    if path(node, &["Input_RoutingMode"]).is_some() {
+        match number(node, &["Input_RoutingMode"]).map(f64::round) {
+            Some(mode) if (0.0..7.0).contains(&mode) => p.set("routing", Some(mode)),
+            _ => warn("Roar routing mode is not understood; using Multi Band".to_owned()),
+        }
+    }
+    for n in 1..=3 {
+        let prefix = format!("Stage{n}_");
+        let ours = format!("stage{n}");
+        let name = |suffix: &str| format!("{prefix}{suffix}");
+        let id = |suffix: &str| format!("{ours}{suffix}");
+        p.set(&id("On"), manual_flag(node, &name("On")).map(toggle));
+        p.set(&id("ShaperOn"), manual_flag(node, &name("Shaper_On")).map(toggle));
+        p.set(&id("ShaperType"), step(node, &name("Shaper_Type"), 12, "Roar shaper type", warn));
+        p.set(&id("ShaperAmount"), manual(node, &name("Shaper_Amount")).map(|v| v.clamp(0.0, 1.0)));
+        p.set(&id("ShaperBias"), manual(node, &name("Shaper_Bias")).map(|v| v.clamp(-1.0, 1.0)));
+        p.set(&id("ShaperLevel"), manual(node, &name("Shaper_Trim")).map(|g| gain_to_db(g, -24.0, 24.0)));
+        p.set(&id("FilterOn"), manual_flag(node, &name("Filter_On")).map(toggle));
+        p.set(&id("FilterType"), step(node, &name("Filter_Type"), 9, "Roar filter type", warn));
+        p.set(&id("FilterFrequency"), manual(node, &name("Filter_Frequency")).map(|v| v.clamp(20.0, 20_000.0)));
+        p.set(&id("FilterResonance"), manual(node, &name("Filter_Resonance")).map(|v| v.clamp(0.0, 1.0)));
+        p.set(&id("FilterMorph"), manual(node, &name("Filter_Morph")).map(|v| v.clamp(0.0, 1.0)));
+        p.set(&id("FilterPeak"), manual(node, &name("Filter_PeakGain")).map(|g| gain_to_db(g, -12.0, 12.0)));
+        p.set(&id("FilterPre"), manual_flag(node, &name("Filter_PreOn")).map(toggle));
+    }
+    p.set("feedbackAmount", manual(node, "Feedback_FeedbackAmount").map(|v| v.clamp(0.0, 1.0)));
+    p.set("feedbackTimeMode", step(node, "Feedback_FeedbackTimeMode", 5, "Roar feedback time mode", warn));
+    p.set("feedbackTime", manual(node, "Feedback_FeedbackTime").map(|v| v.clamp(0.001, 0.5)));
+    p.set(
+        "feedbackSynced",
+        shifted_choice(node, "Feedback_FeedbackSyncedRate", 7.0, 8, "Roar feedback synced rate", warn),
+    );
+    p.set("feedbackNote", manual(node, "Feedback_FeedbackNote").map(|v| v.round().clamp(12.0, 84.0)));
+    p.set("feedbackFrequency", manual(node, "Feedback_FeedbackFrequency").map(|v| v.clamp(50.0, 18_000.0)));
+    p.set("feedbackWidth", manual(node, "Feedback_FeedbackBandwidth").map(|v| v.clamp(0.5, 9.0)));
+    p.set("feedbackInvert", manual_flag(node, "Feedback_FeedbackInvert").map(toggle));
+    p.set("feedbackGate", manual_flag(node, "Feedback_FeedbackGateOn").map(toggle));
+
+    p.set("compAmount", manual(node, "Output_CompressionAmount").map(|v| v.clamp(0.0, 1.0)));
+    p.set("compHighPass", manual_flag(node, "Output_CompressorHighpassFilterOn").map(toggle));
+    p.set("output", manual(node, "Output_OutputGain").map(|g| gain_to_db(g, -48.0, 12.0)));
+    p.set("mix", manual(node, "Output_DryWet").map(|v| v.clamp(0.0, 1.0)));
+    p.set("hiQuality", plain_flag(node, "HiQuality").map(toggle));
+    p.set("globalModAmount", manual(node, "GlobalModulationAmount").map(|v| v.clamp(0.0, 2.0)));
+
+    for n in 1..=2 {
+        let prefix = format!("ModulationSources_Lfo{n}_");
+        let ours = format!("lfo{n}");
+        let name = |suffix: &str| format!("{prefix}{suffix}");
+        let id = |suffix: &str| format!("{ours}{suffix}");
+        p.set(&id("RateMode"), step(node, &name("RateMode"), 5, "Roar LFO rate mode", warn));
+        p.set(&id("Rate"), manual(node, &name("Rate")).map(|v| v.clamp(0.01, 10.0)));
+        p.set(&id("Synced"), shifted_choice(node, &name("SyncedRate"), 6.0, 10, "Roar LFO synced rate", warn));
+        p.set(&id("Sixteenth"), manual(node, &name("Sixteenth")).map(|v| v.round().clamp(1.0, 64.0)));
+        p.set(&id("Wave"), step(node, &name("Waveform"), 5, "Roar LFO waveform", warn));
+        p.set(&id("Morph"), manual(node, &name("Morph")).map(|v| v.clamp(-1.0, 1.0)));
+        p.set(&id("Smooth"), manual(node, &name("SmoothingAmount")).map(|v| v.clamp(0.0, 1.0)));
+    }
+    p.set("envAttack", manual(node, "ModulationSources_Envelope_Attack").map(|v| v.clamp(0.0, 0.1)));
+    p.set("envRelease", manual(node, "ModulationSources_Envelope_Release").map(|v| v.clamp(0.01, 3.0)));
+    p.set("envHold", manual_flag(node, "ModulationSources_Envelope_HoldOn").map(toggle));
+    p.set(
+        "envThreshold",
+        manual(node, "ModulationSources_Envelope_Threshold")
+            .map(|v| if v <= 0.0 { -70.0 } else { (40.0 * v.log10()).clamp(-70.0, 0.0) }),
+    );
+    p.set(
+        "envGain",
+        manual(node, "ModulationSources_Envelope_Amount")
+            .map(|g| if g > 0.0 { (20.0 * g.log10()).clamp(0.0, 36.0) } else { 0.0 }),
+    );
+    p.set("envFrequency", manual(node, "ModulationSources_Envelope_Frequency").map(|v| v.clamp(50.0, 18_000.0)));
+    p.set("envWidth", manual(node, "ModulationSources_Envelope_Width").map(|v| v.clamp(0.5, 9.0)));
+
+    p.set("noiseRateMode", step(node, "ModulationSources_Noise_RateMode", 5, "Roar noise rate mode", warn));
+    p.set("noiseRate", manual(node, "ModulationSources_Noise_Rate").map(|v| v.clamp(0.01, 10.0)));
+    p.set(
+        "noiseSynced",
+        shifted_choice(node, "ModulationSources_Noise_SyncedRate", 6.0, 10, "Roar noise synced rate", warn),
+    );
+    p.set("noiseSixteenth", manual(node, "ModulationSources_Noise_Sixteenth").map(|v| v.round().clamp(1.0, 64.0)));
+    p.set("noiseType", step(node, "ModulationSources_Noise_Type", 4, "Roar noise type", warn));
+    p.set("noiseSmooth", manual(node, "ModulationSources_Noise_SmoothingAmount").map(|v| v.clamp(0.0, 1.0)));
+
+    for target in ROAR_MATRIX_TARGETS {
+        for source in ROAR_MATRIX_SOURCES {
+            let element = format!("ModulationMatrix_{target}_{source}");
+            if let Some(v) = number(node, &[element.as_str()])
+                && v != 0.0
+            {
+                let id = format!("mod{target}{source}");
+                // A positive Blend cell moves Live toward stage 2 (its stored 0 / 100); Lion's
+                // blend runs the other way, so the cell's sign turns around with it.
+                let v = if target == "Blend" { -v } else { v };
+                p.set(&id, Some(v.clamp(-1.0, 1.0)));
+            }
+        }
+    }
+    if boolean(node, &["AudioSideChain", "OnOff", "Manual"]) == Some(true) {
+        warn("Roar: the side-chain is not imported; the envelope follower listens to its own input".to_owned());
+    }
+    if number(node, &["Feedback_FeedbackNoteSource"]).is_some_and(|v| v != 0.0) {
+        warn("Roar: MIDI feedback pitch is not imported".to_owned());
     }
     p.0
 }

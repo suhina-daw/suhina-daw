@@ -94,7 +94,8 @@ pub struct IirOversampler4x {
 
 impl IirOversampler4x {
     /// Delay of the round trip through the audio band, in frames at the base rate (the exact
-    /// group delay at low frequencies is 3.29 frames).
+    /// group delay at low frequencies is 3.29 frames). A caller compensating latency in whole
+    /// frames leaves the fractional difference between dry and wet.
     pub const LATENCY: u32 = 3;
 
     pub fn new() -> Self {

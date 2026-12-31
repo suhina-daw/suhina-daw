@@ -378,6 +378,124 @@ fn a_compressor_is_keyed_by_another_track_and_a_loop_or_a_device_without_a_sidec
     assert!(session.project().validate().is_ok());
 }
 
+#[test]
+fn a_lion_reads_a_key_as_a_keyed_builtin() {
+    let mut session = crate::support::toned(project());
+    run(&mut session, "device.add", json!({ "track": "Lead", "id": "lion" })).unwrap();
+    let out = run(&mut session, "device.setKey", json!({ "track": "Lead", "device": 0, "source": "Bass" })).unwrap();
+    assert_eq!(out["key"]["track"], 1);
+    assert!(out.get("automation").is_none(), "no lane was overridden: {out}");
+    let key = &keys(&session, 2)[0];
+    assert_eq!(key.source.channel(), ChannelId(1));
+    assert_eq!(key.port.as_str(), "key");
+    let sidechain_on = |session: &Session| {
+        session
+            .project()
+            .channel(ChannelId(2))
+            .and_then(|channel| channel.devices.first())
+            .and_then(|device| device.params.iter().find(|param| param.id == "sidechainOn"))
+            .map(|param| param.value)
+    };
+    assert_eq!(sidechain_on(&session), Some(1.0), "choosing a key engages Lion's external sidechain");
+    let listed = run(&mut session, "track.devices", json!({ "track": "Lead" })).unwrap();
+    assert!(listed.to_string().contains(r#""key":{"channel":1,"#), "{listed}");
+    // Turning the device's switch off and enabling the already-enabled key engages it again and
+    // reports that something changed.
+    run(&mut session, "device.setParam", json!({ "track": "Lead", "device": 0, "param": "sidechainOn", "value": 0.0 }))
+        .unwrap();
+    let relit =
+        run(&mut session, "device.setKeyEnabled", json!({ "track": "Lead", "device": 0, "enabled": true })).unwrap();
+    assert_eq!(relit["changed"].as_bool(), Some(true), "re-engaging the hidden switch is a change");
+    assert_eq!(sidechain_on(&session), Some(1.0));
+    // Cycling the key off and on engages it again too.
+    run(&mut session, "device.setParam", json!({ "track": "Lead", "device": 0, "param": "sidechainOn", "value": 0.0 }))
+        .unwrap();
+    run(&mut session, "device.setKeyEnabled", json!({ "track": "Lead", "device": 0, "enabled": false })).unwrap();
+    let cycled =
+        run(&mut session, "device.setKeyEnabled", json!({ "track": "Lead", "device": 0, "enabled": true })).unwrap();
+    assert_eq!(cycled["changed"].as_bool(), Some(true));
+    assert_eq!(sidechain_on(&session), Some(1.0));
+}
+
+#[test]
+fn choosing_a_lion_key_overrides_its_sidechain_lane_and_last_switch_entry() {
+    let mut session = crate::support::toned(project());
+    run(&mut session, "device.add", json!({ "track": "Lead", "id": "lion" })).unwrap();
+    run(
+        &mut session,
+        "automation.addPoint",
+        json!({ "track": "Lead", "device": 0, "param": "sidechainOn", "beat": 0, "value": 0.0 }),
+    )
+    .unwrap();
+    let out = run(&mut session, "device.setKey", json!({ "track": "Lead", "device": 0, "source": "Bass" })).unwrap();
+    assert_eq!(out["automation"], "off", "picking a key turns the switch's lane off: {out}");
+    let device = session.project().channel(ChannelId(2)).and_then(|c| c.devices.first()).expect("the Lion");
+    assert!(!device.automation[0].enabled, "the sidechain lane is turned off");
+    assert_eq!(
+        device.params.iter().rev().find(|p| p.id == "sidechainOn").map(|p| p.value),
+        Some(1.0),
+        "the switch turns on"
+    );
+
+    // A file with duplicate ids keeps the last entry, so the key must override that one.
+    let mut project = session.project().clone();
+    project.channel_mut(ChannelId(2)).unwrap().devices[0].params =
+        vec![DeviceParam::new("sidechainOn", 1.0), DeviceParam::new("sidechainOn", 0.0)];
+    let mut session = crate::support::toned(project);
+    run(&mut session, "device.setKey", json!({ "track": "Lead", "device": 0, "source": "Bass" })).unwrap();
+    let device = &session.project().channel(ChannelId(2)).unwrap().devices[0];
+    let switches: Vec<f64> = device.params.iter().filter(|p| p.id == "sidechainOn").map(|p| p.value).collect();
+    assert_eq!(switches, [1.0, 1.0], "the last duplicate entry is the one that is read");
+}
+
+#[test]
+fn enabling_a_lion_key_over_a_lane_reports_the_override() {
+    let mut session = crate::support::toned(project());
+    run(&mut session, "device.add", json!({ "track": "Lead", "id": "lion" })).unwrap();
+    run(&mut session, "device.setKey", json!({ "track": "Lead", "device": 0, "source": "Bass" })).unwrap();
+    run(
+        &mut session,
+        "automation.addPoint",
+        json!({ "track": "Lead", "device": 0, "param": "sidechainOn", "beat": 0, "value": 0.0 }),
+    )
+    .unwrap();
+    let out =
+        run(&mut session, "device.setKeyEnabled", json!({ "track": "Lead", "device": 0, "enabled": true })).unwrap();
+    assert_eq!(out["automation"], "off", "enabling the key turned the switch's lane off: {out}");
+    assert_eq!(out["changed"].as_bool(), Some(true));
+    let device = &session.project().channel(ChannelId(2)).unwrap().devices[0];
+    assert!(!device.automation[0].enabled);
+}
+
+#[test]
+fn set_key_enabled_refuses_a_grouped_lion_and_leaves_its_mapped_switch_alone() {
+    let mut session = crate::support::toned(project());
+    run(&mut session, "device.add", json!({ "track": "Lead", "id": "lion" })).unwrap();
+    run(&mut session, "device.setKey", json!({ "track": "Lead", "device": 0, "source": "Bass" })).unwrap();
+    run(&mut session, "device.group", json!({ "track": "Lead", "device": 0 })).unwrap();
+    run(
+        &mut session,
+        "macro.map",
+        json!({ "track": "Lead", "device": 0, "macro": 1, "target": "0/0", "param": "sidechainOn" }),
+    )
+    .unwrap();
+    let mapped = |session: &Session| {
+        session
+            .project()
+            .channel(ChannelId(2))
+            .and_then(|channel| channel.devices.first())
+            .and_then(|device| device.as_group())
+            .and_then(|group| group.branches.first())
+            .and_then(|branch| branch.devices.first())
+            .and_then(|device| device.params.iter().find(|param| param.id == "sidechainOn"))
+            .map(|param| param.value)
+    };
+    let before = mapped(&session);
+    let err = run(&mut session, "device.setKeyEnabled", json!({ "track": "Lead", "device": "0/0/0", "enabled": true }));
+    assert!(err.unwrap_err().contains("device group"), "grouped device key must be refused");
+    assert_eq!(mapped(&session), before, "the macro-mapped switch is untouched");
+}
+
 /// `device.setKeyEnabled` switches a key off and on and keeps its source, tap and gain; each
 /// switch is one undo step; a device without a key is refused; choosing a source again switches it
 /// on; `track.devices` says whether it is read.

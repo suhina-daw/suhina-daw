@@ -1,0 +1,1 @@
+- Lion, a multi-stage saturation and coloring effect: three shaper-and-filter stages in seven routings, tilt tone with color compensation, feedback delay, two LFOs, envelope follower and noise through a 36 by 4 modulation matrix, compressor and output clip; a Live Set's multi-stage saturation device imports into it ([spec](docs/spec/lion.md)).

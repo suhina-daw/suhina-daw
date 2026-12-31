@@ -3000,6 +3000,48 @@ fn modulation_arc(
     super::lfo_modulation::KnobArc::around(center, radius, bounds)
 }
 
+/// Whether a value expression reads `parameter` directly or through arithmetic.
+fn references_parameter(value: &UiValue, parameter: &str) -> bool {
+    match value {
+        UiValue::Number(_) => false,
+        UiValue::Expression(expression) => match expression.as_ref() {
+            UiExpression::Parameter { parameter: id, .. } => id == parameter,
+            UiExpression::Readout { .. } => false,
+            UiExpression::Add { a, b }
+            | UiExpression::Multiply { a, b }
+            | UiExpression::Equal { a, b }
+            | UiExpression::Min { a, b }
+            | UiExpression::Max { a, b } => references_parameter(a, parameter) || references_parameter(b, parameter),
+            UiExpression::Exp { value }
+            | UiExpression::Log { value }
+            | UiExpression::Sin { value }
+            | UiExpression::Cos { value } => references_parameter(value, parameter),
+            UiExpression::Wave { shape, cycles } => {
+                references_parameter(shape, parameter) || references_parameter(cycles, parameter)
+            }
+        },
+    }
+}
+
+/// The last value drawing that reads the control's primary parameter. A composite control may
+/// show live readings or unrelated parameters; the last tied value is the line a typed number
+/// is shown on where a control has several scale labels.
+fn bound_value_drawing<'a>(drawings: &'a [Draw], primary_id: Option<&str>) -> Option<&'a Draw> {
+    let id = primary_id?;
+    drawings.iter().rev().find(|draw| matches!(draw, Draw::Value { value, .. } if references_parameter(value, id)))
+}
+
+/// The one value drawing that reads the control's primary parameter, when exactly one does. A
+/// control with several tied values (a meter's scale ticks, for example) has no single readout to
+/// invert; typed input reads its parameter value directly.
+fn sole_bound_value_drawing<'a>(drawings: &'a [Draw], primary_id: Option<&str>) -> Option<&'a Draw> {
+    let id = primary_id?;
+    let mut tied =
+        drawings.iter().filter(|draw| matches!(draw, Draw::Value { value, .. } if references_parameter(value, id)));
+    let first = tied.next()?;
+    tied.next().is_none().then_some(first)
+}
+
 /// The line a value control shows its value on, as wide as the control in `bounds`: its readout,
 /// the text drawing bound to one of its parameters (a knob's "0 st" under it). A number typed into
 /// it shows there, so the knob stays in sight. `None` when it has no readout, or when its text is
@@ -3008,11 +3050,26 @@ fn readout_line(control: &CustomControl, drawings: &[Draw], bounds: Rect, values
     if matches!(control.widget, Some(Widget::Button { .. } | Widget::Number { .. })) {
         return None;
     }
+    let primary_id = control.y.as_ref().or(control.x.as_ref()).map(|binding| binding.parameter.as_str());
     let bound = |id: &str| [control.x.as_ref(), control.y.as_ref()].into_iter().flatten().any(|b| b.parameter == id);
-    let (position, size) = drawings.iter().find_map(|draw| match draw {
-        Draw::Text { position, size, parameter: Some(id), .. } if bound(id) => Some((position, *size)),
-        _ => None,
-    })?;
+    let (position, size) = drawings
+        .iter()
+        .find_map(|draw| match draw {
+            Draw::Text { position, size, parameter: Some(id), .. } if Some(id.as_str()) == primary_id => {
+                Some((position, *size))
+            }
+            _ => None,
+        })
+        .or_else(|| {
+            drawings.iter().find_map(|draw| match draw {
+                Draw::Text { position, size, parameter: Some(id), .. } if bound(id) => Some((position, *size)),
+                _ => None,
+            })
+        })
+        .or_else(|| match bound_value_drawing(drawings, primary_id) {
+            Some(Draw::Value { position, size, .. }) => Some((position, *size)),
+            _ => None,
+        })?;
     let (origin, scale) = control_frame(control, bounds);
     let value = |v: &UiValue| v.evaluate(&|id, norm, log| values.read(id, norm, log));
     let top = origin.y + value(&position[1]) * scale.y;
@@ -3021,47 +3078,172 @@ fn readout_line(control: &CustomControl, drawings: &[Draw], bounds: Rect, values
     (line.is_finite() && line.height() > 0.0).then_some(line)
 }
 
-/// The format a control shows its value in: a number field's own, else that of the readout line
-/// bound to its parameter. A slider can have a separate number field for the same parameter.
-fn shown_format(
+/// The unit a typed number is read in. A dial or a control's sole value drawing bound to its
+/// parameter shows a computed readout, whose expression is inverted; when it cannot be inverted
+/// a dial falls back to its format and a value drawing to the raw parameter value.
+#[derive(Clone, Debug, PartialEq)]
+enum ShownFormat {
+    Format(TextFormat),
+    Readout { expression: UiValue, parameter: String, fallback: TextFormat },
+}
+
+impl ShownFormat {
+    fn typed(&self, typed: f64, current: f64, values: &Values<'_>) -> f64 {
+        match self {
+            Self::Format(format) => typed_in_shown_unit(typed, *format, current),
+            Self::Readout { expression, parameter, fallback } => values
+                .get(parameter)
+                .and_then(|p| invert_readout(expression, p, typed, values))
+                .unwrap_or_else(|| typed_in_shown_unit(typed, *fallback, current)),
+        }
+    }
+}
+
+/// Evaluate a readout expression with `parameter` set to `value` and every other value as the
+/// canvas shows it, including host values such as `#time`, `#page` and readouts.
+fn readout_at(expression: &UiValue, parameter: &GraphParameter, value: f64, values: &Values<'_>) -> f64 {
+    expression.number(&|id, normalized, logarithmic| {
+        if id == parameter.id {
+            if normalized { normalized_value(parameter, value, logarithmic) } else { value }
+        } else {
+            values.read(id, normalized, logarithmic)
+        }
+    })
+}
+
+/// The raw parameter value whose shown readout equals `typed`, when the readout is monotonic
+/// over the parameter's range; `None` when it cannot be inverted.
+fn invert_readout(expression: &UiValue, parameter: &GraphParameter, typed: f64, values: &Values<'_>) -> Option<f64> {
+    if !typed.is_finite() || !parameter.min.is_finite() || !parameter.max.is_finite() || parameter.max <= parameter.min
+    {
+        return None;
+    }
+    let low = readout_at(expression, parameter, parameter.min, values);
+    let high = readout_at(expression, parameter, parameter.max, values);
+    if !low.is_finite() || !high.is_finite() || (high - low).abs() <= f64::EPSILON {
+        return None;
+    }
+    let increasing = high > low;
+    // Check monotonicity before bisecting; endpoints alone do not rule out a fold.
+    let mut previous = low;
+    for step in 1..=32 {
+        let value = parameter.min + (parameter.max - parameter.min) * (step as f64 / 32.0);
+        let shown = readout_at(expression, parameter, value, values);
+        if !shown.is_finite() {
+            return None;
+        }
+        let slack = 1e-12 * (1.0 + previous.abs().max(shown.abs()));
+        if (increasing && shown + slack < previous) || (!increasing && shown > previous + slack) {
+            return None;
+        }
+        previous = shown;
+    }
+    let target = if increasing { typed.clamp(low, high) } else { typed.clamp(high, low) };
+    let (mut lo, mut hi) = (parameter.min, parameter.max);
+    for _ in 0..64 {
+        let mid = lo + (hi - lo) * 0.5;
+        let shown = readout_at(expression, parameter, mid, values);
+        if !shown.is_finite() {
+            return None;
+        }
+        if (shown < target) == increasing {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let result = lo + (hi - lo) * 0.5;
+    let shown = readout_at(expression, parameter, result, values);
+    let tolerance = 1e-6 * (1.0 + target.abs());
+    ((shown - target).abs() <= tolerance).then_some(result)
+}
+
+/// The format a control shows its value in: a number field's or dial's own, else that of the
+/// readout drawing bound to its parameter, else a value readout's shown unit, else a slide's
+/// separate number field or a percent or balance fallback. A dial's computed readout and a
+/// value drawing's expression are inverted through the expression so typing the displayed value
+/// sets what is shown.
+fn shown_format_on(
     control: &CustomControl,
     drawings: &[Draw],
     parameter: &GraphParameter,
     canvas: &DeviceUi,
-    values: &Values,
-) -> TextFormat {
+    values: &Values<'_>,
+) -> ShownFormat {
+    let primary = control.y.as_ref().or(control.x.as_ref());
+    let primary_id = primary.map(|binding| binding.parameter.as_str());
+    if let Some(Widget::Dial { format, readout, .. }) = &control.widget {
+        if let Some(readout) = readout
+            && primary_id == Some(parameter.id.as_str())
+        {
+            return ShownFormat::Readout {
+                expression: readout.value.clone(),
+                parameter: parameter.id.clone(),
+                fallback: *format,
+            };
+        }
+        return ShownFormat::Format(*format);
+    }
     if let Some(Widget::Number { format, .. }) = &control.widget {
-        return *format;
+        return ShownFormat::Format(*format);
+    }
+    if let Some(format) = drawings.iter().find_map(|draw| match draw {
+        Draw::Text { parameter: Some(id), format, .. } if Some(id.as_str()) == primary_id => Some(*format),
+        _ => None,
+    }) {
+        return ShownFormat::Format(format);
     }
     let bound = |id: &str| [control.x.as_ref(), control.y.as_ref()].into_iter().flatten().any(|b| b.parameter == id);
-    drawings
-        .iter()
-        .find_map(|draw| match draw {
-            Draw::Text { parameter: Some(id), format, .. } if bound(id) => Some(*format),
-            _ => None,
-        })
-        .or_else(|| {
-            if control.gesture != UiGesture::Slide {
+    if let Some(format) = drawings.iter().find_map(|draw| match draw {
+        Draw::Text { parameter: Some(id), format, .. } if bound(id) => Some(*format),
+        _ => None,
+    }) {
+        return ShownFormat::Format(format);
+    }
+    if let Some(Draw::Value { value, .. }) = sole_bound_value_drawing(drawings, primary_id) {
+        return ShownFormat::Readout {
+            expression: value.clone(),
+            parameter: parameter.id.clone(),
+            fallback: TextFormat::Number,
+        };
+    }
+    if control.gesture == UiGesture::Slide
+        && let Some(format) = canvas.controls.iter().find_map(|field| {
+            let Widget::Number { format, .. } = field.widget.as_ref()? else { return None };
+            if field.y.as_ref()?.parameter != parameter.id
+                || field
+                    .visible_when
+                    .as_ref()
+                    .is_some_and(|v| v.evaluate(&|id, norm, log| values.read(id, norm, log)) <= 0.)
+            {
                 return None;
             }
-            canvas.controls.iter().find_map(|field| {
-                let Widget::Number { format, .. } = field.widget.as_ref()? else { return None };
-                if field.y.as_ref()?.parameter != parameter.id
-                    || field
-                        .visible_when
-                        .as_ref()
-                        .is_some_and(|v| v.evaluate(&|id, norm, log| values.read(id, norm, log)) <= 0.)
-                {
-                    return None;
-                }
-                Some(*format)
-            })
+            Some(*format)
         })
-        .unwrap_or(if parameter.unit == "balance" && control.gesture == UiGesture::Position {
-            TextFormat::Balance
-        } else {
-            TextFormat::Number
-        })
+    {
+        return ShownFormat::Format(format);
+    }
+    if parameter.unit == "balance" && control.gesture == UiGesture::Position {
+        return ShownFormat::Format(TextFormat::Balance);
+    }
+    let percent = parameter.unit == "%";
+    ShownFormat::Format(if percent { TextFormat::Percent } else { TextFormat::Number })
+}
+
+/// [`shown_format_on`] for the canvas's direct tests: no sibling fields to search and the
+/// binding's own parameter supplies the unit.
+#[cfg(test)]
+fn shown_format(control: &CustomControl, drawings: &[Draw], parameters: &[GraphParameter]) -> ShownFormat {
+    let binding = control.y.as_ref().or(control.x.as_ref());
+    let parameter = binding
+        .and_then(|binding| parameters.iter().find(|p| p.id == binding.parameter))
+        .or_else(|| parameters.first());
+    let values = Values::new(parameters);
+    let canvas = DeviceUi::default();
+    match parameter {
+        Some(parameter) => shown_format_on(control, drawings, parameter, &canvas, &values),
+        None => ShownFormat::Format(TextFormat::Number),
+    }
 }
 
 /// A number typed into a control, read in the unit its value is shown in (`current` is the value
@@ -4550,8 +4732,8 @@ pub(crate) fn show_scaled(
             let primary = (axis == 1) == control.y.is_some();
             let typed_here = typed_value.filter(|v| primary && v.is_finite());
             if let Some(typed) = typed_here {
-                let shown = shown_format(control, drawings, p, canvas, &values);
-                value = typed_in_shown_unit(typed, shown, p.value).clamp(p.min, p.max);
+                let shown = shown_format_on(control, drawings, p, canvas, &values);
+                value = shown.typed(typed, p.value, &values).clamp(p.min, p.max);
             }
             if mapped_targets.iter().any(|(parameter, _)| parameter.id == p.id) {
                 mapped_values.push((p.id.as_str(), value));

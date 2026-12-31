@@ -6484,6 +6484,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "suhina-device-lion"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "suhina-device-api",
+ "suhina-device-sdk",
+ "suhina-dsp",
+]
+
+[[package]]
 name = "suhina-device-multiband"
 version = "0.0.1"
 dependencies = [
@@ -6547,6 +6557,7 @@ dependencies = [
  "suhina-device-instrument",
  "suhina-device-lfo",
  "suhina-device-limiter",
+ "suhina-device-lion",
  "suhina-device-multiband",
  "suhina-device-nam-amp-modeler",
  "suhina-device-nam-cab-loader",
