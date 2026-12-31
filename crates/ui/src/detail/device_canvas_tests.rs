@@ -6469,6 +6469,82 @@ fn the_drum_synths_dial_captions_fit_without_shrinking() {
     dial_captions_fit("drum-synth");
 }
 
+/// A drop-down bound to a parameter inside a group with macros (Drum Synth's Choke Group in a
+/// Drum Kit): a left-click opens its own list, while the right-click Map to macro menu keeps
+/// its popup apart, so neither menu closes or draws over the other.
+#[test]
+fn a_macro_mappable_menu_opens_on_left_click_and_maps_on_right_click() {
+    use crate::detail::macro_map::{MacroTargets, publish};
+    use egui_kittest::kittest::Queryable;
+    let panel = suhina_device_registry::panel("drum-synth").unwrap();
+    let mut parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    parameters.iter_mut().find(|p| p.id == "voice").unwrap().value = 2.;
+    let canvas = panel.ui.clone().unwrap();
+    let preview = canvas.clone();
+    let params = parameters.clone();
+    let size = Vec2::new(1000.0, 300.0);
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 0]);
+    let targets = MacroTargets {
+        group: Some((serde_json::json!(0), "0/0".into(), (1..=8).map(|n| format!("Macro {n}")).collect())),
+        mapped: vec![],
+    };
+    let mut harness = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(size).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            crate::kit::theme::install(ui.ctx());
+            publish(ui.ctx(), TrackId(1), &at, &targets);
+            show(
+                ui,
+                Rect::from_min_size(Pos2::new(0.0, 20.0), Vec2::new(canvas.size[0], canvas.size[1])),
+                &preview,
+                &crate::detail::device_widgets::PanelState::none(),
+                &params,
+                TrackId(1),
+                &at,
+                actions,
+            );
+        },
+        Vec::new(),
+    );
+    harness.run_steps(2);
+    harness.get_by_label("Choke Group").click();
+    harness.run();
+    let mut previous = None;
+    for choice in ["Off", "1", "2", "3", "4"] {
+        let rect = harness.get_by_label(choice).rect();
+        assert!(rect.right() <= size.x && rect.bottom() <= size.y, "{choice} is listed on screen: {rect:?}");
+        if let Some(previous) = previous {
+            assert!(rect.top() >= previous, "{choice} is listed under the row above: {rect:?}");
+        }
+        previous = Some(rect.bottom());
+    }
+    assert!(harness.state().is_empty(), "opening the list edits nothing");
+    harness.get_by_label("2").click();
+    harness.run();
+    let set: Vec<_> = harness.state().iter().filter(|action| action.id == "device.setParam").collect();
+    assert_eq!(set.len(), 1, "{:?}", harness.state());
+    assert_eq!(set[0].params["param"], "hihat_choke");
+    assert_eq!(set[0].params["value"], 2.0);
+    assert_eq!(set[0].params["gesture"], "hihat_choke_menu");
+
+    // A right-click offers the group's macro mapping instead, in a popup of its own.
+    harness.state_mut().clear();
+    harness.get_by_label("Choke Group").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Map to macro").is_some());
+    assert!(harness.query_by_label("Off").is_none(), "the choices do not share the context menu's popup");
+    harness.get_by_label("Map to macro").hover();
+    harness.run();
+    harness.get_by_label("Macro 2").click();
+    harness.run();
+    let map: Vec<_> = harness.state().iter().filter(|action| action.id == "macro.map").collect();
+    assert_eq!(map.len(), 1, "{:?}", harness.state());
+    assert_eq!(map[0].params["track"], 1);
+    assert_eq!(map[0].params["device"], 0);
+    assert_eq!(map[0].params["macro"], 2);
+    assert_eq!(map[0].params["target"], "0/0");
+    assert_eq!(map[0].params["param"], "hihat_choke");
+}
+
 fn dial_captions_fit(id: &str) {
     let panel = suhina_device_registry::panel(id).unwrap();
     let parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();

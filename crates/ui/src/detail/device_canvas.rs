@@ -4284,7 +4284,12 @@ pub(crate) fn show_scaled(
                     focused && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
                 // The menu sits a little clear of its control: glued to its bottom edge it
                 // reads as clipping into it (the EQ's Mode, seen in use).
-                let mut popup = egui::Popup::menu(&response).gap(2.0);
+                //
+                // Its own popup id: a parameter mapped by a group's macro also has the
+                // right-click Map to macro menu, which uses the response's default popup id.
+                // Sharing that id made a left-click open this list and then close it again, and
+                // a right-click draw both menus at once.
+                let mut popup = egui::Popup::menu(&response).id(response.id.with("menu")).gap(2.0);
                 // A canvas whose sheet gives its menus a ground of their own (`popup {
                 // background-color }`) keeps its look in them: its rows' ink on its own surface,
                 // not on the theme's (a dark theme's frame under an ivory canvas's dark ink). Read
