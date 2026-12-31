@@ -872,8 +872,12 @@ fn glue_compressor_warns_about_sidechain_routing_and_bad_steps() {
     let (_, params, warnings) = mapped("GlueCompressor", &xml);
     assert_eq!(warnings.len(), 2, "{warnings:?}");
     assert!(params.iter().all(|p| p.id != "sidechainEQType"), "{params:?}");
-    // A side-chain volume at the bottom of its range is silence.
+    // A side-chain volume at the bottom of its range is silence, and one above the top is
+    // held at +24 dB like the device's own parameter.
     let xml = ["<SideChain><RoutedInput>", &manual_xml("Volume", "0"), "</RoutedInput></SideChain>"].concat();
     let (_, params, _) = mapped("GlueCompressor", &xml);
     assert_eq!(param(&params, "sidechainGain"), -70.0);
+    let xml = ["<SideChain><RoutedInput>", &manual_xml("Volume", "100"), "</RoutedInput></SideChain>"].concat();
+    let (_, params, _) = mapped("GlueCompressor", &xml);
+    assert_eq!(param(&params, "sidechainGain"), 24.0);
 }

@@ -241,9 +241,17 @@ fn renders_like_the_golden_files() {
             continue;
         }
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}; run with SUHINA_BLESS=1", path.display()));
+        if bytes.len() % 4 != 0 {
+            failures.push(format!("{}: the golden file has {} bytes, not whole f32 samples", s.name, bytes.len()));
+            continue;
+        }
         let theirs: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
         if theirs.len() != ours.len() {
             failures.push(format!("{}: {} samples, the golden file has {}", s.name, ours.len(), theirs.len()));
+            continue;
+        }
+        if theirs.iter().any(|v| !v.is_finite()) {
+            failures.push(format!("{}: the golden file has a non-finite sample", s.name));
             continue;
         }
         let (at, worst) = ours

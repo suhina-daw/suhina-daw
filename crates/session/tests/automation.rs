@@ -393,6 +393,29 @@ fn existing_delay_parameter_lanes_can_be_disabled_and_removed() {
 }
 
 #[test]
+fn device_set_automation_can_remove_but_not_write_a_refused_lane() {
+    for (id, param) in [("bus-compressor", "oversample"), ("eq", "spectralWay")] {
+        let mut p = project();
+        let mut device = Device::new(id, DeviceKind::Builtin(id.into()));
+        let mut lane = AutomationLane::new(param);
+        lane.insert(AutomationPoint::new(0.0, 1.0));
+        device.automation.push(lane);
+        p.channels[0].devices.push(device);
+        let mut session = Session::new(p);
+        let refused = run(
+            &mut session,
+            "device.setAutomation",
+            json!({ "track": 1, "device": 0, "param": param, "points": [0, 1] }),
+        );
+        assert!(refused.as_ref().is_err_and(|e| e.contains("cannot be automated")), "{id}: {refused:?}");
+        let removed =
+            run(&mut session, "device.setAutomation", json!({ "track": 1, "device": 0, "param": param, "points": [] }));
+        assert_eq!(removed.unwrap()["points"], 0, "{id}");
+        assert!(session.project().channels[0].devices[0].automation.is_empty(), "{id}");
+    }
+}
+
+#[test]
 fn device_set_automation_takes_built_in_devices() {
     let mut session = Session::new(project());
     run(&mut session, "device.add", json!({ "track": 1, "id": "utility" })).unwrap();

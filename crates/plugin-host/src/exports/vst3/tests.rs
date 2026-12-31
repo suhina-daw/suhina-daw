@@ -3,6 +3,7 @@
 
 use super::controller::Controller;
 use super::*;
+use std::sync::atomic::AtomicI32;
 use vst3::ComPtr;
 
 struct Queue {
@@ -53,12 +54,12 @@ impl IParameterChangesTrait for Changes {
     }
 }
 
-fn component() -> Component {
-    let info = suhina_device_registry::DEVICES.iter().find(|info| info.id == "utility").unwrap();
+fn component_with_link(info: &'static DeviceInfo, link: Arc<HandlerLink>) -> Component {
     let component = Component {
         parameters: Parameters::new(info).unwrap(),
         runtime: RefCell::new(None),
         latency: AtomicU32::new(0),
+        link,
     };
     let mut setup = ProcessSetup {
         processMode: ProcessModes_::kOffline as int32,
@@ -69,6 +70,15 @@ fn component() -> Component {
     // SAFETY: setup points to initialized stack storage for this synchronous call.
     assert_eq!(unsafe { component.setupProcessing(&mut setup) }, kResultOk);
     component
+}
+
+fn component_of(info: &'static DeviceInfo) -> Component {
+    component_with_link(info, Arc::new(HandlerLink::new()))
+}
+
+fn component() -> Component {
+    let info = suhina_device_registry::DEVICES.iter().find(|info| info.id == "utility").unwrap();
+    component_of(info)
 }
 
 fn block(component: &Component, queues: Vec<(usize, Vec<(i32, f64)>)>, frames: usize) -> (tresult, Vec<f32>) {
@@ -145,6 +155,61 @@ fn normalized_ramps_match_stock_and_do_not_depend_on_host_block_partition() {
     assert_eq!(whole, expected, "interpolate normalized values before the nonlinear gain conversion");
 }
 
+struct Handler {
+    flags: Arc<AtomicI32>,
+}
+
+impl Class for Handler {
+    type Interfaces = (IComponentHandler,);
+}
+
+impl IComponentHandlerTrait for Handler {
+    unsafe fn beginEdit(&self, _id: ParamID) -> tresult {
+        kResultOk
+    }
+    unsafe fn performEdit(&self, _id: ParamID, _value: ParamValue) -> tresult {
+        kResultOk
+    }
+    unsafe fn endEdit(&self, _id: ParamID) -> tresult {
+        kResultOk
+    }
+    unsafe fn restartComponent(&self, flags: int32) -> tresult {
+        self.flags.fetch_or(flags, Ordering::Relaxed);
+        kResultOk
+    }
+}
+
+#[test]
+fn a_latency_changing_parameter_updates_reported_latency_and_notifies_the_host() {
+    let info = suhina_device_registry::DEVICES.iter().find(|info| info.id == "bus-compressor").unwrap();
+    let link = Arc::new(HandlerLink::new());
+    let component = component_with_link(info, Arc::clone(&link));
+    let controller = ComWrapper::new(Controller { parameters: Parameters::new(info).unwrap(), link })
+        .to_com_ptr::<IEditController>()
+        .unwrap();
+    let flags = Arc::new(AtomicI32::new(0));
+    let handler = ComWrapper::new(Handler { flags: Arc::clone(&flags) }).to_com_ptr::<IComponentHandler>().unwrap();
+    // SAFETY: handler is a live host handler for the controller's lifetime.
+    assert_eq!(unsafe { controller.setComponentHandler(handler.as_ptr()) }, kResultOk);
+    let index = info.param_index("oversample").unwrap();
+    // SAFETY: ParameterInfo is plain C data whose zero value is valid storage for this call.
+    let mut parameter_info: ParameterInfo = unsafe { std::mem::zeroed() };
+    // SAFETY: controller is live and parameter_info is writable.
+    assert_eq!(unsafe { controller.getParameterInfo(index as i32, &mut parameter_info) }, kResultOk);
+    assert_eq!(parameter_info.flags & ParameterInfo_::ParameterFlags_::kCanAutomate as int32, 0);
+    let threshold = info.param_index("threshold").unwrap();
+    // SAFETY: controller is live and parameter_info is writable.
+    assert_eq!(unsafe { controller.getParameterInfo(threshold as i32, &mut parameter_info) }, kResultOk);
+    assert_ne!(parameter_info.flags & ParameterInfo_::ParameterFlags_::kCanAutomate as int32, 0);
+    // SAFETY: component is a live COM object and this call only returns a number.
+    assert_eq!(unsafe { component.getLatencySamples() }, 0);
+    let (result, _) = block(&component, vec![(index, vec![(0, 1.0)])], 16);
+    assert_eq!(result, kResultOk);
+    // SAFETY: component is a live COM object and this call only returns a number.
+    assert_eq!(unsafe { component.getLatencySamples() }, 31);
+    assert_ne!(flags.load(Ordering::Relaxed) & RestartFlags_::kLatencyChanged as int32, 0);
+}
+
 #[test]
 fn queues_hold_after_last_point_and_discrete_parameters_change_only_at_the_point() {
     let component = component();
@@ -190,7 +255,9 @@ fn malformed_queues_do_not_partially_apply_state_or_parameters() {
 }
 
 fn controller_for(info: &'static DeviceInfo) -> ComPtr<IEditController> {
-    ComWrapper::new(Controller { parameters: Parameters::new(info).unwrap() }).to_com_ptr::<IEditController>().unwrap()
+    ComWrapper::new(Controller { parameters: Parameters::new(info).unwrap(), link: Arc::new(HandlerLink::new()) })
+        .to_com_ptr::<IEditController>()
+        .unwrap()
 }
 
 fn wide_text(text: &str) -> [TChar; 128] {

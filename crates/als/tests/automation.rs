@@ -153,6 +153,24 @@ fn a_mapped_devices_parameters_become_its_lanes() {
     assert!(device.params.iter().any(|p| p.id == "gain" && p.value == 0.0));
 }
 
+#[test]
+fn a_glue_compressor_in_a_live_set_becomes_the_bus_compressor() {
+    let xml = set(
+        r#"<GlueCompressor Id="0"><On><Manual Value="true"/></On>
+             <Threshold><Manual Value="-20"/><AutomationTarget Id="1"/></Threshold>
+             <Makeup><Manual Value="6"/><AutomationTarget Id="2"/></Makeup></GlueCompressor>"#,
+        "",
+        "",
+    );
+    let (p, warnings) = import(&xml);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let device = &channel(&p, "Audio").devices[0];
+    assert_eq!(device.kind, suhina_model::DeviceKind::Builtin("bus-compressor".into()));
+    assert_eq!(device.name, "Bus Compressor");
+    assert_eq!(device.params.iter().find(|p| p.id == "threshold").map(|p| p.value), Some(-20.0));
+    assert_eq!(device.params.iter().find(|p| p.id == "makeup").map(|p| p.value), Some(6.0));
+}
+
 /// A Glue Compressor's nested side-chain values are mapped through the probe too, so envelopes on
 /// SideChain/RoutedInput/Volume, SideChain/DryWet and SideChainEq/* become lanes alongside the
 /// top-level ones.
@@ -186,6 +204,8 @@ fn glue_compressor_sidechain_parameters_become_lanes() {
     let (p, warnings) = import(&set(&glue, &envelopes, ""));
     assert!(warnings.is_empty(), "{warnings:?}");
     let device = &channel(&p, "Audio").devices[0];
+    assert_eq!(device.kind, suhina_model::DeviceKind::Builtin("bus-compressor".into()));
+    assert_eq!(device.name, "Bus Compressor");
     assert_eq!(points(lane(&device.automation, "threshold")), [(0.0, -20.0), (8.0, -30.0)]);
     let gain = points(lane(&device.automation, "sidechainGain"));
     assert_eq!(gain[0], (0.0, 0.0));

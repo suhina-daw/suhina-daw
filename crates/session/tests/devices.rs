@@ -2066,6 +2066,20 @@ fn a_bus_compressors_oversampling_is_stored_and_has_no_lane() {
 }
 
 #[test]
+fn a_stored_oversample_lane_does_not_change_the_renderers_latency() {
+    let mut p = project();
+    let mut device = Device::new("Bus Compressor", DeviceKind::Builtin("bus-compressor".into()));
+    let mut lane = AutomationLane::new("oversample");
+    lane.insert(AutomationPoint::new(0.0, 1.0));
+    device.automation.push(lane);
+    p.channels[0].devices.push(device);
+    let renderer =
+        suhina_engine::Renderer::stopped(&p, &suhina_engine::AudioPool::new(), 48_000, suhina_session::devices())
+            .unwrap();
+    assert_eq!(renderer.latency(), 0, "an existing oversample lane must not play");
+}
+
+#[test]
 fn faust_effects_load_into_tracks_with_their_source() {
     let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));

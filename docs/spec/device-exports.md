@@ -64,6 +64,10 @@ Invalid blocks/events silence validated output buffers and return an error
 before changing parameters. VST3 parameter queues precede note events at equal
 offsets; a bounded ordinal makes this order explicit without an allocating sort.
 Zero-frame VST3 parameter flushes are validated before any value is applied.
+A parameter change that changes the device's latency, such as Bus Compressor's Oversampling,
+updates the latency reported to the host and asks the active host to restart the plug-in (CLAP
+`request_restart`, VST3 `restartComponent` with `kLatencyChanged`). Non-automatable parameters
+are not offered as automatable to either format.
 
 VST3 continuous parameter queues describe linear segments in normalized space.
 The implicit first point is the applied audio value at sample -1; an explicit

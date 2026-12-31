@@ -10,11 +10,12 @@ use super::{
 };
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use suhina_device_api::{DeviceInfo, ParamKind, ProcessContext as NativeContext, Role};
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
-use vst3::{Class, ComRef, ComWrapper, uid};
+use vst3::{Class, ComPtr, ComRef, ComWrapper, uid};
 
 mod controller;
 mod factory;
@@ -49,6 +50,72 @@ struct Component {
     parameters: Parameters,
     runtime: RefCell<Option<Runtime>>,
     latency: AtomicU32,
+    /// The host's component handler, held by the controller created with this component.
+    link: Arc<HandlerLink>,
+}
+
+/// The controller and component of one VST3 instance share this link so a latency change found
+/// while processing can tell the host to restart the component.
+pub(super) struct HandlerLink {
+    handler: AtomicPtr<IComponentHandler>,
+    /// Every handler the host gave, kept alive until the link is dropped so the audio thread can
+    /// read the pointer atomically without locking and a replacement cannot free the old one.
+    handlers: Mutex<Vec<ComPtr<IComponentHandler>>>,
+    /// Which side of a factory pair still holds this link; a released side can be paired again.
+    component: AtomicBool,
+    controller: AtomicBool,
+}
+
+impl HandlerLink {
+    pub(super) fn new() -> Self {
+        Self {
+            handler: AtomicPtr::new(std::ptr::null_mut()),
+            handlers: Mutex::new(Vec::new()),
+            component: AtomicBool::new(false),
+            controller: AtomicBool::new(false),
+        }
+    }
+
+    pub(super) fn claim(&self, controller: bool) -> bool {
+        let side = if controller { &self.controller } else { &self.component };
+        side.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    pub(super) fn release(&self, controller: bool) {
+        let side = if controller { &self.controller } else { &self.component };
+        side.store(false, Ordering::Release);
+    }
+
+    /// Keeps the host's handler (or drops it from the readable pointer for null) for the
+    /// component's audio thread.
+    pub(super) fn set_handler(&self, handler: *mut IComponentHandler) {
+        let mut handlers = match self.handlers.lock() {
+            Ok(handlers) => handlers,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !handler.is_null()
+            && !handlers.iter().any(|owned| owned.as_ptr() == handler)
+            && let Some(owned) =
+                // SAFETY: the host passes null or a live handler; it is kept while the link lives.
+                unsafe { ComRef::from_raw(handler) }.map(|owned| owned.to_com_ptr())
+        {
+            handlers.push(owned);
+        }
+        self.handler.store(handler, Ordering::Release);
+    }
+
+    /// Tells the host that the component's latency changed; safe from the audio thread.
+    pub(super) fn notify_latency_changed(&self) {
+        let raw = self.handler.load(Ordering::Acquire);
+        if raw.is_null() {
+            return;
+        }
+        // SAFETY: `handlers` keeps every stored pointer alive until the link is dropped, and the
+        // host handler accepts restartComponent from the audio thread.
+        let Some(handler) = (unsafe { ComRef::from_raw(raw) }) else { return };
+        // SAFETY: a live host handler.
+        let _ = unsafe { handler.restartComponent(RestartFlags_::kLatencyChanged as int32) };
+    }
 }
 struct Runtime {
     processor: Processor,
@@ -70,6 +137,12 @@ impl IPluginBaseTrait for Component {
     }
 }
 
+impl Drop for Component {
+    fn drop(&mut self) {
+        self.link.release(false);
+    }
+}
+
 impl Component {
     fn input_count(&self) -> i32 {
         i32::from(self.parameters.info.role != Role::Instrument)
@@ -86,6 +159,11 @@ impl Component {
             )
         } else {
             0
+        }
+    }
+    fn note_latency(&self, latency: u32) {
+        if self.latency.swap(latency, Ordering::Relaxed) != latency {
+            self.link.notify_latency_changed();
         }
     }
 }
@@ -124,18 +202,39 @@ impl IComponentTrait for Component {
         if index >= 0 && index < self.bus_count(media, direction) { kResultOk } else { kInvalidArgument }
     }
     unsafe fn setActive(&self, active: TBool) -> tresult {
-        let Ok(mut runtime) = self.runtime.try_borrow_mut() else { return kResultFalse };
-        if active != 0
-            && let Some(runtime) = runtime.as_mut()
-        {
-            runtime.processor.sync_parameters(&self.parameters);
-            runtime.processor.reset();
+        let latency = {
+            let Ok(mut runtime) = self.runtime.try_borrow_mut() else { return kResultFalse };
+            if active != 0
+                && let Some(runtime) = runtime.as_mut()
+            {
+                runtime.processor.sync_parameters(&self.parameters);
+                runtime.processor.reset();
+                Some(runtime.processor.latency())
+            } else {
+                None
+            }
+        };
+        if let Some(latency) = latency {
+            self.note_latency(latency);
         }
         kResultOk
     }
     unsafe fn setState(&self, stream: *mut IBStream) -> tresult {
         // SAFETY: the host supplies a live stream interface for this call or null.
-        unsafe { read_state(&self.parameters, stream) }
+        let result = unsafe { read_state(&self.parameters, stream) };
+        if result == kResultOk {
+            let latency = match self.runtime.try_borrow_mut() {
+                Ok(mut runtime) => runtime.as_mut().map(|runtime| {
+                    runtime.processor.sync_parameters(&self.parameters);
+                    runtime.processor.latency()
+                }),
+                Err(_) => None,
+            };
+            if let Some(latency) = latency {
+                self.note_latency(latency);
+            }
+        }
+        result
     }
     unsafe fn getState(&self, stream: *mut IBStream) -> tresult {
         // SAFETY: the host supplies a live stream interface for this call or null.
@@ -214,11 +313,13 @@ impl IAudioProcessorTrait for Component {
         let Some(runtime) = runtime.as_mut() else { return kResultFalse };
         // SAFETY: the validated host ProcessData is live; processing retains no pointers.
         let result = unsafe { runtime.process(&self.parameters, data, self.input_count()) };
+        let latency = runtime.processor.latency();
         if result != kResultOk {
             runtime.processor.reset();
             // SAFETY: only validated bounded output buffers are cleared by this helper.
             unsafe { silence(data) };
         }
+        self.note_latency(latency);
         result
     }
     unsafe fn getTailSamples(&self) -> u32 {

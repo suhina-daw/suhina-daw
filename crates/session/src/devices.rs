@@ -4218,17 +4218,24 @@ pub(crate) fn send_macro_restores(session: &mut Session, edits: &[(u64, u32, f64
 }
 
 /// Why a built-in parameter cannot be automated, if it cannot: passing state, or a parameter
-/// that decides the device's delay when the graph is built.
+/// that decides the device's delay when the graph is built. The parameter's [`ParamInfo`] says
+/// whether it is automatable; this names the reason for the ones that are not.
 pub(crate) fn automation_refusal(id: &str, param: &str) -> Option<&'static str> {
-    if id == "eq" && matches!(param, "audition" | "auditionLevel" | "auditionKind") {
-        Some("the EQ's audition cannot be automated: device.audition sets it while a band is held")
-    } else if id == "eq" && matches!(param, "spectralWay" | "spectralResolution") {
-        Some("the EQ's spectral way and resolution set its delay and cannot be automated")
-    } else if id == "bus-compressor" && param == "oversample" {
-        Some("the Bus Compressor's oversampling sets its delay and cannot be automated")
-    } else {
-        None
+    let info = suhina_device_registry::info(id)?;
+    let parameter = info.params.iter().find(|p| p.id == param)?;
+    if parameter.automatable {
+        return None;
     }
+    Some(match (id, param) {
+        ("eq", "audition" | "auditionLevel" | "auditionKind") => {
+            "the EQ's audition cannot be automated: device.audition sets it while a band is held"
+        }
+        ("eq", "spectralWay" | "spectralResolution") => {
+            "the EQ's spectral way and resolution set its delay and cannot be automated"
+        }
+        ("bus-compressor", "oversample") => "the Bus Compressor's oversampling sets its delay and cannot be automated",
+        _ => "this parameter cannot be automated",
+    })
 }
 
 /// Most points one automation lane holds.
@@ -4263,13 +4270,15 @@ pub(crate) fn set_automation(session: &mut Session, params: &Value) -> Result<Va
         DeviceKind::Builtin(id) => {
             let info =
                 suhina_device_registry::info(id).ok_or_else(|| format!("{id:?} is not a device this version knows"))?;
-            if let Some(reason) = crate::devices::automation_refusal(id, param) {
-                return Err(reason.into());
-            }
             let spec = info
                 .param_index(param)
                 .and_then(|i| info.params.get(i))
                 .ok_or_else(|| format!("{} has no parameter {param:?}; device.list lists them", info.name))?;
+            if !numbers.is_empty()
+                && let Some(reason) = crate::devices::automation_refusal(id, param)
+            {
+                return Err(reason.into());
+            }
             (Some(spec), None)
         }
         DeviceKind::Sd => {

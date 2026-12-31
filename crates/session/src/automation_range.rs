@@ -442,6 +442,9 @@ pub(crate) fn under(session: &Session, track: TrackId, start: f64, end: f64) -> 
         .filter(|(_, lane)| lane.points.iter().any(|p| p.beat >= start - SAME && p.beat < end - SAME))
         .filter_map(|(device, lane)| {
             let target = target(session, &lane_params(track, device, &lane.param)).ok()?;
+            // A lane that cannot be automated is not carried with clips or ranges: moving one
+            // would clear its points and could not lay them again.
+            target.ensure_can_write().ok()?;
             let cut = slice(&lane.points, start, end, target.stepped(), &Lane { target: &target, session });
             let points = cut.into_iter().map(|p| AutomationPoint { beat: p.beat - start, ..p }).collect();
             Some(Under { device, param: lane.param.clone(), points })
@@ -460,6 +463,9 @@ pub(crate) fn clear_under(
 ) -> Result<(), CommandError> {
     for lane in lanes {
         let Ok(target) = target(session, &lane_params(track, lane.device, &lane.param)) else { continue };
+        if target.ensure_can_write().is_err() {
+            continue;
+        }
         let points = points_of(session, &target)?;
         let cleared = replace(&points, start, end, Vec::new(), target.stepped(), &Lane { target: &target, session });
         put(session, &target, cleared)?;

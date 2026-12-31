@@ -636,9 +636,7 @@ fn bus_compressor(node: Node, warn: &mut dyn FnMut(String)) -> Vec<DeviceParam> 
     p.set("oversample", plain_flag(node, "Oversample").map(toggle));
     p.set("sidechainListen", plain_flag(node, "SideChainListen").map(toggle));
     let volume = ["SideChain", "RoutedInput", "Volume", "Manual"];
-    let gain = manual_at(node, &volume).map(|gain| {
-        if gain <= 0.000_316_227_757_1 { SIDECHAIN_SILENCE_DB } else { (20.0 * gain.log10()).max(SIDECHAIN_SILENCE_DB) }
-    });
+    let gain = manual_at(node, &volume).map(|gain| linear_gain_db(gain, SIDECHAIN_SILENCE_DB, 24.0));
     p.set("sidechainGain", gain);
     p.set("sidechainMix", manual_at(node, &["SideChain", "DryWet", "Manual"]));
     let sidechain_on = boolean(node, &["SideChain", "OnOff", "Manual"]) == Some(true);

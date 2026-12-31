@@ -6,6 +6,12 @@ use super::*;
 
 pub(super) struct Controller {
     pub(super) parameters: Parameters,
+    pub(super) link: Arc<HandlerLink>,
+}
+impl Drop for Controller {
+    fn drop(&mut self) {
+        self.link.release(true);
+    }
 }
 impl Class for Controller {
     type Interfaces = (IEditController,);
@@ -52,7 +58,7 @@ impl IEditControllerTrait for Controller {
             host_default(&self.parameters.info.id, parameter),
         );
         info.unitId = 0;
-        info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate as int32;
+        info.flags = if parameter.automatable { ParameterInfo_::ParameterFlags_::kCanAutomate as int32 } else { 0 };
         kResultOk
     }
     unsafe fn getParamStringByValue(&self, id: u32, value: f64, output: *mut String128) -> tresult {
@@ -133,7 +139,8 @@ impl IEditControllerTrait for Controller {
         self.parameters.control_set_host(id, host_plain);
         kResultOk
     }
-    unsafe fn setComponentHandler(&self, _handler: *mut IComponentHandler) -> tresult {
+    unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
+        self.link.set_handler(handler);
         kResultOk
     }
     unsafe fn createView(&self, _name: *const c_char) -> *mut IPlugView {

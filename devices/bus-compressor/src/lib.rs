@@ -116,7 +116,7 @@ static PARAMS: [ParamInfo; param::COUNT] = [
     ParamInfo::continuous("makeup", "Makeup", (0.0, 20.0), 0.0, Unit::Decibels, Scale::Linear),
     ParamInfo::toggle("softClip", "Soft Clip", false),
     ParamInfo::continuous("mix", "Dry/Wet", (0.0, 1.0), 1.0, Unit::Percent, Scale::Linear),
-    ParamInfo::toggle("oversample", "Oversampling", false),
+    ParamInfo::toggle("oversample", "Oversampling", false).not_automatable(),
     ParamInfo::continuous(
         "sidechainGain",
         "Side-chain Gain",

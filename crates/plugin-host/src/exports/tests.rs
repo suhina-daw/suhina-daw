@@ -61,6 +61,29 @@ fn incomplete_publication_defers_without_waiting_or_applying_partial_values() {
 }
 
 #[test]
+fn a_latency_changing_parameter_updates_the_adapter_latency() {
+    let info = suhina_device_registry::DEVICES.iter().find(|info| info.id == "bus-compressor").unwrap();
+    let oversample = info.param_index("oversample").unwrap();
+    assert!(!info.params[oversample].automatable);
+    let parameters = Parameters::new(info).unwrap();
+    let id = parameters.id(oversample).unwrap();
+    let mut processor = Processor::new(&parameters, 48_000.0, 32).unwrap();
+    assert_eq!(processor.latency(), 0);
+    processor
+        .process(
+            &parameters,
+            ProcessContext::default(),
+            &mut [0.0; 32],
+            None,
+            &[Event { frame: 0, kind: EventKind::Parameter { id, value: 1.0 } }],
+        )
+        .unwrap();
+    assert_eq!(processor.latency(), 31);
+    drop(processor);
+    assert_eq!(Processor::new(&parameters, 48_000.0, 32).unwrap().latency(), 31);
+}
+
+#[test]
 fn every_registry_device_has_collision_free_stable_parameter_ids() {
     for info in suhina_device_registry::DEVICES {
         let parameters = Parameters::new(info).unwrap();

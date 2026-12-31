@@ -52,8 +52,9 @@ whether the detector reads an external key.
 | 15 | `sidechainEQQ` | S/C EQ Q | 0.1 – 12 | 0.7071 | none, logarithmic |
 | 16 | `sidechainEQGain` | S/C EQ Gain | −15 – +15 dB | 0 dB | decibels, linear |
 
-The side-chain Gain floor is −70 dB here; the imported gain is converted so that the bottom of the
-stored gain range becomes this silence.
+The side-chain Gain floor is −70 dB and its top is +24 dB here; the imported gain is converted so
+that the bottom of the stored gain range becomes this silence and a gain above the top is held at
++24 dB.
 
 Oversampling sets the device's 31-frame delay, so changing it while playing builds a new graph (the
 device restarts) and it has no automation lane, as a lane cannot change a built-in device's delay

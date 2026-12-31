@@ -189,6 +189,7 @@ impl InGroup {
             max: range.1,
             default,
             unit,
+            automatable: true,
         }
     }
 }
@@ -275,6 +276,7 @@ impl ParamSpec {
             max: self.max,
             default: self.default,
             unit: self.unit,
+            automatable: true,
         }
     }
 }
@@ -308,9 +310,19 @@ pub struct ParamInfo {
     pub max: f64,
     pub default: f64,
     pub unit: Unit,
+    /// Whether automation lanes may set this parameter while the project plays. False for
+    /// passing state and for a parameter that decides the device's delay when the graph is built.
+    pub automatable: bool,
 }
 
 impl ParamInfo {
+    /// The parameter is not automated: an automation command refuses it and a lane on it does not
+    /// play, though an existing lane can still be turned off, deleted or cleared.
+    pub const fn not_automatable(mut self) -> Self {
+        self.automatable = false;
+        self
+    }
+
     pub const fn continuous(
         id: &'static str,
         name: &'static str,
