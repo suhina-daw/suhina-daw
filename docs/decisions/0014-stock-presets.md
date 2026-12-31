@@ -4,7 +4,7 @@ read_when: preset, preset author, artist name, preset description, preset tags, 
 type: decision
 status: accepted
 built: partly
-last_verified: 2026-12-30
+last_verified: 2026-12-28
 covers:
   - presets/**
   - .github/workflows/preset-submission.yml
