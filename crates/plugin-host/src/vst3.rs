@@ -469,7 +469,10 @@ fn shared_module(key: PathBuf, open: impl FnOnce() -> Result<ModuleFile, String>
 
 /// Whether `spec` names a VST3 plug-in built into the host for tests.
 pub(crate) fn is_test(spec: &str) -> bool {
-    matches!(spec, "test:vst3" | "test:vst3-mix" | "test:vst3-mono" | "test:vst3-gate" | "test:vst3-late")
+    matches!(
+        spec,
+        "test:vst3" | "test:vst3-mix" | "test:vst3-mono" | "test:vst3-gate" | "test:vst3-late" | "test:vst3-announce"
+    )
 }
 
 /// The module and class a plug-in name points at.
@@ -1176,6 +1179,11 @@ impl Vst3Plugin {
         let raw = stream.to_com_ptr::<IBStream>().ok_or("stream")?;
         // SAFETY: a live component reading from a live stream.
         let taken = ok(unsafe { self.component.setState(raw.as_ptr()) });
+        if taken {
+            // Edits still waiting for a block are older than the state: many plug-ins tell the host
+            // their default values as they load, and those would undo it.
+            self.pending.clear();
+        }
         let ignored = taken && before.is_some() && self.component_bytes() == before;
         let parameters = if indexed && (!taken || ignored) {
             suhina_plugins::vst2::program_values(data).map_or(0, |values| self.set_parameters(&values))

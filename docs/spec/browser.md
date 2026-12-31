@@ -456,7 +456,11 @@ voice (a bank adds its first voice; a voice row inside the bank adds that voice)
 device twice: a built-in device with presets opens on them with its chevron, and *Stock presets* in
 All and Presets holds a heading per device (search finds them by name and tag). The device's own
 row, dragged or double-clicked, adds it at its defaults, and a preset's row adds it with that
-preset. Several devices dropped together are added in the order they were selected.
+preset. A device added from a preset takes the preset's name as its device name, which its header
+and menus show, and hovering its title says "Preset of <device>" (a plug-in preset file's name is
+its file name without the extension); a device added at its own row keeps the device's own name
+and has no preset hover text. Several devices dropped together are added in the order they were
+selected.
 
 ### Copying samples out
 

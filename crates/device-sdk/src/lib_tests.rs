@@ -295,3 +295,143 @@ fn midi_effect_keeps_notes_apart_per_channel_and_resends_the_channel() {
         ]
     );
 }
+
+/// A key no reader knows is refused at every level of a file, never dropped (#1360).
+#[test]
+fn unknown_keys_are_refused_at_every_level() {
+    let encoded = gain_graph().to_sd().unwrap();
+    let json: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+    for at in ["", "/device", "/device/parameters/0", "/nodes/0", "/nodes/1", "/connections/0"] {
+        let mut file = json.clone();
+        file.pointer_mut(at).unwrap()["smoothing"] = 0.into();
+        let refused = DeviceGraph::import_sd(&file.to_string()).unwrap_err();
+        assert!(refused.to_string().contains("smoothing"), "{at}: {refused}");
+    }
+}
+
+/// A project keeps the text of an embedded graph as it was imported. One with a key no reader
+/// knows, taken before such keys were refused, still plays as it did; a file with one is refused.
+#[test]
+fn a_saved_graph_with_an_unknown_key_inside_still_plays() {
+    let child = gain_graph().to_sd().unwrap();
+    let parent = |child: String| {
+        let mut graph = gain_graph();
+        graph.nodes[1] = Node::new("gain", NodeKind::Component { name: "Gain".into(), version: 1, graph: child });
+        graph.parameters.clear();
+        graph.to_sd().unwrap()
+    };
+    let render = |text: &str| {
+        let mut effect = DeviceGraph::from_sd(text).unwrap().compile().unwrap();
+        let mut audio: Vec<f32> = (0..512).map(|n| (n as f32 * 0.1).sin()).collect();
+        effect.process(&mut audio);
+        audio
+    };
+    let clean = parent(child.clone());
+    DeviceGraph::import_sd(&clean).unwrap();
+    for at in ["", "/device", "/device/parameters/0", "/nodes/0"] {
+        let mut json: serde_json::Value = serde_json::from_str(&child).unwrap();
+        json.pointer_mut(at).unwrap()["smoothing"] = 0.into();
+        let saved = parent(json.to_string());
+        assert_eq!(render(&saved), render(&clean), "{at}");
+        let refused = DeviceGraph::import_sd(&saved).unwrap_err().to_string();
+        assert!(refused.contains("node \"gain\"") && refused.contains("smoothing"), "{at}: {refused}");
+    }
+}
+
+/// A node that names a key twice is refused, not read with the last one.
+#[test]
+fn a_node_key_written_twice_is_refused() {
+    let encoded: String = gain_graph().to_sd().unwrap().split_whitespace().collect();
+    for (once, twice) in [
+        (r#""parameter":"gain""#, r#""parameter":"other","parameter":"gain""#),
+        (r#""kind":"gain""#, r#""kind":"audio_input","kind":"gain""#),
+    ] {
+        assert!(encoded.contains(once), "{encoded}");
+        let refused = DeviceGraph::from_sd(&encoded.replace(once, twice)).unwrap_err();
+        assert!(refused.to_string().contains("duplicate field"), "{refused}");
+    }
+}
+
+/// The edits of setting `id` to 1 in a graph of three toggles `a`, `b` and `t`, with `links` given
+/// as (parameter, peer, toggle that turns the link on).
+fn link_edits(links: &[(usize, &str, &str)], id: &str, current: [f64; 3]) -> Vec<(usize, f64)> {
+    let mut graph = gain_graph();
+    graph.parameters = ["a", "b", "t"].map(|id| Parameter::new(id, id, (0.0, 1.0), 0.0)).to_vec();
+    for parameter in &mut graph.parameters {
+        parameter.control = ParameterControl::Toggle;
+    }
+    for (index, peer, enabled_by) in links {
+        let link = ParameterLink { enabled_by: (*enabled_by).into(), peer: (*peer).into() };
+        graph.parameters[*index].ui.link = Some(link);
+    }
+    validate_parameters(&graph.parameters).unwrap();
+    let index = |id: &str| graph.parameters.iter().position(|p| p.id == id).unwrap();
+    graph.parameter_edits(id, 1.0, |id| current[index(id)])
+}
+
+/// Turning a link on copies a one-way link's parameter to its peer whichever comes first, and a
+/// pair linked both ways once, the earlier to the later (#1360).
+#[test]
+fn turning_a_link_on_copies_each_pair_once() {
+    let now = [0.0, 1.0, 0.0];
+    assert_eq!(link_edits(&[(0, "b", "t")], "t", now), [(2, 1.0), (1, 0.0)]);
+    assert_eq!(link_edits(&[(1, "a", "t")], "t", now), [(2, 1.0), (0, 1.0)]);
+    assert_eq!(link_edits(&[(0, "b", "t"), (1, "a", "t")], "t", now), [(2, 1.0), (1, 0.0)]);
+}
+
+/// Two links between the same parameters with a toggle each are two one-way links.
+#[test]
+fn a_link_back_with_another_toggle_does_not_stop_the_copy() {
+    let links = [(0, "b", "a"), (1, "a", "t")];
+    assert_eq!(link_edits(&links, "t", [0.0, 1.0, 0.0]), [(2, 1.0), (0, 1.0)]);
+    let links = [(0, "b", "t"), (1, "a", "b")];
+    assert_eq!(link_edits(&links, "t", [1.0, 0.0, 0.0]), [(2, 1.0), (1, 1.0)]);
+}
+
+/// A toggle that is one of the two parameters it links keeps the value it is set to, and copies
+/// that one, not the value it had.
+#[test]
+fn a_toggle_linked_to_a_parameter_keeps_the_value_it_is_set_to() {
+    // The toggle is the peer: `a` before it, then `b` after it.
+    assert_eq!(link_edits(&[(0, "t", "t")], "t", [0.0; 3]), [(2, 1.0)]);
+    assert_eq!(link_edits(&[(1, "a", "a")], "a", [0.0; 3]), [(0, 1.0)]);
+    // The toggle is the source, after its peer and before it.
+    assert_eq!(link_edits(&[(2, "b", "t")], "t", [0.0; 3]), [(2, 1.0), (1, 1.0)]);
+    assert_eq!(link_edits(&[(0, "b", "a")], "a", [0.0; 3]), [(0, 1.0), (1, 1.0)]);
+    // Linked both ways, the other one follows the toggle.
+    assert_eq!(link_edits(&[(1, "t", "t"), (2, "b", "t")], "t", [0.0; 3]), [(2, 1.0), (1, 1.0)]);
+}
+
+/// A release of an earlier key, written as a note-on without velocity too, leaves the gate open
+/// while the last key is held.
+#[test]
+fn only_the_last_key_closes_the_midi_gate() {
+    use suhina_device_api::NoteEvent;
+    let mut graph = DeviceGraph::new("org.test.gate", "Gate", DeviceRole::Instrument);
+    graph.nodes = vec![Node::new("gate", NodeKind::MidiGate), Node::audio_output("out")];
+    graph.connections = vec![Connection::new("gate", "out")];
+    for release in [|key| NoteEvent::On { key, velocity: 0.0 }, |key| NoteEvent::Off { key, velocity: 0.5 }] {
+        let mut instrument = graph.compile_instrument_at(48_000.0).unwrap();
+        let on = |key| NoteEvent::On { key, velocity: 1.0 };
+        let events = [(0, on(60)), (4, on(62)), (8, release(60)), (16, release(62))];
+        let mut audio = [0.0; 64];
+        instrument.process_instrument_context(&ProcessContext::default(), &events, &mut audio);
+        assert!(audio[..32].iter().all(|sample| *sample == 1.0), "{audio:?}");
+        assert!(audio[32..].iter().all(|sample| *sample == 0.0), "{audio:?}");
+    }
+}
+
+/// `midi_key` keeps the key after its release, as its reference says (#1360).
+#[test]
+fn the_midi_key_stays_after_its_release() {
+    use suhina_device_api::NoteEvent;
+    let mut graph = DeviceGraph::new("org.test.key", "Key", DeviceRole::Instrument);
+    graph.nodes = vec![Node::new("key", NodeKind::MidiKey), Node::audio_output("out")];
+    graph.connections = vec![Connection::new("key", "out")];
+    let mut instrument = graph.compile_instrument_at(48_000.0).unwrap();
+    let events = [(8, NoteEvent::On { key: 60, velocity: 1.0 }), (16, NoteEvent::Off { key: 60, velocity: 0.5 })];
+    let mut audio = [0.0; 64];
+    instrument.process_instrument_context(&ProcessContext::default(), &events, &mut audio);
+    assert!(audio[..16].iter().all(|sample| *sample == 0.0));
+    assert!(audio[16..].iter().all(|sample| *sample == 60.0));
+}

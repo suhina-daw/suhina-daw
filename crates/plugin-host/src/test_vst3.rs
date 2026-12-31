@@ -29,6 +29,9 @@
 //!
 //! `test:vst3-late` is the same plug-in, except that it has no parameters the first time it is
 //! asked for them, like one that makes them after it has loaded.
+//!
+//! `test:vst3-announce` is the same plug-in, except that it tells the host a gain as an
+//! edit as soon as it can, before the host gives it a state.
 
 use std::ffi::{c_char, c_void};
 use std::sync::Arc;
@@ -42,6 +45,8 @@ use vst3::{Class, ComPtr, ComRef, ComWrapper, uid};
 pub(crate) const LATENCY: u32 = 32;
 /// Most latency its latency parameter sets, in frames.
 pub(crate) const MAX_LATENCY: u32 = 4096;
+/// The gain `test:vst3-announce` tells the host as it loads.
+const ANNOUNCED_GAIN: f64 = 0.75;
 /// The id of its latency parameter.
 const LATENCY_PARAMETER: u32 = 1;
 
@@ -348,6 +353,8 @@ struct Controller {
     handler: Arc<std::sync::Mutex<Option<ComPtr<IComponentHandler>>>>,
     /// It has no parameters the next time it is asked for them (`test:vst3-late`).
     late: std::sync::atomic::AtomicBool,
+    /// It tells the host [`ANNOUNCED_GAIN`] once it has a handler (`test:vst3-announce`).
+    announce: bool,
 }
 
 impl Default for Controller {
@@ -358,6 +365,7 @@ impl Default for Controller {
             latency: std::sync::atomic::AtomicU64::new((f64::from(LATENCY) / f64::from(MAX_LATENCY)).to_bits()),
             handler: Arc::default(),
             late: std::sync::atomic::AtomicBool::default(),
+            announce: false,
         }
     }
 }
@@ -471,6 +479,10 @@ impl IEditControllerTrait for Controller {
         if let Ok(mut slot) = self.handler.lock() {
             // SAFETY: the host's handler (or null); a reference is added while it is kept.
             *slot = unsafe { ComRef::from_raw(handler) }.map(|h| h.to_com_ptr());
+            if let Some(handler) = slot.as_ref().filter(|_| self.announce) {
+                // SAFETY: the host's live handler.
+                unsafe { handler.performEdit(GAIN_PARAMETER, ANNOUNCED_GAIN) };
+            }
         }
         kResultOk
     }
@@ -639,6 +651,8 @@ struct Factory {
     gate: bool,
     /// Whether it makes `test:vst3-late`'s controller.
     late: bool,
+    /// Whether it makes `test:vst3-announce`'s controller.
+    announce: bool,
 }
 
 impl Class for Factory {
@@ -686,7 +700,8 @@ impl IPluginFactoryTrait for Factory {
             })
             .to_com_ptr::<FUnknown>(),
             CONTROLLER_CID => {
-                ComWrapper::new(Controller { late: self.late.into(), ..Controller::default() }).to_com_ptr::<FUnknown>()
+                ComWrapper::new(Controller { late: self.late.into(), announce: self.announce, ..Controller::default() })
+                    .to_com_ptr::<FUnknown>()
             }
             COMPATIBILITY_CID => ComWrapper::new(Compatibility).to_com_ptr::<FUnknown>(),
             _ => None,
@@ -723,5 +738,6 @@ impl IPluginFactory2Trait for Factory {
 pub(crate) fn factory(spec: &str) -> Option<ComPtr<IPluginFactory>> {
     let (mix, gate, late) = (spec == "test:vst3-mix", spec == "test:vst3-gate", spec == "test:vst3-late");
     let arrangement = if spec == "test:vst3-mono" { SpeakerArr::kMono } else { SpeakerArr::kStereo };
-    ComWrapper::new(Factory { arrangement, mix, gate, late }).to_com_ptr::<IPluginFactory>()
+    ComWrapper::new(Factory { arrangement, mix, gate, late, announce: spec == "test:vst3-announce" })
+        .to_com_ptr::<IPluginFactory>()
 }

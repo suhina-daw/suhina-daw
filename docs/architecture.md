@@ -3,7 +3,7 @@ description: How the crates, threads and commands fit together, from a file to t
 read_when: adding a crate or feature, where does code go, threads, audio thread, data flow, layers, player, controller
 type: system
 status: current
-last_verified: 2026-12-30
+last_verified: 2026-12-31
 covers:
   - crates/style/
   - apps/suhina/src/theme_io.rs
@@ -143,6 +143,7 @@ reads the program's RAM for the control bar and the plug-in hosts' reports their
 | `devices/vinyl-distortion` | Vinyl distortion: tracing (even harmonics in a band), pinch (odd harmonics, out of phase between the sides or mono) and crackle; shaped at twice the sample rate, 31 frames of latency. | dsp, device-api |
 | `devices/overdrive` | Pedal-style overdrive: a band into a biased, asymmetric soft curve at twice the sample rate, then tone, dynamics, dry/wet and output; 31 frames of latency. | dsp, device-api |
 | `devices/saturator` | Saturator: eight curves (Analog Clip to a six-amount waveshaper) after a drive, Color filters before the curve and their exact inverse after it, a post clip, output and dry/wet, at four times the sample rate through two IIR half-bands ([spec](spec/saturator.md)); 4 frames of latency. | dsp, device-api |
+| `devices/drum-enhancer` | Drum Enhancer: an all-in-one drum bus effect - input trim, a fixed per-side compressor, three Drive curves with a fixed tone curve and Hard's bass lift, band-limited Crunch, first-order Damp, a 100 Hz-split transient shaper, a tuned Boom resonator with Decay Q and Audition, dry/wet and output ([spec](spec/drum-enhancer.md)); no oversampling, no latency. | dsp, device-api |
 | `devices/compressor` | Compressor: stereo-linked feed-forward, peak detector on a high-passed side-chain, soft knee, attack and release in decibels, input and output gain, dry/wet for parallel compression; no latency. | dsp, device-api |
 | `devices/multiband` | Multiband: three bands split by 24 dB/octave Linkwitz-Riley crossovers (the low band through the upper all-pass, so they sum flat); per band an input gain, one level follower on the mean of both sides (on `\|x\|` in Peak mode, `x²` in RMS mode, time constants of a setting / 8 scaled by Time), an above and a below stage with quadratic knees and a shared gain limit, Amount scaling every gain in decibels; no latency ([spec](spec/multiband.md)). | dsp, device-api |
 | `devices/limiter` | Brickwall peak limiter: threshold as a drive into the ceiling, release, 1.5 ms lookahead (a sliding minimum and a moving average), so no sample comes out over the ceiling; the lookahead is its latency. | dsp, device-api |

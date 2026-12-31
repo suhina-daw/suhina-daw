@@ -4,7 +4,7 @@
 agent-dialog suhina-studio@light 4d63e7545f74dcdf
 arrangement suhina-studio@light ce550c3b73da2f14
 arrangement-scrolled suhina-studio@light 4b913eed81391d00
-browser suhina-studio@light 520cb314ba1b6ca8
+browser suhina-studio@light c6ca95f492f09ceb
 browser-plug-ins suhina-studio@light e3ebc156d30ff19b
 browser-search suhina-studio@light f7fa2b70c3a21acc
 clip-audio suhina-studio@light 5d7905b61c6ccbb7
@@ -18,7 +18,7 @@ count-in-menu suhina-studio@light 7cf76b59bfd8b189
 cpu suhina-studio@light cc5041a89e5c6067
 detail-beside suhina-studio@light 6e03b578c850dad7
 device-group suhina-studio@light 14bd19da200a6ab2
-devices suhina-studio@light c410160a8ff1657e
+devices suhina-studio@light 9f4c12426204857b
 empty-space-menu suhina-studio@light 05f9d5f630489742
 expanded-cello suhina-studio@light e448b07d4a3e30a0
 expanded-delay suhina-studio@light 4854c24c5c296780

@@ -4102,6 +4102,143 @@ fn an_arrow_steps_a_semitone_dial_by_one_and_shift_by_an_octave() {
     }
 }
 
+#[test]
+fn a_transparent_bound_readout_stays_transparent_under_panel_text_color() {
+    let mut amount = parameter("amount", false);
+    amount.value = 0.2;
+    let canvas = Arc::new(DeviceUi {
+        size: [80.0, 30.0],
+        style: Some("device-panel { color: #112233; --text-primary: #AABBCC; text-shadow: 0 1px 1px #000; }".into()),
+        controls: vec![CustomControl {
+            active_when: None,
+            id: "amount".into(),
+            name: "Amount".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 80.0, 30.0],
+            widget: None,
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("amount")),
+            drawing: vec![
+                Draw::Value {
+                    position: [40.0.into(), 4.0.into()],
+                    value: UiValue::parameter("amount", false) * UiValue::from(100.0),
+                    prefix: String::new(),
+                    suffix: " %".into(),
+                    color: [3, 1, 1, 255],
+                    size: 9.0,
+                    decimals: 0,
+                    align: TextAlign::Center,
+                },
+                Draw::Text {
+                    position: [40.0.into(), 4.0.into()],
+                    text: String::new(),
+                    color: [3, 1, 1, 0],
+                    size: 9.0,
+                    parameter: Some("amount".into()),
+                    decimals: 0,
+                    align: TextAlign::Center,
+                    format: TextFormat::Percent,
+                },
+            ],
+        }],
+        ..Default::default()
+    });
+    let parameters = [amount];
+    let mut actions = Vec::new();
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _frame = crate::kit::native_css::frame(ui);
+        show(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(80.0, 30.0)),
+            &canvas,
+            &crate::detail::device_widgets::PanelState::none(),
+            &parameters,
+            TrackId(1),
+            &crate::detail::detail_view::DeviceAt(vec![0]),
+            &mut actions,
+        );
+    });
+    output.textures_delta.clear();
+    let visible_text = |expected: &str| {
+        output.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == expected => text.override_text_color.map_or_else(
+                || text.galley.job.sections.iter().any(|section| section.format.color.a() > 0),
+                |color| color.a() > 0,
+            ),
+            _ => false,
+        })
+    };
+    assert!(!visible_text("20%"), "the transparent bound readout became visible");
+    assert!(visible_text("20 %"), "the visible value was not drawn");
+    let visible_color = output.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.job.text == "20 %" => {
+            text.galley.job.sections.first().map(|section| section.format.color)
+        }
+        _ => None,
+    });
+    assert_eq!(visible_color, Some(Color32::from_rgb(0xAA, 0xBB, 0xCC)), "palette token kept its theme color");
+}
+
+#[test]
+fn a_control_id_color_still_colors_token_drawings() {
+    let mut amount = parameter("amount", false);
+    amount.value = 0.2;
+    let canvas = Arc::new(DeviceUi {
+        size: [80.0, 30.0],
+        style: Some("#amount { color: #445566; }".into()),
+        controls: vec![CustomControl {
+            active_when: None,
+            id: "amount".into(),
+            name: "Amount".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 80.0, 30.0],
+            widget: None,
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("amount")),
+            drawing: vec![Draw::Text {
+                position: [40.0.into(), 4.0.into()],
+                text: String::new(),
+                color: [3, 1, 1, 255],
+                size: 9.0,
+                parameter: Some("amount".into()),
+                decimals: 0,
+                align: TextAlign::Center,
+                format: TextFormat::Percent,
+            }],
+        }],
+        ..Default::default()
+    });
+    let parameters = [amount];
+    let mut actions = Vec::new();
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _frame = crate::kit::native_css::frame(ui);
+        show(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(80.0, 30.0)),
+            &canvas,
+            &crate::detail::device_widgets::PanelState::none(),
+            &parameters,
+            TrackId(1),
+            &crate::detail::detail_view::DeviceAt(vec![0]),
+            &mut actions,
+        );
+    });
+    output.textures_delta.clear();
+    let color = output.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.job.text == "20%" => {
+            text.galley.job.sections.first().map(|section| section.format.color)
+        }
+        _ => None,
+    });
+    assert_eq!(color, Some(Color32::from_rgb(0x44, 0x55, 0x66)));
+}
+
 /// A number typed into a dial shows on its value text under it (`0 st`): on the readout's line, as
 /// wide as the dial, not over the dial, which stays in sight. A button is its own text, so the
 /// whole button takes it.

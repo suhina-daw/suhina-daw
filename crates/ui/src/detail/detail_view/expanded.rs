@@ -248,19 +248,20 @@ pub fn show_expanded(
                 let ink = header_el.color();
                 let header_fill = header_el.background();
                 drop(header_el);
+                let mut header_tooltip: Option<(egui::Response, &'static str)> = None;
                 if !canvas.strip {
                     // The window's header moves it; a double click puts it back in the middle.
                     let grip = header.with_max_x(header.right() - 32.0);
                     let drag = ui
                         .interact(grip, Id::unique("device-expanded-move"), Sense::click_and_drag())
-                        .on_hover_cursor(egui::CursorIcon::Grab)
-                        .on_hover_text("Drag to move the panel; double click centers it");
+                        .on_hover_cursor(egui::CursorIcon::Grab);
                     if drag.double_clicked() {
                         ui.ctx().data_mut(|d| d.remove::<Vec2>(place_id));
                     } else if drag.dragged() {
                         let moved = floating_window(room, slice.size(), slice.min - room.min + drag.drag_delta());
                         ui.ctx().data_mut(|d| d.insert_temp(place_id, moved.min - room.min));
                     }
+                    header_tooltip = Some((drag, "Drag to move the panel; double click centers it"));
                     // The corner at the bottom right resizes it: the canvas scales as a whole with
                     // it, keeping its shape; a double click gives it its own size again.
                     let corner = Rect::from_min_size(rect.max - Vec2::splat(GRIP), Vec2::splat(GRIP));
@@ -290,14 +291,14 @@ pub fn show_expanded(
                     let grip = header.with_max_x(header.right() - 32.0);
                     let drag = ui
                         .interact(grip, Id::unique("device-expanded-resize"), Sense::click_and_drag())
-                        .on_hover_cursor(egui::CursorIcon::ResizeVertical)
-                        .on_hover_text("Drag up or down to change the height; double click fits it");
+                        .on_hover_cursor(egui::CursorIcon::ResizeVertical);
                     if drag.double_clicked() {
                         ui.ctx().data_mut(|d| d.remove::<f32>(height_id));
                     } else if drag.dragged() {
                         let height = (slice.height() - drag.drag_delta().y).clamp(least, area.height().max(least));
                         ui.ctx().data_mut(|d| d.insert_temp(height_id, height));
                     }
+                    header_tooltip = Some((drag, "Drag up or down to change the height; double click fits it"));
                 }
                 let mut name_right = header.right() - 32.0;
                 if !device.map_candidates.is_empty() {
@@ -317,7 +318,8 @@ pub fn show_expanded(
                     }
                 }
                 let name = header.shrink2(Vec2::new(PAD * 2.0, 0.0)).with_max_x(name_right.max(header.left() + PAD));
-                if !crate::app::renaming_device(ui.ctx(), track, &device.at) {
+                let renaming = crate::app::renaming_device(ui.ctx(), track, &device.at);
+                if !renaming {
                     let font = theme::ui_font(theme::TEXT);
                     widgets::text_in(&painter, name, Align2::LEFT_CENTER, &device.name, font, ink);
                 }
@@ -329,6 +331,9 @@ pub fn show_expanded(
                     (name, header_fill, ink, theme::TEXT),
                     true,
                 );
+                if let Some((response, rest)) = header_tooltip {
+                    let _ = response.on_hover_text(panel_tooltip(ui, name, device, renaming, rest, true));
+                }
                 let close =
                     Rect::from_min_size(Pos2::new(header.right() - 28.0, header.top() + 3.0), Vec2::new(24.0, 20.0));
                 let response =

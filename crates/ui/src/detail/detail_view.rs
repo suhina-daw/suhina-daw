@@ -541,9 +541,8 @@ fn device_strip(
     selected: bool,
     actions: &mut Vec<Action>,
 ) -> bool {
-    let strip = ui
-        .interact(rect, Id::unique(("device-panel", track.0, &device.at)), Sense::click_and_drag())
-        .on_hover_text(format!("{}: double-click to open its panel again", device.name));
+    let strip = ui.interact(rect, Id::unique(("device-panel", track.0, &device.at)), Sense::click_and_drag());
+    let strip_hint = format!("{}: double-click to open its panel again", device.name);
     if strip.drag_started_by(egui::PointerButton::Primary) && device.at.top() {
         crate::interaction::drop::start_device_carry(ui.ctx(), track, device.index);
     }
@@ -605,7 +604,8 @@ fn device_strip(
     let ink = if device.enabled { bright } else { dim };
     if across {
         let name = Rect::from_min_max(Pos2::new(switch.right() + PAD, header.top()), header.max);
-        if !crate::app::renaming_device(ui.ctx(), track, &device.at) {
+        let renaming = crate::app::renaming_device(ui.ctx(), track, &device.at);
+        if !renaming {
             widgets::text_in(painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT_SMALL), ink);
         }
         crate::app::note_device_name(
@@ -616,12 +616,14 @@ fn device_strip(
             (name, header_fill, ink, theme::TEXT_SMALL),
             true,
         );
+        let clicked = strip.clicked();
+        let _ = strip.on_hover_text(panel_tooltip(ui, name, device, renaming, &strip_hint, true));
         drop(own);
         if selected {
             let edge = strip_element(device, true).enter().accent();
             painter.rect_stroke(rect, 1.0, theme::hairline(edge), egui::StrokeKind::Inside);
         }
-        return strip.clicked();
+        return clicked;
     }
     // The name, read from the bottom up, cut short to the strip's height.
     let room = Rect::from_min_max(Pos2::new(content.left(), header.bottom() + PAD), content.max);
@@ -655,7 +657,10 @@ fn device_strip(
         let edge = strip_element(device, true).enter().accent();
         painter.rect_stroke(rect, 1.0, theme::hairline(edge), egui::StrokeKind::Inside);
     }
-    strip.clicked()
+    let clicked = strip.clicked();
+    let renaming = crate::app::renaming_device(ui.ctx(), track, &device.at);
+    let _ = strip.on_hover_text(panel_tooltip(ui, room, device, renaming, &strip_hint, true));
+    clicked
 }
 
 /// How wide the field is that a folded strip's name is renamed in (Ctrl+R), opening across from
@@ -1541,6 +1546,21 @@ fn hint(painter: &egui::Painter, area: Rect, text: &str) {
     painter.text(area.center(), Align2::CENTER_CENTER, text, theme::ui_font(theme::TEXT), hint_ink());
 }
 
+/// The hover text of a device's panel: over its title, `Preset of <device>` when a preset named
+/// it, else `rest`. Where `rest` is the only hint the panel shows (`keep_rest`), it stays under
+/// the preset line.
+fn panel_tooltip(ui: &Ui, title: Rect, device: &DeviceBox, renaming: bool, rest: &str, keep_rest: bool) -> String {
+    let over_title = !renaming && ui.ctx().pointer_hover_pos().is_some_and(|p| title.contains(p));
+    match (over_title, device.preset_of.as_deref()) {
+        (true, Some(origin)) if keep_rest => format!("Preset of {origin}\n{rest}"),
+        (true, Some(origin)) => format!("Preset of {origin}"),
+        _ => rest.to_owned(),
+    }
+}
+
+/// The hint a device panel shows on hover, outside its title.
+const PANEL_HINT: &str = "Right-click for the device's menu; drag onto another track to move it there, Ctrl to copy it";
+
 /// A device's on switch in its header, `on` while it runs: a power symbol (a ring open at the
 /// top, a stroke down into it), drawn in `bright` (the header's `color`) while on, else in `dim`.
 /// It is `button#control-device-on`, `[checked]` while on, and a theme's rule that reaches it, one
@@ -1607,9 +1627,7 @@ fn device_panel(
     // the preset name's field and button live here (the slot menu does the same). Its label is
     // the screen-reader and test name the chain drew for it before. A click selects the device,
     // so the Delete key takes it off the track.
-    let panel = ui
-        .interact(rect, Id::unique(("device-panel", track.0, &device.at)), Sense::click_and_drag())
-        .on_hover_text("Right-click for the device's menu; drag onto another track to move it there, Ctrl to copy it");
+    let panel = ui.interact(rect, Id::unique(("device-panel", track.0, &device.at)), Sense::click_and_drag());
     if panel.drag_started_by(egui::PointerButton::Primary) && device.at.top() {
         crate::interaction::drop::start_device_carry(ui.ctx(), track, device.index);
     }
@@ -1991,7 +2009,8 @@ fn device_panel(
     };
     let name =
         Rect::from_min_max(Pos2::new(name_left, header.top()), Pos2::new(name_right.max(name_left), header.bottom()));
-    if !crate::app::renaming_device(ui.ctx(), track, &device.at) {
+    let renaming = crate::app::renaming_device(ui.ctx(), track, &device.at);
+    if !renaming {
         widgets::text_in(painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT), name_color);
     }
     crate::app::note_device_name(
@@ -2002,6 +2021,7 @@ fn device_panel(
         (name, header_fill, name_color, theme::TEXT),
         true,
     );
+    let _ = panel.on_hover_text(panel_tooltip(ui, name, device, renaming, PANEL_HINT, false));
     let kind_rect =
         Rect::from_min_max(Pos2::new(kind_left, header.top()), Pos2::new(kind_left + kind_width, header.bottom()));
     widgets::text_in(painter, kind_rect, Align2::RIGHT_CENTER, kind, theme::ui_font(theme::TEXT_TINY), dim);

@@ -1978,6 +1978,8 @@ fn every_feature() -> Project {
     // Version 26: a built-in device's controller-dial parameter map extension.
     project.channels[0].devices[0].set_parameter_map(&["volume".into(), "filter_freq".into()]).unwrap();
     project.channels[0].devices[0].save_parameter_map_config("Live", &["filter_freq".into(), "volume".into()]).unwrap();
+    // Version 36: the name a device had before a preset named it.
+    project.channels[0].devices[0].set_preset_of("FM Synth");
     // Version 11: a clip's own swing (#1221).
     project.arrangement.lanes[0].clips[0].swing = ClipSwing { amount: 0.6, own: true };
     // Version 13: a note's velocity range (#1282).
@@ -2252,6 +2254,10 @@ fn a_file_of_every_version_reads() {
             {
                 clip.audio.warp.formants = 0.0;
             }
+        }
+        if version < 36 {
+            // The preset-origin marker came with version 36 (docs/spec/suhina-format.md).
+            expected.channels[0].devices[0].clear_preset_of();
         }
         // Devices get their ids in document order when a file before version 6 is read.
         assert_eq!(from_json(&text).map(renumbered), Ok(renumbered(expected)), "version {version}");
@@ -2939,6 +2945,7 @@ fn a_project_without_curves_writes_what_version_24_wrote() {
         clip.audio.warp.formants = WarpSettings::default().formants;
     }
     project.channels[0].devices[0].clear_parameter_map();
+    project.channels[0].devices[0].clear_preset_of();
     let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 24", 1);
     let v24 = std::fs::read_to_string(version_file(24)).unwrap().replace("\r\n", "\n");
     assert!(written == v24, "a project without curves writes something else than version 24 did");
