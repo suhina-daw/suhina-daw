@@ -20,8 +20,9 @@
 //! low-latency one (IIR half-band), first-order filters and shelves, a state-variable filter with
 //! every second-order response, delay lines with linear and cubic interpolation and a Schroeder
 //! allpass, a trim delay that moves smoothly while running, a windowed-sinc polyphase resampler and
-//! IR convolution (uniform-partitioned, `fft-convolver`) with its `Ir`. Real-time safe, panic-free
-//! on any input.
+//! IR convolution (uniform-partitioned, `fft-convolver`) with its `Ir`, and drum building blocks
+//! (a swept sine oscillator, deterministic noise, an inharmonic square bank and decay and burst
+//! envelopes). Real-time safe, panic-free on any input.
 
 pub mod analyser;
 pub mod band_dynamics;
@@ -32,6 +33,7 @@ pub mod convolver;
 pub mod crossover;
 pub mod dc;
 pub mod delay;
+pub mod drum;
 pub mod emphasis;
 pub mod envelope;
 pub mod first_order;

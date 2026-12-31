@@ -37,6 +37,7 @@ expanded-viola suhina-meadow 862be2172a4635de
 expanded-violin suhina-meadow 177a0aabfa507547
 export-dialog suhina-meadow e283a7263cdf8f62
 grid-menu suhina-meadow ece660f93f583bce
+instrument-drum-synth suhina-meadow aa9c5fc893d33c92
 instrument-instrument suhina-meadow 97c0e5612809601d
 instrument-sampler suhina-meadow d67f5ad635c73e1c
 launcher suhina-meadow 0562df6bd9815611
@@ -50,7 +51,7 @@ new-theme-dialog suhina-meadow 55f39647b3434e51
 piano-roll suhina-meadow 3d86e026311dc166
 project-dialog suhina-meadow 244b71f933d3b570
 quantize-menu suhina-meadow f08171bfd56e9f0c
-quick-add suhina-meadow 7c32b54f963cf4f9
+quick-add suhina-meadow 68c0fdcfa447ede4
 sample-map suhina-meadow 5e346cb8d8f353b6
 save-dialog suhina-meadow e123d69535ecc41e
 settings suhina-meadow 8f3d092acd7d66c3

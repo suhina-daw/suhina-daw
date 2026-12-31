@@ -37,6 +37,7 @@ expanded-viola suhina-blocks 8ba2d2b4c042f7b0
 expanded-violin suhina-blocks 230f9141342dab5f
 export-dialog suhina-blocks a53d13547f50e75f
 grid-menu suhina-blocks 96815de99e10b219
+instrument-drum-synth suhina-blocks 47f6bcd5bd404425
 instrument-instrument suhina-blocks 71349b16f920f727
 instrument-sampler suhina-blocks db0c1988e833c736
 launcher suhina-blocks ee6ada13a4d619be
@@ -50,7 +51,7 @@ new-theme-dialog suhina-blocks 03f1dba980381b7f
 piano-roll suhina-blocks 7f8fb3fef02a47e7
 project-dialog suhina-blocks d075708ed8d2b78d
 quantize-menu suhina-blocks a5910324d34eef41
-quick-add suhina-blocks f5e22bf0947bacb2
+quick-add suhina-blocks b2a264d0de21973b
 sample-map suhina-blocks 5c9686ff60af8ebd
 save-dialog suhina-blocks 15328e067c7e4b46
 settings suhina-blocks 60b1255a12e71b78
