@@ -3,7 +3,7 @@ description: Native-device CLAP and VST3 export identities, host conversion, sta
 read_when: native device export, stock CLAP, stock VST3, plugin factory, export state
 type: spec
 status: draft
-last_verified: 2027-01-01
+last_verified: 2027-01-02
 covers:
   - crates/plugin-host/src/exports/
   - crates/plugin-host/tests/device_exports.rs
