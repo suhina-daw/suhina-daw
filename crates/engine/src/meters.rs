@@ -740,7 +740,9 @@ impl Levels {
         let own = |track: TrackId| -> (f32, f32) {
             let Some(channel) = channel_of(track) else { return (0.0, 0.0) };
             let until = channel.output.or(master.filter(|&m| m != channel.id));
-            gains_until(project, track, until, true).unwrap_or((0.0, 0.0))
+            // Like the audible path, apply a chain's live pan once, after its devices.
+            let live_pan = chains.iter().any(|c| c.track == track && c.built_pan.is_some());
+            gains_until(project, track, until, !live_pan).unwrap_or((0.0, 0.0))
         };
         let ratio = |a: f32, b: f32| if b > 0.0 && b.is_finite() { a / b } else { 0.0 };
         let mut direct = Vec::with_capacity(tracks.len());
@@ -864,10 +866,23 @@ impl Levels {
             let Some(&(gain_left, gain_right)) = self.chained.get(slot) else { continue };
             let at = slot * MAX_BLOCK * 2;
             let Some(to) = self.buffer.get_mut(at..at + frames * 2) else { continue };
-            for ([l, r], [cl, cr]) in to.as_chunks_mut::<2>().0.iter_mut().zip(chain.output(frames).as_chunks::<2>().0)
-            {
-                *l += cl * gain_left;
-                *r += cr * gain_right;
+            // Keep the strip local: downstream group and Main gains belong to their own meters.
+            let pairs = to.as_chunks_mut::<2>().0.iter_mut().zip(chain.output(frames).as_chunks::<2>().0);
+            let (left, right) = chain.pan;
+            if chain.mix.is_none() && chain.live.steady() && left.steady() && right.steady() {
+                let volume = chain.live.at(0);
+                let gains = (gain_left * volume * left.at(0), gain_right * volume * right.at(0));
+                for ([l, r], [cl, cr]) in pairs {
+                    *l += cl * gains.0;
+                    *r += cr * gains.1;
+                }
+            } else {
+                for (frame, ([l, r], [cl, cr])) in pairs.enumerate() {
+                    let (ll, lr) = chain.mix.as_ref().map_or((1.0, 1.0), |mix| mix.gains(frame));
+                    let volume = chain.live.at(frame);
+                    *l += cl * gain_left * ll * volume * left.at(frame);
+                    *r += cr * gain_right * lr * volume * right.at(frame);
+                }
             }
             if let Some(touched) = self.touched.get_mut(slot) {
                 *touched = true;

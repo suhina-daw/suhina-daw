@@ -23,6 +23,9 @@ without changing the scale, ballistics or clip reset behaviour.
 
 ## What is measured
 
+While a song plays, the strip meters follow live volume and pan changes and automation,
+including a move still in progress. There is no need to stop or make another edit first.
+
 - **A track** is measured at its own level: after its own devices, volume and pan, before the
   groups and the main channel it plays through. Turning the main volume or a group's volume down
   does not move a track's meter; turning the track itself down does.
