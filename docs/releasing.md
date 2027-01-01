@@ -485,8 +485,10 @@ and macOS runs everything on one runner. `cargo test` ran the test binaries one 
 nextest runs every test in a process of its own and the tests of every binary side by side, and
 `--partition slice:N/3` gives each runner every third test in order, so each runner gets a third of
 each binary. Each partition compiles the tests itself from `main`'s cache, which the first
-partition saves; the doc tests, which nextest does not run, run in the first partition with
-`cargo test --doc`, and the engine's tests again on four render threads
+partition saves. That partition also runs `cargo test --doc`, since nextest skips doc tests.
+The second runs the native device export tests and the third drives the 32-bit host on Windows.
+This keeps both extra builds out of the cache that every runner downloads.
+The engine's tests on four render threads
 (`SUHINA_RENDER_THREADS=4`, ADR 0038 › 16) are split between the partitions the same way. They are
 picked from the workspace build with `-E "package(suhina-engine)"`, not built with `-p`: cargo
 resolves the dependencies' features for the one package then, and compiled a share of them again.

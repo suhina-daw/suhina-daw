@@ -310,8 +310,8 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev xvfb
       - uses: ./.github/actions/rust
-      # The partitions build the same thing, so they share one cache, which the first saves on
-      # main (the other two would only race it to the same key).
+      # Only the first partition saves the shared native test build. Keep the optional
+      # export build and the Windows i686 target off the runner that writes this cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && matrix.partition == 1 }}
@@ -359,14 +359,14 @@ jobs:
         run: cargo nextest run --workspace -E "package(suhina-engine)" --profile ci --partition "slice:${{ matrix.partition }}/3"
         env:
           SUHINA_RENDER_THREADS: "4"
-      # nextest does not run documentation tests; the first partition runs them with cargo.
+      # Give each extra build its own partition. nextest does not run documentation tests.
       - name: Documentation tests
         if: matrix.partition == 1
         run: cargo test --workspace --doc
       # The 64-bit side driving the 32-bit host (crates/plugin-host/tests/bridge.rs): the test
       # plug-ins of every format, audio, events and state across the two bitnesses.
       - name: 32-bit plug-in host driven from the 64-bit side
-        if: runner.os == 'Windows' && matrix.partition == 1
+        if: runner.os == 'Windows' && matrix.partition == 3
         shell: bash
         run: |
           rustup target add i686-pc-windows-msvc
@@ -379,10 +379,10 @@ jobs:
           # Select the test target before Cargo builds. A nextest filter alone rebuilds the UI too.
           SUHINA_TEST_BRIDGE_HOST="$host" cargo nextest run --workspace --test bridge --profile ci
       - name: Native device export runtime
-        if: matrix.partition == 1
+        if: matrix.partition == 2
         run: cargo test -p suhina-plugin-host --lib --features device-exports
       - name: Native CLAP and VST3 artifacts through the sandbox host
-        if: matrix.partition == 1
+        if: matrix.partition == 2
         run: python scripts/device_exports.py test
       # A change to how the built-in themes look is flagged for the reviewer, not failed: the
       # recordings are written on the default branch after the merge (docs-generated.yml), so a pull
