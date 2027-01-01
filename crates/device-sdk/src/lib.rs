@@ -22,6 +22,7 @@ use std::fmt;
 use std::io::Read;
 use std::path::Path;
 
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 pub mod author;
@@ -464,6 +465,8 @@ impl DeviceGraph {
     /// is an error: it is a misspelt setting, or one of a newer Suhina.
     pub fn import_sd(text: &str) -> Result<Self, DeviceSdkError> {
         let (graph, unknown) = Self::parse(text)?;
+        let _known: FileKeys =
+            serde_json::from_str(text).map_err(|error| DeviceSdkError(format!("invalid .sd JSON: {error}")))?;
         if let Some(unknown) = unknown {
             return Err(DeviceSdkError(format!("invalid .sd JSON: unknown field {unknown}")));
         }
@@ -479,7 +482,8 @@ impl DeviceGraph {
         Ok(graph)
     }
 
-    /// The graph in `text`, and the first key in it that no reader knows.
+    /// The graph in `text`, and the first key of its nodes that no reader knows; [`FileKeys`] finds
+    /// the others.
     fn parse(text: &str) -> Result<(Self, Option<String>), DeviceSdkError> {
         if text.len() > MAX_FILE_BYTES {
             return Err(DeviceSdkError(format!("a .sd file is limited to {} KiB", MAX_FILE_BYTES / 1024)));
@@ -528,7 +532,7 @@ impl DeviceGraph {
                 return Err(DeviceSdkError("version 1 connections must form a linear chain".into()));
             }
         }
-        let unknown = file.unknown_key();
+        let unknown = file.unknown_node_key();
         let graph: Self = file.into();
         graph.validate()?;
         Ok((graph, unknown))
@@ -705,8 +709,8 @@ impl Connection {
     }
 }
 
-/// The keys of an object that its struct has no field for.
-type UnknownKeys = std::collections::BTreeMap<String, serde::de::IgnoredAny>;
+/// The keys of a node that [`NodeV1`] has no field of its own for.
+type UnknownKeys = std::collections::BTreeMap<String, IgnoredAny>;
 
 #[derive(Serialize, Deserialize)]
 struct FileV1 {
@@ -717,31 +721,62 @@ struct FileV1 {
     connections: Vec<Connection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     editor: Option<editor::Editor>,
-    #[serde(flatten, skip_serializing)]
-    unknown: UnknownKeys,
 }
 
 impl FileV1 {
-    /// The first key no reader knows, with where it is. The objects without `unknown` refuse
-    /// theirs as they are read.
-    fn unknown_key(&self) -> Option<String> {
-        let named = |keys: &UnknownKeys, place: String| keys.keys().next().map(|key| format!("`{key}` in {place}"));
-        named(&self.unknown, "the file".into())
-            .or_else(|| named(&self.device.unknown, "device".into()))
-            .or_else(|| {
-                let mut parameters = self.device.parameters.iter();
-                parameters.find_map(|p| named(&p.unknown, format!("parameter {:?}", p.id)))
-            })
-            .or_else(|| {
-                self.nodes.iter().find_map(|node| {
-                    let extra = node.keys.keys().find(|key| *key != "kind")?;
-                    // serde refuses an unknown key of a kind that has keys, and drops one of a kind
-                    // without any.
-                    let kind = serde_json::to_value(&node.kind).ok()?;
-                    (kind.as_object()?.len() == 1).then(|| format!("`{extra}` in node {:?}", node.id))
-                })
-            })
+    /// The first key of a node that no reader knows, with where it is.
+    fn unknown_node_key(&self) -> Option<String> {
+        self.nodes.iter().find_map(|node| {
+            let extra = node.keys.keys().find(|key| *key != "kind")?;
+            // serde refuses an unknown key of a kind that has keys, and drops one of a kind
+            // without any.
+            let kind = serde_json::to_value(&node.kind).ok()?;
+            (kind.as_object()?.len() == 1).then(|| format!("`{extra}` in node {:?}", node.id))
+        })
     }
+}
+
+/// The keys of [`FileV1`], read once more for a file being imported: any other is an error. It is
+/// apart from the reader because a `flatten` that collects unknown keys decodes their values too,
+/// and one it cannot decode would stop a stored graph from playing (#2049).
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FileKeys {
+    format: IgnoredAny,
+    version: IgnoredAny,
+    device: DeviceKeys,
+    nodes: IgnoredAny,
+    connections: IgnoredAny,
+    editor: IgnoredAny,
+}
+
+/// The keys of [`DeviceV1`], as [`FileKeys`].
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct DeviceKeys {
+    ui: IgnoredAny,
+    expanded: IgnoredAny,
+    id: IgnoredAny,
+    version: IgnoredAny,
+    migrations: IgnoredAny,
+    name: IgnoredAny,
+    role: IgnoredAny,
+    parameters: Vec<ParameterKeys>,
+}
+
+/// The keys of [`ParameterV1`], as [`FileKeys`].
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ParameterKeys {
+    id: IgnoredAny,
+    name: IgnoredAny,
+    min: IgnoredAny,
+    max: IgnoredAny,
+    default: IgnoredAny,
+    control: IgnoredAny,
+    unit: IgnoredAny,
+    ui: IgnoredAny,
+    smoothing_ms: IgnoredAny,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -758,8 +793,6 @@ struct DeviceV1 {
     name: String,
     role: DeviceRole,
     parameters: Vec<ParameterV1>,
-    #[serde(flatten, skip_serializing)]
-    unknown: UnknownKeys,
 }
 
 fn initial_device_version() -> u32 {
@@ -781,8 +814,6 @@ struct ParameterV1 {
     ui: ParameterUi,
     #[serde(default = "default_smoothing_ms")]
     smoothing_ms: f64,
-    #[serde(flatten, skip_serializing)]
-    unknown: UnknownKeys,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -844,15 +875,12 @@ impl From<&DeviceGraph> for FileV1 {
                         unit: parameter.unit.clone(),
                         ui: parameter.ui.clone(),
                         smoothing_ms: parameter.smoothing_ms,
-                        unknown: UnknownKeys::new(),
                     })
                     .collect(),
-                unknown: UnknownKeys::new(),
             },
             nodes,
             connections: graph.connections.clone(),
             editor: graph.editor.clone(),
-            unknown: UnknownKeys::new(),
         }
     }
 }
