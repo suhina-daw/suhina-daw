@@ -267,8 +267,7 @@ jobs:
         run: |
           rustc --test third_party/cpal/src/host/asio/callback_cycle.rs -o callback-cycle-tests.exe
           ./callback-cycle-tests.exe
-      # The 32-bit plug-in host, the bridge for 32-bit Windows plug-ins: it builds without ARA
-      # (ara_off.rs), which the steps above never compile.
+      # The 32-bit plug-in host builds without ARA (ara_off.rs) or the native host's Faust compiler.
       - name: 32-bit plug-in host
         if: runner.os == 'Windows'
         run: |
@@ -371,8 +370,14 @@ jobs:
         shell: bash
         run: |
           rustup target add i686-pc-windows-msvc
+          deps=$(cargo tree --locked -p suhina-plugin-host --target i686-pc-windows-msvc --edges normal,build --prefix none)
+          if grep -q '^faust v' <<< "$deps"; then
+            echo "::error::The 32-bit plug-in bridge should not build the Faust compiler."
+            exit 1
+          fi
           host=$(python scripts/bridge_host.py | tail -n 1)
-          SUHINA_TEST_BRIDGE_HOST="$host" cargo nextest run --workspace -E "binary(bridge)" --profile ci
+          # Select the test target before Cargo builds. A nextest filter alone rebuilds the UI too.
+          SUHINA_TEST_BRIDGE_HOST="$host" cargo nextest run --workspace --test bridge --profile ci
       - name: Native device export runtime
         if: matrix.partition == 1
         run: cargo test -p suhina-plugin-host --lib --features device-exports
