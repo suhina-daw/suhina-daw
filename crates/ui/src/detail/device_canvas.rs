@@ -1163,7 +1163,9 @@ fn sample_recording(
         if menu::toggle(ui, "Arm track", armed).clicked() {
             actions.push(Action::new("track.setArm", json!({"track":track.0, "armed":!armed})));
         }
-        crate::interaction::menus::audio_input_choices(ui, track, &input, channels, actions);
+        crate::kit::menu::scrolling(ui, |ui| {
+            crate::interaction::menus::audio_input_choices(ui, track, &input, channels, actions);
+        });
     });
     for (text, on, x) in [(if recording { "Recording" } else { "Record" }, true, 8.), ("Stop", false, 90.)] {
         if !on && !recording {

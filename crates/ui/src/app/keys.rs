@@ -215,6 +215,7 @@ impl App {
         {
             self.typing_keys(ui);
         }
+        let menu_open = egui::Popup::is_any_open(ui.ctx());
         // A prompt waiting on a stored edit (the ARA one) included: a key that changed the
         // project meanwhile would leave that edit naming what is gone.
         if ui.ctx().egui_wants_keyboard_input()
@@ -224,9 +225,11 @@ impl App {
             || (self.settings_open && self.page.capture.is_some())
             || widgets::value_active(ui.ctx())
         {
-            // The Configure dialog leaves the computer keyboard's held notes no release event to
-            // read; end them here instead of letting them sound on.
-            if self.plugin_configure.is_some() {
+            // The Configure dialog, and a menu with an entry highlighted, leave the computer
+            // keyboard's held notes no release event to read; end them here instead of letting them
+            // sound on. The expanded device editor's keys were read above.
+            if self.plugin_configure.is_some() || (menu_open && !crate::detail::device_canvas::owns_keyboard(ui.ctx()))
+            {
                 self.release_typing_keys();
             }
             return;
@@ -234,7 +237,9 @@ impl App {
         // With the computer keyboard on, its keys play notes and run no shortcut (#944).
         self.typing_keys(ui);
         // A row of the browser pressed last: the arrows move through its list.
-        if self.browser_part > 0.001 {
+        // An open menu has the arrows: egui moves its highlight with them, so neither the browser's
+        // list nor the selection behind the menu follows.
+        if self.browser_part > 0.001 && !menu_open {
             crate::browser::browser_view::list_keys(ui, &mut self.browser);
         }
         // The piano roll's right-click menu holds the keys while it is open: Escape closes it,
@@ -258,13 +263,16 @@ impl App {
         // only while it does not, as the two share keys.
         let notes = self.piano_roll.focused || self.audio_editor_has_keyboard();
         let pressed = ui.input_mut(|i| {
-            self.keymap.pressed(i, |id| {
+            let menus_own = if menu_open { take_arrows(i) } else { Vec::new() };
+            let pressed = self.keymap.pressed(i, |id| {
                 if notes {
                     !crate::settings::keymap::not_in_piano_roll(id)
                 } else {
                     !crate::settings::keymap::piano_roll_only(id)
                 }
-            })
+            });
+            i.events.extend(menus_own);
+            pressed
         });
         // The window reports Ctrl+V only while the system clipboard holds text
         // (`keymap::clipboard_keys`): the copy and cut commands that ran put a line there
@@ -274,6 +282,17 @@ impl App {
             self.do_action(&action, actions);
         }
     }
+}
+
+/// Takes the arrow keys without a modifier out of the frame's events, for the menu that has them.
+fn take_arrows(input: &mut egui::InputState) -> Vec<egui::Event> {
+    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+    let (arrows, others) = std::mem::take(&mut input.events).into_iter().partition(|event| {
+        matches!(event, egui::Event::Key { key: ArrowUp | ArrowDown | ArrowLeft | ArrowRight, modifiers, .. }
+            if modifiers.is_none())
+    });
+    input.events = others;
+    arrows
 }
 
 /// Whether the non-blocking plug-in loading or audio-preparation dialog is showing. While audio
@@ -317,15 +336,25 @@ pub(super) fn editor_shortcuts(ctx: &egui::Context, presses: Vec<suhina_plugins:
 /// A control a screen reader focuses keeps it for the frame it asked in, so that the frame can
 /// scroll it into view (egui 0.37 hands that focus over before the frame, not as the control is
 /// drawn).
+/// An open menu is the other exception: its highlighted entry is the focus, and the arrow keys move
+/// it from entry to entry. Tab stays the shortcuts'.
 pub(super) fn keys_for_shortcuts(ctx: &egui::Context) {
     let focused = ctx.memory(|m| m.focused());
+    let menu_open = egui::Popup::is_any_open(ctx);
+    let highlighted = menu_open
+        && focused
+            .and_then(|id| ctx.read_response(id))
+            .is_some_and(|entry| entry.layer_id.order == egui::Order::Foreground);
+    let arrows = menu_open && !ctx.input(|i| i.key_pressed(egui::Key::Tab));
     let typing = focused.is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
     let asked =
         focused.is_some_and(|id| ctx.input(|i| i.has_accesskit_action_request(id, egui::accesskit::Action::Focus)));
     if !typing && !asked {
         ctx.memory_mut(|m| {
-            m.move_focus(egui::FocusDirection::None);
-            if let Some(id) = focused {
+            if !arrows {
+                m.move_focus(egui::FocusDirection::None);
+            }
+            if let Some(id) = focused.filter(|_| !highlighted) {
                 m.surrender_focus(id);
             }
         });

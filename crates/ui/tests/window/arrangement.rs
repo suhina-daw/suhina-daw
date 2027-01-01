@@ -3984,6 +3984,132 @@ fn tall_tracks_scroll_on_to_the_empty_space_under_them() {
     assert!(button.bottom() <= screen.bottom() && button.top() >= screen.top(), "{button:?} in {screen:?}");
 }
 
+/// A finger's drag on a touch screen from `from`, `by` along.
+fn finger_drag(harness: &mut Harness<'static, App>, from: egui::Pos2, by: egui::Vec2) {
+    let touch = |phase, pos| egui::Event::Touch {
+        device_id: egui::TouchDeviceId(1),
+        id: egui::TouchId(1),
+        phase,
+        pos,
+        force: None,
+    };
+    harness.event(touch(egui::TouchPhase::Start, from));
+    harness.drag_at(from);
+    harness.step();
+    for part in [0.25, 0.5, 0.75, 1.0] {
+        let at = from + by * part;
+        harness.event(touch(egui::TouchPhase::Move, at));
+        harness.hover_at(at);
+        harness.step();
+    }
+    harness.event(touch(egui::TouchPhase::End, from + by));
+    harness.drop_at(from + by);
+    harness.run();
+}
+
+/// #1997: a finger's drag from an empty spot of a lane, or from the empty space under the tracks,
+/// moves the timeline and selects no time.
+#[test]
+fn a_finger_dragged_over_empty_space_moves_the_arrangement() {
+    // Short frames: a finger held still for 0.8 seconds opens a menu instead of dragging.
+    let mut harness = window_with_step(demo_app(), 1.0 / 60.0);
+    harness.get_by_label("Arrangement view").click();
+    harness.run();
+    let drag = |harness: &mut Harness<'static, App>, from: egui::Pos2, by: f32| {
+        finger_drag(harness, from, egui::vec2(by, 0.0));
+        harness.state().arrangement().scroll.x
+    };
+    // Bass's lane is empty before Root at bar 9, 256 points in.
+    let bass = harness.get_by_label("Track Bass").rect();
+    let along = drag(&mut harness, egui::pos2(bass.right() + 230.0, bass.center().y), -200.0);
+    assert!(along > 100.0, "the timeline follows the finger: {along}");
+    assert!(harness.state().arrangement().time_selection().is_none(), "and no time is selected");
+    // Under the tracks, back the other way.
+    let button = harness.get_by_label("+ Audio track").rect();
+    let back = drag(&mut harness, egui::pos2(button.center().x, button.bottom() + 40.0), 100.0);
+    assert!(back < along - 50.0, "and from under the tracks: {along} -> {back}");
+}
+
+/// #1997: returns with no room above Main are scrolled to with a finger and with a bar of their own,
+/// and the tracks stay where they are.
+#[test]
+fn a_finger_and_a_bar_scroll_the_returns_of_a_short_view() {
+    let mut session = Session::new(suhina_session::blank_project());
+    for _ in 0..8 {
+        session.execute("return.add", &json!({})).unwrap();
+    }
+    let project = session.project();
+    let is_return =
+        |id| project.channel_of_track(id).is_some_and(|c| c.role == suhina_engine::model::ChannelRole::Effect);
+    let returns: Vec<String> =
+        project.tracks.iter().filter(|t| is_return(t.id)).map(|t| format!("Track {}", t.name)).collect();
+    let (first, last) = (returns.first().unwrap().clone(), returns.last().unwrap().clone());
+    let mut app = demo_app();
+    app.set_session(session, &[]);
+    let mut harness = window_with_step(app, 1.0 / 60.0);
+    harness.get_by_label("Arrangement view").click();
+    harness.set_size(egui::vec2(1280.0, 500.0));
+    harness.run();
+    let row = harness.get_by_label(&first).rect();
+    let main = harness.get_by_label("Select Main").rect();
+    // The whole row, between where the first return began and Main.
+    let shown = |h: &Harness<'static, App>, name: &str| {
+        h.query_by_label(name).map(|r| r.rect()).is_some_and(|r| {
+            r.height() > row.height() - 1.0 && r.top() > row.top() - 1.0 && r.bottom() < main.top() + 1.0
+        })
+    };
+    assert!(shown(&harness, &first) && !shown(&harness, &last), "the last return has no room");
+    finger_drag(&mut harness, egui::pos2(row.right() + 230.0, row.center().y), egui::vec2(0.0, -180.0));
+    assert!(shown(&harness, &last) && !shown(&harness, &first), "the returns follow the finger");
+    assert_eq!(harness.get_by_label("Select Main").rect(), main, "Main stays");
+    assert_eq!(harness.state().arrangement().scroll, egui::Vec2::ZERO, "and so do the tracks");
+    // Back with the bar at the right end of their rows.
+    let bar = harness
+        .query_all_by_role(egui::accesskit::Role::ScrollBar)
+        .map(|bar| bar.rect())
+        .find(|bar| bar.height() > bar.width() && bar.top() >= row.top() - 1.0 && bar.bottom() <= main.top() + 1.0)
+        .unwrap();
+    let from = egui::pos2(bar.center().x, bar.bottom() - 5.0);
+    harness.hover_at(from);
+    harness.step();
+    harness.drag_at(from);
+    harness.step();
+    harness.hover_at(from - egui::vec2(0.0, 200.0));
+    harness.step();
+    harness.drop_at(from - egui::vec2(0.0, 200.0));
+    harness.run();
+    assert!(shown(&harness, &first) && !shown(&harness, &last), "the bar brings the first back");
+}
+
+/// #1997: tracks further down than the view reaches are scrolled to with the bar beside them.
+#[test]
+fn the_arrangement_has_a_scroll_bar_down_its_tracks() {
+    let mut session = Session::new(demo_project());
+    for _ in 0..30 {
+        session.execute("track.add", &json!({ "kind": "midi" })).unwrap();
+    }
+    let mut app = demo_app();
+    app.set_session(session, &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Arrangement view").click();
+    harness.run();
+    let bar = harness
+        .query_all_by_role(egui::accesskit::Role::ScrollBar)
+        .map(|bar| bar.rect())
+        .find(|bar| bar.height() > bar.width())
+        .unwrap();
+    let from = egui::pos2(bar.center().x, bar.top() + 10.0);
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    harness.hover_at(from + egui::vec2(0.0, 100.0));
+    harness.run();
+    harness.drop_at(from + egui::vec2(0.0, 100.0));
+    harness.run();
+    assert!(harness.state().arrangement().scroll.y > 100.0, "{}", harness.state().arrangement().scroll.y);
+}
+
 #[test]
 fn double_clicking_the_brace_disables_the_loop_and_keeps_the_range() {
     let mut h = window_with_step(demo_app(), 1.0 / 60.0);

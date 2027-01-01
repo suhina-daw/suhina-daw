@@ -110,6 +110,9 @@ pub struct SessionViewState {
     /// The middle button is held after being pressed over the view: the view follows the
     /// pointer both ways, as the Arrangement's does (#920).
     pub(crate) panning: bool,
+    /// A finger on a touch screen moves the view: it went down on an empty slot or on the space
+    /// after the last track, and is still held.
+    finger_pan: crate::kit::scroll::FingerPan,
     /// A track to scroll into view on the next frame: one just added or selected from the
     /// keyboard (#918).
     pub reveal: Option<TrackId>,
@@ -481,6 +484,7 @@ pub fn show(
         state.scroll -= delta;
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     }
+    state.scroll -= state.finger_pan.moved(ui);
     // A track asked to be shown comes into view, its whole column when it fits (#918).
     if let Some(track) = state.reveal.take() {
         let mut left = 0.0;
@@ -500,8 +504,9 @@ pub fn show(
     // Past the last track, room for the buttons that add one, so they keep their width (and
     // their text) however many tracks there are.
     let room = crate::interaction::empty_space::empty_space_width(ui);
-    state.scroll.x = state.scroll.x.clamp(0.0, (content_width + room - tracks_clip.width()).max(0.0));
-    state.scroll.y = state.scroll.y.clamp(0.0, (content_height - body.height()).max(0.0));
+    let content = Vec2::new(content_width + room, content_height);
+    state.scroll.x = state.scroll.x.clamp(0.0, (content.x - tracks_clip.width()).max(0.0));
+    state.scroll.y = state.scroll.y.clamp(0.0, (content.y - body.height()).max(0.0));
 
     // The lines a theme styles as `separator[kind]`, each read once for every line of its kind.
     let lines = Lines::read();
@@ -589,7 +594,8 @@ pub fn show(
     );
     if empty.width() > 24.0 {
         // Under the buttons, so they keep their clicks; a right-click there inserts tracks.
-        let space = ui.interact(empty, Id::unique("session-empty-space"), Sense::click());
+        let space = ui.interact(empty, Id::unique("session-empty-space"), Sense::click_and_drag());
+        state.finger_pan.starts(ui, &space);
         let selection = state.header_tracks();
         let menu =
             crate::interaction::empty_space::EmptyMenu { selection: &selection, tracks_copied: state.tracks_copied };
@@ -756,6 +762,10 @@ pub fn show(
     if returns_width > 0.0 {
         painter.vline(returns_x - 0.5, area.y_range(), theme::hairline(bands.lines.column));
     }
+
+    // The scroll bars, over the slots: along their bottom, and at the right end of the tracks.
+    let slots = Rect::from_x_y_ranges(tracks_clip.x_range(), body.y_range());
+    crate::kit::scroll::bars(ui, slots, "session-scroll", content, &mut state.scroll);
 
     // Scene column, fixed on the right.
     painter.vline(scenes_x - 0.5, area.y_range(), theme::hairline(bands.lines.column));
@@ -1529,20 +1539,27 @@ fn column_body(
             // (to paste into), and a double-click makes an empty clip in it — MIDI on a notes
             // track, audio on one that plays audio.
             SlotState::Empty if editable || column.notes => {
-                let response = ui.interact(rect.intersect(clip), id.with(scene), Sense::click());
+                let response = ui.interact(rect.intersect(clip), id.with(scene), Sense::click_and_drag());
                 response.widget_info(|| {
                     let label = format!("Empty slot on {} (scene {number})", column.name);
                     egui::WidgetInfo::labeled(egui::Role::Button, true, label)
                 });
                 Some(response)
             }
-            SlotState::Empty => None,
-            SlotState::EmptyStop => Some(widgets::button_area(
-                ui,
-                rect.intersect(clip),
-                id.with(scene),
-                format!("Stop {} (scene {number})", column.name),
-            )),
+            // A group's does nothing, but a finger's drag from it moves the view.
+            SlotState::Empty => {
+                let blank = ui.interact(rect.intersect(clip), id.with(scene), Sense::drag());
+                state.finger_pan.starts(ui, &blank);
+                None
+            }
+            SlotState::EmptyStop => {
+                let response = ui.interact(rect.intersect(clip), id.with(scene), Sense::click_and_drag());
+                response.widget_info(|| {
+                    let label = format!("Stop {} (scene {number})", column.name);
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+                });
+                Some(response)
+            }
             _ => {
                 let verb = if slot.state == SlotState::Playing { "Stop" } else { "Launch" };
                 let label = format!("{verb} {name} on {} (scene {number})", column.name);
@@ -1584,9 +1601,12 @@ fn column_body(
         });
         let pulse = if slot.state == SlotState::Queued { motion::pulse(ui.ctx()) } else { 1.0 };
         // The launch button launches as the pointer goes down, and releases a gate or repeat
-        // clip as it goes up. A playing trigger clip's press stops it instead.
+        // clip as it goes up. A playing trigger clip's press stops it instead. An empty slot's stop
+        // button waits for a finger's tap to end, as the finger may be there to move the view.
         if slot.state != SlotState::Empty
             && let Some(response) = &launch
+            && !(slot.state == SlotState::EmptyStop
+                && crate::session::slot_launch::finger_tap(ui, response, column.track, scene, actions))
             && crate::session::slot_launch::press_and_release(
                 ui,
                 response,
@@ -1624,6 +1644,8 @@ fn column_body(
             state.select_slot(column.track, scene);
             state.clip_opened = true;
         }
+        // A finger has no wheel to scroll with: its drag from an empty slot moves the view.
+        let finger = !has_clip && launch.as_ref().is_some_and(|slot| state.finger_pan.starts(ui, slot));
         if editable {
             // The slot's rename draft dies with its menu — either of the slot's two responses may
             // host it, so the check is once for the pair: a reopen starts from the name as it is
@@ -1666,7 +1688,7 @@ fn column_body(
                     state.slot_drag = Some(key);
                 }
                 // A drag from an empty slot draws a rectangle over the slots (#1317).
-                if !has_clip && response.drag_started_by(egui::PointerButton::Primary) {
+                if !has_clip && !finger && response.drag_started_by(egui::PointerButton::Primary) {
                     state.select_slot(column.track, scene);
                     state.slot_rect = Some((key, key));
                 }

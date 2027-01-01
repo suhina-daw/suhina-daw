@@ -700,16 +700,18 @@ fn output_row(
     widgets::dropdown(ui, painter, field, &response, current);
     let mut picked = None;
     egui::Popup::menu(&response).show(|ui| {
-        if crate::kit::menu::item(ui, "Main", column.output_name.is_none()).clicked() && column.output_name.is_some() {
-            picked = Some(serde_json::Value::from("main"));
-        }
-        for (group, name) in groups.iter().filter(|(g, _)| *g != column.track) {
-            if crate::kit::menu::item(ui, name, column.output == Some(*group)).clicked()
-                && column.output != Some(*group)
-            {
-                picked = Some(serde_json::Value::from(group.0));
+        crate::kit::menu::scrolling(ui, |ui| {
+            let to_main = column.output_name.is_none();
+            if crate::kit::menu::item(ui, "Main", to_main).clicked() && !to_main {
+                picked = Some(serde_json::Value::from("main"));
             }
-        }
+            for (group, name) in groups.iter().filter(|(g, _)| *g != column.track) {
+                let on = column.output == Some(*group);
+                if crate::kit::menu::item(ui, name, on).clicked() && !on {
+                    picked = Some(serde_json::Value::from(group.0));
+                }
+            }
+        });
     });
     if let Some(to) = picked {
         actions.push(Action::new("track.setOutput", json!({ "track": column.track.0, "to": to })));
@@ -907,18 +909,20 @@ fn audio_block(
     );
     widgets::dropdown(ui, painter, pick, &response, &current);
     egui::Popup::menu(&response).show(|ui| {
-        for (label, params) in menus::audio_input_picks(&column.audio_input, input_channels) {
-            let on = menus::audio_is(&column.audio_input, &params);
-            if crate::kit::menu::item(ui, &label, on).clicked() {
-                if !on {
-                    picked = Some(params);
+        crate::kit::menu::scrolling(ui, |ui| {
+            for (label, params) in menus::audio_input_picks(&column.audio_input, input_channels) {
+                let on = menus::audio_is(&column.audio_input, &params);
+                if crate::kit::menu::item(ui, &label, on).clicked() {
+                    if !on {
+                        picked = Some(params);
+                    }
+                    ui.close();
                 }
-                ui.close();
             }
-        }
-        if input_channels == 0 {
-            crate::kit::menu::hint(ui, "No input device: choose one in Settings \u{203a} Audio");
-        }
+            if input_channels == 0 {
+                crate::kit::menu::hint(ui, "No input device: choose one in Settings \u{203a} Audio");
+            }
+        });
     });
     if let Some(mut params) = picked {
         params["track"] = json!(track.0);

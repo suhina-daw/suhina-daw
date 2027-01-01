@@ -317,7 +317,8 @@ the menu, automation lanes under them (shown with the header's button), a click 
 (the detail area shows their devices) and a top edge that sets their height (tall enough for
 volume and pan by default): the fixed rows sit along the bottom, so they grow upward, as the
 pointer goes. In a short view they take at most half the room under the rulers: Main's row and
-lanes keep the bottom, and the wheel over the returns scrolls them in the room above it (#1798).
+lanes keep the bottom, and the wheel over the returns, a finger's drag from an empty spot of them or
+the scroll bar at their right end scrolls them in the room above it (#1798, #1997).
 The main track's row has a volume bar that a drag sets (`mixer.setMainVolume`, heard
 while dragging, one undo step), and its top edge sets its height the same way. A click on its
 header selects Main, so the detail area shows its devices, and a double-click also opens a hidden

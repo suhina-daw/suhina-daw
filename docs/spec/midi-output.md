@@ -66,7 +66,8 @@ specification for the messages, and our own tests. No code was taken from elsewh
   `track.setMidiOutput`. A project file with such a loop is refused when it is opened.
 - Where: the track's menu (*MIDI To*), in the Arrangement header's I/O row beside the MIDI
   input (*To*), and in the Launcher mixer's I/O section (*MIDI To* and its channel, two
-  drop-downs; [UI](ui-session-view.md) › I/O section). Saved with the project (`midi_output`: `{ "to": "none" | { "port": name } |
+  drop-downs; [UI](ui-session-view.md) › I/O section). A list longer than the window scrolls, with
+  the wheel or the arrow keys (#1998). Saved with the project (`midi_output`: `{ "to": "none" | { "port": name } |
   { "track": id }, "channel": 1–16 or null }`, left out while it is *No output*); undo takes a
   change back.
 

@@ -57,6 +57,45 @@ pub fn submenu(ui: &mut Ui, text: &str, marked: bool, content: impl FnOnce(&mut 
     Entry::new(text).marked(marked).submenu(ui, content)
 }
 
+/// The least room kept between a tall menu and the window's top and bottom edges.
+const WINDOW_GAP: f32 = 8.0;
+
+/// Entries that scroll when they are taller than the window: for a menu or a submenu whose length
+/// the project or the computer decides (its tracks, its MIDI ports, an interface's inputs), around
+/// everything it holds. The wheel, a finger and the bar at its right scroll it, and the arrow keys
+/// bring the entry they reach into view. A menu that fits looks as it does without it.
+pub fn scrolling<R>(ui: &mut Ui, entries: impl FnOnce(&mut Ui) -> R) -> R {
+    let frame = egui::Frame::popup(ui.style()).total_margin().sum().y;
+    let most = (ui.ctx().content_rect().height() - frame - 2.0 * WINDOW_GAP).max(3.0 * theme::ROW);
+    ui.scope(|ui| {
+        // egui offers a menu it is measuring its usual size, not the window's.
+        ui.set_max_height(most);
+        egui::ScrollArea::vertical()
+            .max_height(most)
+            .show(ui, |ui| {
+                let shown = entries(ui);
+                follow_focus(ui);
+                shown
+            })
+            .inner
+    })
+    .inner
+}
+
+/// Scrolls to the entry the keyboard moved to, on the frame it gets there.
+fn follow_focus(ui: &Ui) {
+    let seen = ui.scope_id().with("focused-entry");
+    let focused = ui.memory(|m| m.focused());
+    if ui.data(|d| d.get_temp::<Option<egui::Id>>(seen)).flatten() == focused {
+        return;
+    }
+    ui.data_mut(|d| d.insert_temp(seen, focused));
+    let entry = focused.and_then(|id| ui.ctx().read_response(id)).filter(|entry| entry.layer_id == ui.layer_id());
+    if let Some(entry) = entry {
+        ui.scroll_to_rect(entry.rect, None);
+    }
+}
+
 /// What an entry is besides a row that takes a click.
 #[derive(Clone, Copy, PartialEq)]
 enum Mark {

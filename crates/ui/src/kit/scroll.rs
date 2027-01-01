@@ -1,153 +1,136 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The scroll bar of a list a view lays out itself. A list built from `ui.interact` rows at
-//! offsets it keeps (the browser's rows, so that only the visible ones are made) has no
-//! [`egui::ScrollArea`] around it, so it gets the bar of one here: the same bar as every scroll
-//! area in the window (a device's panel, the settings), which is dragged, clicked in its track
-//! and hovered like theirs (issue #867). A bar only painted would show where the list is and
-//! take no pointer.
+//! The scroll bars of a view that lays its own contents out. A list built from `ui.interact` rows
+//! at offsets it keeps (the browser's rows, so that only the visible ones are made), or the
+//! Launcher's and the Arrangement's tracks, has no [`egui::ScrollArea`] around it, so it gets the
+//! bars of one here: the same bars as every scroll area in the window (a device's panel, the
+//! settings), which are dragged, clicked in their track and hovered like theirs (issue #867). A bar
+//! only painted would show where the view is and take no pointer.
 
 use std::hash::Hash;
 
 use egui::scroll_area::{ScrollBarVisibility, ScrollSource};
-use egui::{Rect, Ui, UiBuilder};
+use egui::{Pos2, Rect, Ui, UiBuilder, Vec2};
+
+/// How wide a bar is on a touch screen, where a finger has to hit it.
+const TOUCH_BAR: f32 = 18.0;
 
 /// Gives `area`, whose content is `content` points tall and scrolled `offset` points down, a
 /// vertical scroll bar on its right edge while the content is taller than it, and writes back
-/// the offset the bar moved it to.
-///
-/// Call it after the list's rows, so the bar is on top of them where they meet and takes the
-/// pointer there; a move shows on the next frame, which it asks for. The wheel stays the list's
-/// own: the bar does not take it, so the list keeps any rule it has for the wheel.
+/// the offset the bar moved it to ([`bars`]).
 pub fn vertical_bar(ui: &mut Ui, area: Rect, id_salt: impl Hash + std::fmt::Debug, content: f32, offset: &mut f32) {
-    let most = (content - area.height()).max(0.0);
-    *offset = offset.clamp(0.0, most);
-    if most <= 0.0 {
+    let mut both = Vec2::new(0.0, *offset);
+    bars(ui, area, id_salt, Vec2::new(0.0, content), &mut both);
+    *offset = both.y;
+}
+
+/// Gives `area`, whose content is `content` in size and scrolled by `offset`, a scroll bar along its
+/// bottom while the content is wider than it and one on its right edge while it is taller, and
+/// writes back the offset they moved it to.
+///
+/// Call it after the view's contents, so the bars are on top of them where they meet and take the
+/// pointer there; a move shows on the next frame, which it asks for. The wheel stays the view's
+/// own: the bars do not take it, so the view keeps any rule it has for the wheel. Under a mouse
+/// they show as every bar in the window does, while the pointer is over the area; once the window
+/// has been touched they are always there, and wide enough for a finger.
+pub fn bars(ui: &mut Ui, area: Rect, id_salt: impl Hash + std::fmt::Debug, content: Vec2, offset: &mut Vec2) {
+    if !area.is_positive() {
+        return;
+    }
+    let most = (content - area.size()).max(Vec2::ZERO);
+    *offset = offset.clamp(Vec2::ZERO, most);
+    if most == Vec2::ZERO {
         return;
     }
     let mut child = ui.new_child(UiBuilder::new().max_rect(area).id_salt(id_salt));
-    // The list already clamps to this frame's bounds. When rows grow, egui's
-    // spring would pull the new offset back toward the previous frame's end.
+    // The view keeps its offset inside its contents itself. egui would spring back from the end the
+    // contents had a frame ago, which pulls a view that zooms or grows away from where it was put.
     child.spacing_mut().scroll.kinetic.rubber_band = false;
-    let output = egui::ScrollArea::vertical()
+    if ui.input(|i| i.has_touch_screen()) {
+        let scroll = &mut child.spacing_mut().scroll;
+        scroll.bar_width = scroll.bar_width.max(TOUCH_BAR);
+        scroll.floating_width = scroll.floating_width.max(TOUCH_BAR);
+        scroll.handle_min_length = scroll.handle_min_length.max(2.0 * TOUCH_BAR);
+        scroll.dormant_background_opacity = scroll.active_background_opacity;
+        scroll.dormant_handle_opacity = scroll.active_handle_opacity;
+    }
+    let output = egui::ScrollArea::new([most.x > 0.0, most.y > 0.0])
         .id_salt("list-scroll-bar")
         .auto_shrink([false, false])
+        // egui makes a scroll area at least 64 points each way: a lower view would end too early.
+        .min_scrolled_width(0.0)
+        .min_scrolled_height(0.0)
         .scroll_source(ScrollSource::SCROLL_BAR)
         .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-        .vertical_scroll_offset(*offset)
+        .scroll_offset(*offset)
         .show_viewport(&mut child, |ui, _| {
-            // Room for the content, nothing in it: the rows are the view's own.
-            ui.set_min_height(content);
+            // Room for the content, nothing in it: what it shows is the view's own.
+            ui.set_min_size(Vec2::new(
+                if most.x > 0.0 { content.x } else { 0.0 },
+                if most.y > 0.0 { content.y } else { 0.0 },
+            ));
         });
-    let moved = output.state.unclamped_offset().y.clamp(0.0, most);
-    if (moved - *offset).abs() > f32::EPSILON {
+    let moved = output.state.unclamped_offset().clamp(Vec2::ZERO, most);
+    // Less than this is the rounding of a long timeline's width, not a move of the bar.
+    if (moved - *offset).abs().max_elem() > 0.1 {
         *offset = moved;
         ui.ctx().request_repaint();
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use egui::accesskit::Role;
-    use egui::{Pos2, Vec2};
-    use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+/// A finger on a touch screen that moves a view: it has no wheel to scroll with, so its drag from an
+/// empty spot does it.
+///
+/// It is the finger's from the press that began it to the end of that press, and only while the view
+/// is drawn: a view hidden meanwhile lets go, so a later press is never taken for it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FingerPan {
+    /// Where the finger was when the view last followed it, and in which frame.
+    held: Option<(Pos2, u64)>,
+}
 
-    use super::*;
-
-    const AREA: Rect = Rect { min: Pos2::new(10.0, 10.0), max: Pos2::new(210.0, 210.0) };
-
-    /// A list of rows that each take clicks and drags across the whole width, as the browser's
-    /// do, with the bar over them.
-    fn list(offset: f32) -> Harness<'static, f32> {
-        Harness::builder().allow_missing_glyphs().with_size(Vec2::new(300.0, 300.0)).build_ui_state(
-            |ui, offset: &mut f32| {
-                for row in 0..100 {
-                    let top = AREA.top() + row as f32 * 20.0 - *offset;
-                    let rect = Rect::from_min_size(Pos2::new(AREA.left(), top), Vec2::new(AREA.width(), 20.0));
-                    let shown = rect.intersect(AREA);
-                    if shown.height() > 0.0 {
-                        let _ = ui.interact(shown, egui::Id::unique(("row", row)), egui::Sense::click_and_drag());
-                    }
-                }
-                vertical_bar(ui, AREA, "test-list", 2000.0, offset);
-            },
-            offset,
-        )
-    }
-
-    #[test]
-    fn taller_rows_keep_the_new_offset_beyond_the_old_end() {
-        let mut h = Harness::builder().with_size(Vec2::splat(300.0)).build_ui_state(
-            |ui, (height, offset): &mut (f32, f32)| {
-                ui.spacing_mut().scroll.kinetic.rubber_band = true;
-                vertical_bar(ui, AREA, "resized", *height, offset);
-                assert!(ui.spacing().scroll.kinetic.rubber_band);
-            },
-            (400.0, 150.0),
-        );
-        h.run();
-        *h.state_mut() = (1600.0, 600.0);
-        h.step();
-        assert_eq!(h.state().1, 600.0);
-        h.run();
-        assert_eq!(h.state().1, 600.0);
-    }
-
-    fn bar(harness: &Harness<'static, f32>) -> Rect {
-        harness.get_by_role(Role::ScrollBar).rect()
-    }
-
-    #[test]
-    fn the_bar_drags_the_list_over_rows_that_take_drags() {
-        let mut harness = list(0.0);
-        harness.run();
-        let bar = bar(&harness);
-        assert!(bar.right() <= AREA.right() + 0.5 && bar.left() > AREA.center().x, "on the right edge: {bar:?}");
-        let from = Pos2::new(bar.center().x, AREA.top() + 5.0);
-        harness.hover_at(from);
-        harness.step();
-        harness.drag_at(from);
-        harness.step();
-        for y in [20.0, 40.0, 60.0, 80.0] {
-            harness.hover_at(from + Vec2::new(0.0, y));
-            harness.step();
+impl FingerPan {
+    /// Whether the drag that starts now is a finger's, which then moves the view where a mouse's
+    /// would draw a selection rectangle.
+    pub fn starts(&mut self, ui: &Ui, response: &egui::Response) -> bool {
+        if !response.drag_started_by(egui::PointerButton::Primary) {
+            return false;
         }
-        harness.drop_at(from + Vec2::new(0.0, 80.0));
-        harness.run();
-        // The thumb is a tenth of the track (200 of 2000 points): 80 points along it are 800.
-        let offset = *harness.state();
-        assert!((offset - 800.0).abs() < 20.0, "the list follows the thumb: {offset}");
+        // From where it went down: the way it went before it counted as a drag is the view's too.
+        let Some(from) = ui.input(|i| i.pointer.press_origin().filter(|_| i.any_touches())) else {
+            return false;
+        };
+        if self.held.is_none() {
+            self.held = Some((from, ui.ctx().cumulative_frame_nr()));
+            ui.ctx().request_repaint();
+        }
+        true
     }
 
-    #[test]
-    fn a_click_in_the_track_moves_the_list_towards_it() {
-        let mut harness = list(0.0);
-        harness.run();
-        let bar = bar(&harness);
-        let at = Pos2::new(bar.center().x, AREA.bottom() - 5.0);
-        harness.hover_at(at);
-        harness.step();
-        harness.drag_at(at);
-        harness.step();
-        harness.drop_at(at);
-        harness.run();
-        assert!(*harness.state() > 0.0, "a click under the thumb scrolls down: {}", harness.state());
-    }
-
-    #[test]
-    fn content_that_fits_has_no_bar_and_an_offset_past_the_end_is_brought_back() {
-        let mut short = Harness::builder()
-            .allow_missing_glyphs()
-            .allow_missing_glyphs()
-            .with_size(Vec2::new(300.0, 300.0))
-            .build_ui_state(|ui, offset: &mut f32| vertical_bar(ui, AREA, "short", 100.0, offset), 50.0);
-        short.run();
-        assert!(short.query_by_role(Role::ScrollBar).is_none());
-        assert_eq!(*short.state(), 0.0);
-        let mut long = list(5000.0);
-        long.run();
-        assert_eq!(*long.state(), 1800.0);
+    /// How far the finger went since the last frame, the frame it is lifted in included. Call it in
+    /// every frame that draws the view, before its contents are placed.
+    pub fn moved(&mut self, ui: &Ui) -> Vec2 {
+        let Some((from, seen)) = self.held.take() else {
+            return Vec2::ZERO;
+        };
+        let now = ui.ctx().cumulative_frame_nr();
+        let (down, pressed, released, at) = ui.input(|i| {
+            let pointer = &i.pointer;
+            (pointer.primary_down(), pointer.primary_pressed(), pointer.primary_released(), pointer.interact_pos())
+        });
+        // A frame without the view, or another press: no longer this finger.
+        if seen + 1 < now || pressed || !(down || released) {
+            return Vec2::ZERO;
+        }
+        let at = at.unwrap_or(from);
+        if down {
+            self.held = Some((at, now));
+        }
+        at - from
     }
 }
+
+#[cfg(test)]
+#[path = "scroll_tests.rs"]
+mod tests;

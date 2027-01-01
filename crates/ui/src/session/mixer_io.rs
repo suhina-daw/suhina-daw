@@ -358,7 +358,7 @@ fn field(
     widgets::dropdown(ui, painter, rect, &response, current);
     egui::Popup::menu(&response).align(egui::RectAlign::BOTTOM_START).show(|ui| {
         ui.set_min_width(rect.width().max(140.0));
-        list(ui);
+        menu::scrolling(ui, list);
     });
 }
 

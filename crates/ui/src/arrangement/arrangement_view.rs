@@ -722,7 +722,9 @@ fn show_lanes(
             }
         }
     }
-    state.returns_scroll = state.returns_scroll.clamp(0.0, returns_past);
+    let finger = state.returns_finger.moved(ui);
+    state.scroll.x -= finger.x;
+    state.returns_scroll = (state.returns_scroll - finger.y).clamp(0.0, returns_past);
     // Free movement with the middle button held: the timeline follows the pointer both ways.
     let (middle_pressed, middle_down, delta) = ui.input(|i| {
         (
@@ -741,14 +743,15 @@ fn show_lanes(
         state.scroll -= delta;
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     }
+    state.scroll -= state.finger_pan.moved(ui);
     let content_height: f32 = drawn
         .iter()
         .filter_map(|d| timeline.lanes.get(d.lane))
         .map(|l| state.height(l) + 1.0 + state.below(l.track, timeline))
         .sum();
     let content_beats = timeline.end + TAIL_BARS * bar_beats;
-    state.scroll.x =
-        state.scroll.x.clamp(0.0, most_scroll_x(content_beats, state.zoom_reach, state.beat_width, time.width()));
+    let most_x = most_scroll_x(content_beats, state.zoom_reach, state.beat_width, time.width());
+    state.scroll.x = state.scroll.x.clamp(0.0, most_x);
     // A track asked to be shown comes into view, its whole row when it fits (#918).
     if let Some(track) = state.reveal.take() {
         let mut top = 0.0;
@@ -1545,6 +1548,8 @@ fn show_lanes(
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             state.gesture.begin(Gesture::Draw((clips_lane.track, beat_at(origin.x, ui.input(|i| i.modifiers.alt)))));
+        } else if !goes_on && !drawing && state.tool != ArrangementTool::Range && state.finger_pan.starts(ui, &body) {
+            // A finger has no wheel: its drag moves the view. The Range tool still selects time.
         } else if body.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
@@ -1974,6 +1979,13 @@ fn show_lanes(
     painter.hline(area.x_range(), fixed.top() - 0.5, theme::hairline(band_line));
     let fixed_painter = painter.with_clip_rect(fixed);
     let returns_painter = painter.with_clip_rect(returns_area);
+    // Under what the returns hold, so a finger on an empty spot scrolls them as the wheel does. Only
+    // drags: a click there is nobody's, as before.
+    let returns_time = Rect::from_x_y_ranges(time.x_range(), returns_area.y_range());
+    if returns_past > 0.5 {
+        let space = ui.interact(returns_time, Id::unique("arrangement-returns-space"), Sense::drag());
+        state.returns_finger.starts(ui, &space);
+    }
     for lane in &returns {
         let Some(row) = row_of(lane.track) else { continue };
         for clip in &lane.clips {
@@ -2276,7 +2288,8 @@ fn show_lanes(
         Rect::from_min_max(Pos2::new(area.left(), tracks_bottom + 1.0), Pos2::new(area.right(), lanes_area.bottom()));
     let empty_time = Rect::from_x_y_ranges(time.x_range(), empty.y_range());
     if empty_time.is_positive() {
-        let space = ui.interact(empty_time, Id::unique("arrangement-empty-space"), Sense::click());
+        let space = ui.interact(empty_time, Id::unique("arrangement-empty-space"), Sense::click_and_drag());
+        state.finger_pan.starts(ui, &space);
         // A click there lets go of what is selected: the clips, the time selection (the loop's
         // too, which a click on the brace selects over every track) and the take pieces.
         if space.clicked() {
@@ -2294,6 +2307,14 @@ fn show_lanes(
     if empty.height() > theme::ROW + 4.0 {
         let buttons = Rect::from_x_y_ranges(time.x_range(), empty.y_range());
         crate::interaction::empty_space::empty_space(ui, &painter, buttons, actions);
+    }
+    // The scroll bars, over the lanes: along their bottom, and at the right end of the timeline.
+    let lanes_shown = Rect::from_x_y_ranges(time.x_range(), lanes_area.y_range());
+    let content = Vec2::new(most_x + time.width(), content_height + ROOM_BELOW_TRACKS);
+    crate::kit::scroll::bars(ui, lanes_shown, "arrangement-scroll", content, &mut state.scroll);
+    if returns_past > 0.5 {
+        let id = "arrangement-returns-scroll";
+        crate::kit::scroll::vertical_bar(ui, returns_time, id, returns_height, &mut state.returns_scroll);
     }
     let beat_at =
         |x: f32, free: bool| grid.place(f64::from((x - time.left() + state.scroll.x) / state.beat_width), free, false);
