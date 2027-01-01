@@ -86,6 +86,7 @@ comes in as it (otherwise as a placeholder):
 | Delay | delay ([spec](delay.md)) | own delay lines | DSP done; import done |
 | Echo | modulation delay | own delay lines | planned |
 | Reverb | reverb ([spec](reverb.md)) | own | DSP done; import done |
+| Corpus | resona ([spec](resona.md)) | own modal banks, waveguides and limiter | DSP done; import planned |
 | Hybrid Reverb | convolution and algorithmic reverb | own convolution, the reverb | planned |
 | Saturator | saturator ([spec](saturator.md)) | own, oversampled | DSP done; import done |
 | Roar | multi-stage saturation | own, oversampled | planned |

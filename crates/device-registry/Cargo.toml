@@ -37,6 +37,7 @@ suhina-dsp.workspace = true
 suhina-model.workspace = true
 nam-rs.workspace = true
 suhina-device-pitch.workspace = true
+suhina-device-resona.workspace = true
 suhina-device-sampler.workspace = true
 suhina-device-instrument.workspace = true
 serde_json.workspace = true

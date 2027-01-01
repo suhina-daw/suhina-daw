@@ -92,6 +92,7 @@ exists in `devices/`, passes its tests and runs in track chains.
 | delay: stereo, synced or free, filter in the loop, LFO, Repitch/Fade/Jump, ping-pong, freeze | own (`dsp` delay lines) | done |
 | modulation delay | own delay lines | planned |
 | reverb: algorithmic, early reflections, damped feedback delay network, chorus, freeze | own | done |
+| resona: physical-modelling resonator effect (Beam, Marimba, String, Membrane, Plate, Pipe, Tube), LFO, filter, MIDI tracking | own (`dsp` modal bank, waveguide, limiter) | done |
 | convolution reverb | own convolution | planned |
 | saturator: eight curves, Color filters and their inverse, post clip, waveshaper, dry/wet | own, oversampled | done |
 | Drum Enhancer: input trim, fixed compressor, three Drive types with fixed tone curve and Hard's bass lift, Crunch, Damp, transient shaper, Boom resonator with Decay and Audition, dry/wet and output; imported from Live Sets ([spec](docs/spec/drum-enhancer.md)) | own, no oversampling | done |

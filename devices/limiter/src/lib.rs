@@ -24,7 +24,7 @@ use suhina_device_api::{
     check_sample_rate,
 };
 use suhina_dsp::gain::db_to_gain;
-use suhina_dsp::{AttackRelease, Smoother};
+use suhina_dsp::{PeakLimiter, Smoother};
 
 /// How far ahead the limiter looks, in seconds.
 pub const LOOKAHEAD_SECONDS: f64 = 0.0015;
@@ -49,55 +49,7 @@ pub static INFO: DeviceInfo = DeviceInfo::new("limiter", "Limiter", Role::Effect
 
 /// Lookahead in frames at `sample_rate`: [`LOOKAHEAD_SECONDS`] rounded up, at least one.
 pub fn lookahead_frames(sample_rate: f64) -> usize {
-    // The small margin keeps a product such as 144.00000000000003 from rounding up a frame.
-    let frames = (LOOKAHEAD_SECONDS * sample_rate - 1e-6).ceil();
-    if frames.is_finite() && frames >= 1.0 { (frames as usize).min(1 << 16) } else { 1 }
-}
-
-/// The smallest of the last `window` values pushed, in constant time per value: a queue of the
-/// values that can still become the smallest, in rising order, in a ring of fixed size.
-struct SlidingMinimum {
-    /// (frame number, value) pairs; the queue occupies `len` slots from `head`.
-    slots: Vec<(u64, f64)>,
-    head: usize,
-    len: usize,
-    window: u64,
-}
-
-impl SlidingMinimum {
-    fn new(window: usize) -> Self {
-        Self { slots: vec![(0, 1.0); window.max(1)], head: 0, len: 0, window: window.max(1) as u64 }
-    }
-
-    fn clear(&mut self) {
-        self.head = 0;
-        self.len = 0;
-    }
-
-    fn slot(&self, offset: usize) -> usize {
-        (self.head + offset) % self.slots.len().max(1)
-    }
-
-    /// Adds `value` as frame `frame` and returns the smallest value of the window ending there.
-    fn push(&mut self, frame: u64, value: f64) -> f64 {
-        // Values larger than the new one can never be the smallest again.
-        while self.len > 0 && self.slots.get(self.slot(self.len - 1)).is_some_and(|s| s.1 >= value) {
-            self.len -= 1;
-        }
-        // The oldest leaves when it falls out of the window.
-        while self.len > 0 && self.slots.get(self.head).is_some_and(|s| s.0 + self.window <= frame) {
-            self.head = self.slot(1);
-            self.len -= 1;
-        }
-        if self.len < self.slots.len() {
-            let at = self.slot(self.len);
-            if let Some(slot) = self.slots.get_mut(at) {
-                *slot = (frame, value);
-                self.len += 1;
-            }
-        }
-        self.slots.get(self.head).map_or(value, |s| s.1.min(value))
-    }
+    suhina_dsp::peak_limiter::lookahead_frames(LOOKAHEAD_SECONDS, sample_rate)
 }
 
 pub struct Limiter {
@@ -107,23 +59,8 @@ pub struct Limiter {
     drive: Smoother,
     /// The ceiling as a linear level.
     ceiling: Smoother,
-    /// An instant attack, so the gain is never above what the window needs, and the release.
-    dynamics: AttackRelease,
-    lookahead: usize,
-    /// Delay line for both sides, `lookahead` frames.
-    delay: Vec<[f32; 2]>,
-    minimum: SlidingMinimum,
-    /// The last `lookahead + 1` released gains, and their sum.
-    gains: Vec<f64>,
-    gain_sum: f64,
-    /// Where the next frame goes in `delay` and `gains`.
-    at: usize,
-    /// Frames since the last reset.
-    frame: u64,
-    /// The gain released from the window minimum.
-    envelope: f64,
-    /// Gain applied to the last frame that came out.
-    applied: f64,
+    /// The shared look-ahead limiter core: instant attack, release and the delay/average window.
+    limiter: PeakLimiter,
 }
 
 impl Default for Limiter {
@@ -145,23 +82,15 @@ impl Limiter {
 
     /// Everything for `sample_rate`, which has been checked.
     fn at(sample_rate: f64) -> Self {
+        let params = ParamBank::new(&PARAMS);
+        let release = params.get(param::RELEASE);
         let mut limiter = Self {
             sample_rate,
-            params: ParamBank::new(&PARAMS),
+            params,
             drive: Smoother::new(1.0, 1),
             ceiling: Smoother::new(1.0, 1),
-            dynamics: AttackRelease::default(),
-            lookahead: 1,
-            delay: Vec::new(),
-            minimum: SlidingMinimum::new(1),
-            gains: Vec::new(),
-            gain_sum: 0.0,
-            at: 0,
-            frame: 0,
-            envelope: 1.0,
-            applied: 1.0,
+            limiter: PeakLimiter::new(sample_rate, LOOKAHEAD_SECONDS, release, 1.0),
         };
-        limiter.allocate();
         limiter.rebuild();
         limiter
     }
@@ -169,7 +98,7 @@ impl Limiter {
     /// The gain reduction applied to the last frame that came out, in decibels (zero or
     /// positive), for a meter.
     pub fn gain_reduction_db(&self) -> f64 {
-        if self.applied > 0.0 { (-20.0 * self.applied.log10()).max(0.0) } else { f64::INFINITY }
+        self.limiter.gain_reduction_db()
     }
 
     fn value(&self, index: usize) -> f64 {
@@ -182,15 +111,12 @@ impl Limiter {
     }
 
     fn tune(&mut self) {
-        self.dynamics = AttackRelease::new(0.0, self.value(param::RELEASE), self.sample_rate);
+        self.limiter.set_release(self.value(param::RELEASE));
     }
 
     /// Buffers for the current sample rate. Allocates: only from `new` and `prepare`.
     fn allocate(&mut self) {
-        self.lookahead = lookahead_frames(self.sample_rate);
-        self.delay = vec![[0.0; 2]; self.lookahead];
-        self.gains = vec![1.0; self.lookahead + 1];
-        self.minimum = SlidingMinimum::new(self.lookahead + 1);
+        self.limiter = PeakLimiter::new(self.sample_rate, LOOKAHEAD_SECONDS, self.value(param::RELEASE), 1.0);
     }
 
     /// Smoothers and gains at their values, every state cleared. Does not allocate.
@@ -201,15 +127,8 @@ impl Limiter {
             smoother.set_ramp(ramp);
             smoother.reset(target);
         }
+        self.limiter.reset();
         self.tune();
-        self.delay.fill([0.0; 2]);
-        self.gains.fill(1.0);
-        self.gain_sum = self.gains.len() as f64;
-        self.minimum.clear();
-        self.at = 0;
-        self.frame = 0;
-        self.envelope = 1.0;
-        self.applied = 1.0;
     }
 }
 
@@ -246,49 +165,14 @@ impl Device for Limiter {
     }
 
     fn latency(&self) -> u32 {
-        u32::try_from(self.lookahead).unwrap_or(u32::MAX)
+        self.limiter.latency()
     }
 
     fn process(&mut self, _context: &ProcessContext, buffer: &mut [f32]) {
-        let window = self.gains.len();
-        if self.delay.is_empty() || window == 0 {
-            return;
-        }
         for frame in buffer.as_chunks_mut::<2>().0 {
-            let drive = self.drive.next_value();
-            let ceiling = self.ceiling.next_value();
-            // Raised input; anything that is not a number goes in as silence.
-            let raised = frame.map(|s| {
-                let x = s * drive;
-                if x.is_finite() { x } else { 0.0 }
-            });
-            let peak = f64::from(raised[0].abs().max(raised[1].abs()));
-            let needed = if peak > f64::from(ceiling) { f64::from(ceiling) / peak } else { 1.0 };
-
-            let smallest = self.minimum.push(self.frame, needed);
-            self.envelope = self.dynamics.fall(self.envelope, smallest);
-            let old = self.gains.get(self.at % window).copied().unwrap_or(1.0);
-            if let Some(slot) = self.gains.get_mut(self.at % window) {
-                *slot = self.envelope;
-            }
-            self.gain_sum += self.envelope - old;
-            // Summed afresh once per window, so rounding never builds up.
-            if self.at % window == window - 1 {
-                self.gain_sum = self.gains.iter().sum();
-            }
-            let gain = (self.gain_sum / window as f64).clamp(0.0, 1.0);
-
-            let slot_at = self.at % self.delay.len();
-            let delayed = self.delay.get(slot_at).copied().unwrap_or([0.0; 2]);
-            if let Some(slot) = self.delay.get_mut(slot_at) {
-                *slot = raised;
-            }
-            for (sample, x) in frame.iter_mut().zip(delayed) {
-                *sample = ((f64::from(x) * gain) as f32).max(-ceiling).min(ceiling);
-            }
-            self.applied = gain;
-            self.frame += 1;
-            self.at = (self.at + 1) % (self.delay.len() * window);
+            let drive = f64::from(self.drive.next_value());
+            let ceiling = f64::from(self.ceiling.next_value());
+            self.limiter.process_frame(frame, drive, ceiling);
         }
     }
 }
