@@ -4251,3 +4251,16 @@ fn adjoining_row_clicks_in_one_frame_are_not_a_double_click() {
     assert_eq!(renderer.monitor().start_beat(), 8.);
     assert_eq!(h.state().arrangement().beat_width, width);
 }
+
+#[test]
+fn long_clip_name_takes_priority_over_gain() {
+    let (mut project, _) = project_with_audio();
+    let name = "Night Signal percussion and backing vocals".repeat(5);
+    project.contents.last_mut().unwrap().name = name.clone();
+    let mut app = App::new();
+    app.set_session(Session::new(project), &[]);
+    let mut h = window(app);
+    h.get_by_label("Arrangement view").click();
+    h.run();
+    assert!(h.query_by_label(&format!("Gain of {name} on Loop")).is_none());
+}

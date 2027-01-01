@@ -723,7 +723,19 @@ pub(super) fn clip_box<'a>(
             Pos2::new(rect.right() - GAIN_FIELD_INSET - GAIN_FIELD.x, rect.top() + 3.0),
             GAIN_FIELD,
         );
-        if rect.width() >= 80.0 && rect.height() >= 30.0 && field.intersects(row.clip) {
+        let dragged = state.gesture.gain().is_some_and(|(k, _)| *k == key);
+        let fits = || {
+            let kind = clip_kind(lane, clip, timeline, state.is_selected(key));
+            let parts = clip_parts(&state.clip_look_on(lane.track), lane.track, kind);
+            let font = theme::ui_font(parts.name.font_size_or(theme::TEXT));
+            let width = painter.layout_no_wrap(clip.name.clone(), font, Color32::WHITE).size().x;
+            let button =
+                if rect.width() >= ENVELOPE_BUTTON_LEAST { crate::arrangement::envelope::BUTTON + 4.0 } else { 0.0 };
+            let left = rect.left().max(row.clip.left()) + 7.0 + button;
+            let mark = if clip.enabled { None } else { mute_mark_center(rect, clip_name_bar(rect), left) };
+            after_mute_mark(left, mark) + width + 4.0 <= field.left()
+        };
+        if rect.width() >= 80.0 && rect.height() >= 30.0 && field.intersects(row.clip) && (dragged || fits()) {
             let label = format!("Gain of {name} on {}", lane.name);
             state.value_areas.push(field.intersect(row.clip));
             let response = widgets::value_area(
