@@ -9,7 +9,7 @@ pub use author::ControlGroup;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, io::Cursor, path::Path};
-pub use widgets::{FileRowPart, NoiseMixSource, OscillatorMixSource, Widget};
+pub use widgets::{DialReadout, FileRowPart, NoiseMixSource, OscillatorMixSource, Widget};
 
 pub const MAX_ASSET_BYTES: usize = 512 * 1024;
 pub const MAX_ASSETS_BYTES: usize = 1024 * 1024;

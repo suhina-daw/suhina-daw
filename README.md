@@ -103,7 +103,13 @@ What comes next, and in what order: [`ROADMAP.md`](ROADMAP.md) and
   take lanes and comping for recorded audio; real-time time-stretching that follows warp markers and
   the song's tempo.
 - **Instruments and effects.** FM Synth (six operators, reads DX7 voices), Subtractive (two
-  oscillators, sub oscillator, 24 dB low-pass, two LFOs, envelopes, modulation matrix and MPE), Drum Synth (one-shot Kick, Snare, Hi-hat, Clap, Tom and Cymbal voices), Violin, Viola, Cello and Double Bass (bowed-string instruments powered by the vendored Spectral FFT engine, with always-on simple four-voice polyphony, sounding point, bow noise, vibrato, articulation, harmonics, mute, expression and room/finish), Sampler (sample, slice
+  oscillators, sub oscillator, 24 dB low-pass, two LFOs, envelopes, modulation matrix and MPE),
+  Uni8 (eight-voice dual-oscillator polysynth with PWM, sub oscillator, noise, multi-mode filter,
+  filter and amplitude envelopes, LFO routing, Poly/Mono/Unison modes and unison gain
+  compensation), Drum Synth (one-shot Kick, Snare, Hi-hat, Clap, Tom and Cymbal voices), Violin,
+  Viola, Cello and Double Bass (bowed-string instruments powered by the vendored Spectral FFT
+  engine, with always-on simple four-voice polyphony, sounding point, bow noise, vibrato,
+  articulation, harmonics, mute, expression and room/finish), Sampler (sample, slice
   and grain playback), EQ, Compressor, Bus Compressor, Drum Enhancer, Multiband, Limiter, Delay,
   Reverb, Saturator, Overdrive,
   Vinyl Distortion, DJ EQ, Auto Pan, Utility, LFO with up to eight parameter mappings, NAM Amp

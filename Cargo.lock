@@ -6578,6 +6578,7 @@ dependencies = [
  "suhina-device-saturator",
  "suhina-device-sdk",
  "suhina-device-subtractive",
+ "suhina-device-uni8",
  "suhina-device-utility",
  "suhina-device-vinyl-distortion",
  "suhina-device-viola",
@@ -6628,6 +6629,15 @@ dependencies = [
 
 [[package]]
 name = "suhina-device-subtractive"
+version = "0.0.1"
+dependencies = [
+ "suhina-device-api",
+ "suhina-device-sdk",
+ "suhina-dsp",
+]
+
+[[package]]
+name = "suhina-device-uni8"
 version = "0.0.1"
 dependencies = [
  "suhina-device-api",

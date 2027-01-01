@@ -73,9 +73,14 @@ fn saw(phase: f64, dt: f64) -> f64 {
     2.0 * phase - 1.0 - poly_blep(phase, dt)
 }
 
-/// A band-limited pulse with duty `width` at `phase`.
+/// A band-limited pulse with duty `width` at `phase` (0..1), advancing `dt` cycles per sample.
+///
+/// Both edges use PolyBLEP; `width` is clamped to 2%..98%, and non-finite arguments fall back to
+/// neutral values. The result is finite for any input.
 #[inline]
-fn pulse(phase: f64, width: f64, dt: f64) -> f64 {
+pub fn pulse(phase: f64, width: f64, dt: f64) -> f64 {
+    let phase = if phase.is_finite() { phase.rem_euclid(1.0) } else { 0.0 };
+    let dt = if dt.is_finite() { dt.clamp(0.0, 0.49) } else { 0.0 };
     let width = if width.is_finite() { width.clamp(0.02, 0.98) } else { 0.5 };
     let base = if phase < width { 1.0 } else { -1.0 };
     let falling = (phase - width).rem_euclid(1.0);
