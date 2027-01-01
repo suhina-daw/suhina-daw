@@ -48,6 +48,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
 
 jobs:
   # The default branch only, a run by hand too: once `next` is the default, a commit pushed to main
@@ -65,8 +66,16 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Reuse CI's Linux test dependencies without saving another copy.
+          shared-key: test
+          save-if: false
       - name: docs/commands.md
-        run: cargo run --quiet -p suhina-cli -- commands --markdown > docs/commands.md
+        # Select the binary within the workspace so Cargo resolves the same dependency
+        # features as the test build. Building just the package recompiles shared crates.
+        run: |
+          cargo build --locked --workspace --profile test --bin suhina-cli
+          target/debug/suhina-cli commands --markdown > docs/commands.md
       - name: last_verified of the documents changed on main
         run: python3 scripts/docs.py stamp
       - name: docs/works-now into ROADMAP.md
@@ -101,8 +110,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Reuse CI's Linux test dependencies without saving another copy.
+          shared-key: test
+          save-if: false
       - name: Record what every built-in theme paints
-        run: cargo test -p suhina-theme-render --test main painted
+        run: "cargo test --locked --workspace --test main painted::"
         env:
           SUHINA_BLESS: "1"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
