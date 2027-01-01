@@ -294,5 +294,5 @@ fn save_preview_keeps_the_destination_and_name() {
     );
     h.run_steps(5);
     assert_eq!(h.state().folder, folder);
-    assert!(h.output().shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("Destination") && t.galley.text().contains("Track") && t.galley.text().contains('\u{2026}') && t.galley.size().x <= SAVE_WIDTH)));
+    assert!(h.output().shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Text(t) if !t.galley.elided && t.galley.text().contains("Destination") && t.galley.text().contains("Track") && t.galley.text().contains('\u{2026}') && t.galley.size().x <= SAVE_WIDTH)));
 }
