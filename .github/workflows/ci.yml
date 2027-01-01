@@ -382,7 +382,7 @@ jobs:
           SUHINA_TEST_BRIDGE_HOST="$host" cargo nextest run --workspace --test bridge --profile ci
       - name: Native device export runtime
         if: matrix.partition == 2
-        run: cargo test -p suhina-plugin-host --lib --features device-exports
+        run: cargo nextest run --workspace --lib --features suhina-plugin-host/device-exports -E "package(=suhina-plugin-host)" --profile ci
       - name: Native CLAP and VST3 artifacts through the sandbox host
         if: matrix.partition == 2
         run: python scripts/device_exports.py test
@@ -522,7 +522,7 @@ jobs:
         if: matrix.partition == 1
       - run: cargo clippy -p suhina-plugin-host --lib --tests --features device-exports -- -D warnings
         if: matrix.partition == 1
-      - run: cargo test -p suhina-plugin-host --lib --features device-exports
+      - run: cargo nextest run --workspace --lib --features suhina-plugin-host/device-exports -E "package(=suhina-plugin-host)" --profile ci
         if: matrix.partition == 2
       - run: python3 scripts/device_exports.py test
         if: matrix.partition == 2

@@ -92,7 +92,9 @@ incomplete; the common adapter's stereo key path is already tested separately.
 `python scripts/device_exports.py build` builds the opt-in CDylib and sandbox
 host, then prints a CLAP path and VST3 bundle path below Cargo's target directory.
 It does not install files in system plug-in folders. `python scripts/device_exports.py
-test` also runs the explicit artifact tests through that host. `cargo test -p
+test` builds the integration test with the workspace's test profile and dependency
+features. It packages the library Cargo reports for that test and runs the artifact
+tests through the matching sandbox host. `cargo test -p
 suhina-plugin-host --lib --features device-exports` checks the safe runtime,
 state and native parity without a packaged artifact. Use a build directory
 belonging to the current checkout when building parallel worktrees.
