@@ -26,24 +26,24 @@
 //!
 //! **Latency.** The lookahead is [`LOOKAHEAD_SECONDS`] (2.50 ms, rounded up to whole frames) and
 //! the saturation half-band adds [`IirOversampler2x::LATENCY`] frames, so [`Chroma::latency`]
-//! reports both. The dry path is delayed to match for the Residual blend. Every parameter change
-//! is smoothed, input that is not a number becomes silence, and every state is cleared without
-//! allocating on `reset`.
+//! reports both. The dry path runs through an identity copy of the same half-band oversampler
+//! and the lookahead delay, so its phase tracks the wet path across the band. Input that is not a
+//! number becomes silence, and every state is cleared without allocating on `reset`.
 
 pub mod panel;
 
 mod halo;
-mod limiter;
 
 use halo::StereoHalo;
-use limiter::LookaheadLimiter;
 use suhina_device_api::{
     DEFAULT_SAMPLE_RATE, Device, DeviceError, DeviceInfo, MAX_READOUTS, ParamBank, ParamInfo, ProcessContext, Role,
     Scale, Unit, check_sample_rate,
 };
 use suhina_dsp::gain::{db_to_gain, db_to_gain_f64};
 use suhina_dsp::shape::Curve;
-use suhina_dsp::{DcBlocker, FirstOrder, FirstOrderCoefficients, IirOversampler2x, Smoother, time_constant};
+use suhina_dsp::{
+    DcBlocker, FirstOrder, FirstOrderCoefficients, IirOversampler2x, LookaheadLimiter, Smoother, time_constant,
+};
 
 /// The limiter's lookahead in seconds (2.50 ms), reported through [`Chroma::latency`] together
 /// with the saturation oversampler's delay.
@@ -153,7 +153,7 @@ impl Path {
             low_shelf: FirstOrder::new(FirstOrderCoefficients::IDENTITY),
             high_shelf: FirstOrder::new(FirstOrderCoefficients::IDENTITY),
             oversampler: IirOversampler2x::new(),
-            dc: DcBlocker::new(2.0 * sample_rate),
+            dc: DcBlocker::new(sample_rate),
         }
     }
 
@@ -187,7 +187,9 @@ pub struct Chroma {
     paths: [Path; 2],
     limiter: LookaheadLimiter,
     halo: StereoHalo,
-    /// Input delayed by the total latency for the Residual blend.
+    /// The dry path's identity oversampler, matching the wet path's phase.
+    dry_oversampler: [IirOversampler2x; 2],
+    /// Oversampled dry input delayed by the lookahead for the Residual blend.
     dry: Vec<[f32; 2]>,
     dry_at: usize,
     lookahead: usize,
@@ -236,7 +238,8 @@ impl Chroma {
             paths: [Path::new(sample_rate); 2],
             limiter: LookaheadLimiter::new(lookahead),
             halo: StereoHalo::new(sample_rate),
-            dry: vec![[0.0; 2]; total_latency.max(1)],
+            dry_oversampler: [IirOversampler2x::new(); 2],
+            dry: vec![[0.0; 2]; lookahead.max(1)],
             dry_at: 0,
             lookahead,
             total_latency,
@@ -309,6 +312,7 @@ impl Chroma {
         self.tune_color(color);
         self.limiter.reset(release, sample_rate);
         self.halo.reset(freeze);
+        self.dry_oversampler = [IirOversampler2x::new(); 2];
         self.dry.fill([0.0; 2]);
         self.dry_at = 0;
         self.retune_in = 0;
@@ -331,7 +335,8 @@ impl Chroma {
         self.paths = [Path::new(sample_rate); 2];
         self.limiter = LookaheadLimiter::new(self.lookahead);
         self.halo = StereoHalo::new(sample_rate);
-        self.dry = vec![[0.0; 2]; self.total_latency.max(1)];
+        self.dry_oversampler = [IirOversampler2x::new(); 2];
+        self.dry = vec![[0.0; 2]; self.lookahead.max(1)];
     }
 }
 
@@ -434,10 +439,21 @@ impl Device for Chroma {
                 *slot = limited * (1.0 - halo_share) + haloed * halo_share;
             }
 
+            let dry_now = [
+                self.dry_oversampler
+                    .get_mut(0)
+                    .map_or(0.0, |oversampler| oversampler.process(input[0], |sample| sample)) as f32,
+                self.dry_oversampler
+                    .get_mut(1)
+                    .map_or(0.0, |oversampler| oversampler.process(input[1], |sample| sample)) as f32,
+            ];
             let dry_at = self.dry_at;
             let dry_delayed = self.dry.get(dry_at).copied().unwrap_or([0.0; 2]);
             if let Some(slot) = self.dry.get_mut(dry_at) {
-                *slot = input_f32;
+                *slot = [
+                    if dry_now[0].is_finite() { dry_now[0] } else { 0.0 },
+                    if dry_now[1].is_finite() { dry_now[1] } else { 0.0 },
+                ];
             }
             if dry_len > 0 {
                 self.dry_at = (dry_at + 1) % dry_len;

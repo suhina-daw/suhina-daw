@@ -6,6 +6,8 @@ status: current
 last_verified: 2027-01-01
 covers:
   - devices/chroma/**
+  - crates/dsp/src/grain_cloud.rs
+  - crates/dsp/src/lookahead.rs
 ---
 
 # Chroma
@@ -51,38 +53,45 @@ input (delayed by the same latency) ──────────────�
   asymmetric soft `tanh` (`bias` 0.18, adding even as well as odd harmonics), divides by the drive,
   applies makeup `1 + 1.1·s` and mixes the shaped result back by `s`. The curve runs at twice the
   sample rate through `dsp`'s IIR half-band oversampler, followed by a 5 Hz DC blocker that removes
-  the asymmetry's offset.
+  the asymmetry's offset (`DcBlocker`, running at the base sample rate, so its corner is 5 Hz).
 - **Lookahead limiter.** The stereo peak after Saturation asks for `ceiling / peak` whenever it is
-  over the Ceiling. A sliding minimum over the lookahead window (2.50 ms plus one frame), a
-  release-only follower (Release as a time constant) and a moving average over the same window
-  give the gain applied to the delayed post-saturation signal. The gain starts falling a whole
+  over the Ceiling. The shared `dsp::LookaheadLimiter` takes a sliding minimum over the lookahead
+  window (2.50 ms plus one frame), a release-only follower (Release as a time constant) and a
+  moving average over the same window, giving the gain applied to the delayed post-saturation
+  signal. The gain starts falling a whole
   window before a peak and reaches what the peak needs exactly when it leaves the delay, so
   limiting is a smooth fade rather than a clip.
 - **Ceiling.** The output clamp follows the smoothed Ceiling. It also bounds whatever reaches the
   end of the chain after Halo and Residual, so no sample leaves above the Ceiling, including when
   the dry Residual path is louder than it or when the Ceiling is moving down.
-- **Halo.** A four-voice Hann grain cloud reads a 300 ms history of the limited signal. A grain
-  starts every quarter of its 64 ms length, reads a random 30–145 ms old position at 0.72–1.0×
-  speed, and the four windows sum to two, so half their sum is a convex blend of recent signal and
-  cannot overshoot it. Halo blends limited × `(1 − 0.5·halo)` with cloud × `0.5·halo`; at 100 % the
-  direct sound and blurred tail each carry half. The direct signal is not delayed, so Halo adds no
-  latency.
+- **Halo.** The shared `dsp::GrainCloud` is a four-voice Hann grain cloud over a 300 ms history of
+  the limited signal. The grain length is rounded to a whole number of four-frame quarters (64 ms
+  at 48 kHz), so the grains are staggered by exact quarter periods and their windows sum to
+  exactly two. Each grain reads at 0.72–1.0× speed from a random position up to 145 ms old, held
+  at least the grain's whole travel plus two frames behind the write position so it never reaches
+  the history seam; half the summed grains is a convex blend of recent signal and cannot overshoot
+  it. Halo blends limited × `(1 − 0.5·halo)` with cloud × `0.5·halo`; at 100 % the direct sound
+  and blurred tail each carry half. The direct signal is not delayed, so Halo adds no latency.
 - **Freeze.** A second cloud mirrors the live history and cloud while Freeze is off. Turning
   Freeze on stops that held history's writes and write position while its cloud keeps reading the
   latched texture; a 30 ms crossfade moves the Halo output from live to held. Turning Freeze off
   resumes writes to the held ring and crossfades back to live. Both clouds run deterministically
   from the same seed, so the crossfade has no step at either end.
-- **Residual.** Linear dry/wet: `dry · (1 − residual) + wet · residual`. The dry input is delayed
-  by the same latency as the wet path, so at 0 the output is the input delayed by the reported
-  latency exactly. At 100 % the processed path is the whole output.
+- **Residual.** Linear dry/wet: `dry · (1 − residual) + wet · residual`. The dry input runs
+  through an identity copy of the same IIR half-band oversampler as the wet path and then the
+  lookahead delay, so its phase tracks the wet path across the band instead of cancelling high
+  frequencies at intermediate settings; the total reported latency is unchanged. At 0 % the
+  output is that phase-aligned dry path (not a sample-exact delayed copy), and at 100 % the
+  processed path is the whole output.
 - **Latency.** The lookahead takes `ceil(2.50 ms · sample rate)` frames and the saturation
   oversampler adds two frames (`IirOversampler2x::LATENCY`). `Device::latency` reports the sum:
   122 frames at 48 kHz, 113 at 44.1 kHz, 242 at 96 kHz. The dry path uses the same total delay.
-- **Changes and safety.** Loudness, Saturation, Release, Ceiling, Halo, Residual and Freeze are
-  smoothed (20 ms for the continuous controls, 30 ms for Halo and Freeze); Color glides over
-  20 ms with its filters retuned while moving. Input samples that are not finite become silence,
-  every internal state is flushed, the final clamp bounds the output, and `reset` clears all
-  buffers in place without allocating.
+- **Changes and safety.** Loudness, Saturation, Ceiling, Halo, Residual and Freeze are smoothed
+  (20 ms for the continuous controls, 30 ms for Halo and Freeze); Color glides over 20 ms with
+  its filters retuned while moving, and Release updates the follower's time constant directly
+  while the gain envelope remains continuous. Input samples that are not finite become silence
+  before either the dry or wet path, every internal state is flushed, the final clamp bounds the
+  output, and `reset` clears all buffers in place without allocating.
 
 ## Readouts
 
@@ -113,7 +122,8 @@ the theme accent when active (`accent_on`).
 
 1. **A fixed 2.50 ms lookahead and the saturation oversampler make latency constant.** Reporting
    one value that cannot move under automation keeps graph latency compensation stable; the
-   display shows the lookahead caption, and the dry Residual path is delayed by the full latency.
+   display shows the lookahead caption, and the dry Residual path uses a matching identity
+   oversampler and the lookahead delay so its phase tracks the wet path.
 2. **Color is a pre-saturation tilt, not a post EQ.** Tonal voicing shapes which side of the
    spectrum drives the waveshaper, and a first-order shelf pair around 900 Hz keeps the tilt
    gentle and cheap. A zero Color is the identity.

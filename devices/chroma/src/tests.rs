@@ -248,7 +248,7 @@ fn color_glides_in_the_parameter_ramp_time() {
 }
 
 #[test]
-fn residual_at_zero_is_the_delayed_dry_input() {
+fn residual_at_zero_is_the_phase_aligned_dry_path() {
     let input: Vec<f32> = test_signal(4_096).into_iter().map(|v| v * 0.05).collect();
     let mut output = input.clone();
     let mut c = chroma(
@@ -262,9 +262,65 @@ fn residual_at_zero_is_the_delayed_dry_input() {
         ],
     );
     c.process(&ProcessContext::default(), &mut output);
-    let delay = c.latency() as usize * 2;
-    assert!(output[..delay].iter().all(|&v| v == 0.0));
-    assert_eq!(output[delay..], input[..input.len() - delay]);
+    let mut oversamplers = [IirOversampler2x::new(); 2];
+    let mut dry = Vec::with_capacity(input.len());
+    for &[left, right] in input.as_chunks::<2>().0 {
+        dry.push(oversamplers[0].process(f64::from(left), |sample| sample) as f32);
+        dry.push(oversamplers[1].process(f64::from(right), |sample| sample) as f32);
+    }
+    let delay = lookahead_frames(SR) * 2;
+    let mut expected = vec![0.0f32; input.len()];
+    expected[delay..].copy_from_slice(&dry[..input.len() - delay]);
+    assert_eq!(output, expected);
+}
+
+#[test]
+fn residual_at_half_keeps_high_frequencies_phase_aligned() {
+    let input = sine(18_000.0, 0.05, 48_000, SR);
+    let mut output = input.clone();
+    let mut c = chroma(
+        SR,
+        &[
+            (param::LOUDNESS, 0.0),
+            (param::SATURATION, 0.0),
+            (param::COLOR, 0.0),
+            (param::CEILING, 0.0),
+            (param::HALO, 0.0),
+            (param::RESIDUAL, 0.5),
+        ],
+    );
+    c.process(&ProcessContext::default(), &mut output);
+    let ratio = level(&output, 18_000.0, 4_800, SR) / level(&input, 18_000.0, 4_800, SR).max(1e-9);
+    assert!((ratio - 1.0).abs() < 0.03, "18 kHz at 50% Residual: {ratio}");
+}
+
+#[test]
+fn non_finite_input_matches_zero_in_both_paths() {
+    let clean: Vec<f32> = test_signal(4_096).into_iter().map(|v| v * 0.05).collect();
+    let mut zeroed = clean.clone();
+    zeroed[200] = 0.0;
+    zeroed[201] = 0.0;
+    let mut corrupted = clean;
+    corrupted[200] = f32::NAN;
+    corrupted[201] = f32::INFINITY;
+    let mut a = zeroed.clone();
+    let mut b = corrupted;
+    chroma(SR, &[(param::RESIDUAL, 0.5)]).process(&ProcessContext::default(), &mut a);
+    chroma(SR, &[(param::RESIDUAL, 0.5)]).process(&ProcessContext::default(), &mut b);
+    assert_eq!(a, b);
+}
+
+#[test]
+fn the_saturation_dc_blocker_has_its_documented_five_hertz_corner() {
+    let mut path = Path::new(SR);
+    path.set_color(SR, 0.0);
+    let tau_frames = (SR / (std::f64::consts::TAU * 5.0)).round() as usize;
+    let mut last = 0.0;
+    for _ in 0..tau_frames {
+        last = path.process(1.0, 0.0);
+    }
+    let expected = (-1.0f64).exp();
+    assert!((last - expected).abs() < 0.03, "decayed to {last}, expected {expected}");
 }
 
 #[test]
