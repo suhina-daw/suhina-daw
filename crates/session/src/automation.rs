@@ -15,7 +15,7 @@ use suhina_model::automation::{
 use suhina_model::{AutomationLane, AutomationPoint, DeviceKind, Entry, IdList, PointId, TrackId};
 
 use crate::commands::{Args, device_channel, to_db, track_or_main_id};
-use crate::devices::{device_index, is_plugin, plugin_param_id, plugin_value, sd_graph};
+use crate::devices::{automation_refusal, device_index, is_plugin, plugin_param_id, plugin_value, sd_graph};
 use crate::named::{Miss, Named, find_one};
 use crate::{CommandError, Session};
 
@@ -33,6 +33,8 @@ pub(crate) struct Target {
     /// The parameter's id as lanes store it.
     pub(crate) param: String,
     kind: Kind,
+    /// Why this parameter cannot be automated, while writing or enabling it; `None` when it can.
+    refusal: Option<&'static str>,
 }
 
 #[derive(Clone)]
@@ -62,19 +64,27 @@ pub(crate) fn target(session: &Session, params: &Value) -> Result<Target, Comman
                 .into());
             }
             let kind = if param == VOLUME { Kind::Volume } else { Kind::Plain };
-            Ok(Target { track, device: None, param: param.into(), kind })
+            Ok(Target { track, device: None, param: param.into(), kind, refusal: None })
         }
         Some(_) => {
             let index = device_index(channel.devices.len(), params)?;
             let device = channel.devices.get(index).ok_or("the device is missing")?;
             if is_plugin(&device.kind) {
                 let id = plugin_param_id(param)?;
-                return Ok(Target { track, device: Some(index), param: id.to_string(), kind: Kind::Plugin(id) });
+                return Ok(Target {
+                    track,
+                    device: Some(index),
+                    param: id.to_string(),
+                    kind: Kind::Plugin(id),
+                    refusal: None,
+                });
             }
+            let mut refusal = None;
             let kind = match &device.kind {
                 DeviceKind::Builtin(id) => {
                     let info = suhina_device_registry::info(id)
                         .ok_or_else(|| format!("{id:?} is not a device this version knows"))?;
+                    refusal = automation_refusal(id, param);
                     let spec = info
                         .param_index(param)
                         .and_then(|i| info.params.get(i))
@@ -94,7 +104,7 @@ pub(crate) fn target(session: &Session, params: &Value) -> Result<Target, Comman
                     return Err("this device has no parameters Suhina can automate (it is from another program)".into());
                 }
             };
-            Ok(Target { track, device: Some(index), param: param.into(), kind })
+            Ok(Target { track, device: Some(index), param: param.into(), kind, refusal })
         }
     }
 }
@@ -104,6 +114,15 @@ fn channel_of(session: &Session, track: TrackId) -> Result<&suhina_model::Channe
 }
 
 impl Target {
+    /// Refuses writing or enabling this parameter's automation when the parameter cannot be
+    /// automated; deleting its points or lane, clearing it, and turning its lane off stay allowed.
+    pub(crate) fn ensure_can_write(&self) -> Result<(), CommandError> {
+        match self.refusal {
+            Some(reason) => Err(reason.into()),
+            None => Ok(()),
+        }
+    }
+
     /// `value` from a command as the lane keeps it.
     fn store(&self, session: &Session, value: f64) -> Result<f64, CommandError> {
         match &self.kind {
@@ -335,6 +354,7 @@ fn point_index(params: &Value, points: &Points) -> Result<usize, CommandError> {
 
 pub(crate) fn add_point(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let target = target(session, params)?;
+    target.ensure_can_write()?;
     let beat = beat(params)?;
     let given = match Args::new(params).value("value") {
         None => None,
@@ -403,6 +423,7 @@ fn on_envelope(lane: &mut AutomationLane, beat: f64, target: &Target) -> Result<
 
 pub(crate) fn move_point(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let target = target(session, params)?;
+    target.ensure_can_write()?;
     let new_beat = if Args::new(params).has("beat") { Some(beat(params)?) } else { None };
     let new_value = match Args::new(params).value("value") {
         None => None,
@@ -482,6 +503,7 @@ impl Target {
 /// must stay inside the arrangement.
 pub(crate) fn move_points(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let target = target(session, params)?;
+    target.ensure_can_write()?;
     let beats = Args::new(params).opt_f64("beats")?.unwrap_or(0.0);
     let delta = Args::new(params).opt_f64("value")?.unwrap_or(0.0);
     let curve = curve(params)?;
@@ -602,6 +624,9 @@ pub(crate) fn clear(session: &mut Session, params: &Value) -> Result<Value, Comm
 pub(crate) fn set_enabled(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let enabled = Args::new(params).bool("enabled")?;
     let target = target(session, params)?;
+    if enabled {
+        target.ensure_can_write()?;
+    }
     let lane = target.lane(session)?;
     lane.enabled = enabled;
     Ok(json!({ "param": target.param, "enabled": enabled }))

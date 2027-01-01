@@ -991,7 +991,7 @@ fn gain_db(gain: f64) -> f64 {
 }
 
 /// The built-in devices that read a key; a plug-in reads one through its first auxiliary input.
-pub(crate) const KEYED_BUILTINS: [&str; 3] = ["compressor", "eq", "lion"];
+pub(crate) const KEYED_BUILTINS: [&str; 4] = ["compressor", "bus-compressor", "eq", "lion"];
 
 /// Whether `device` has a sidechain input to read a key with.
 pub fn reads_a_key(device: &Device) -> bool {
@@ -2818,10 +2818,12 @@ pub(crate) fn set_param_free(
     // heard alone; one that turned a lane off needs the new graph, which holds the values too.
     // An EQ band's mode, slot or type can make it Spectral or stop it being so, which changes the
     // EQ's delay: the engine reads a delay when it builds, so these take a new graph.
-    // So do its spectral way and resolution, which set the delay too.
-    let delay_may_change = matches!(&device.kind, DeviceKind::Builtin(id) if id == "eq")
+    // So do its spectral way and resolution, which set the delay too. The Bus Compressor's
+    // oversampling adds or removes its 31 frames of latency in the same way.
+    let delay_may_change = (matches!(&device.kind, DeviceKind::Builtin(id) if id == "eq")
         && (["Mode", "InUse", "Type"].iter().any(|field| param.ends_with(field))
-            || matches!(param, "spectralWay" | "spectralResolution"));
+            || matches!(param, "spectralWay" | "spectralResolution")))
+        || (matches!(&device.kind, DeviceKind::Builtin(id) if id == "bus-compressor") && param == "oversample");
     let applies_macro =
         matches!(&device.kind, DeviceKind::Group(_)).then(|| crate::macros::macro_number(param)).flatten();
     let live = !off && !delay_may_change && all_live;
@@ -4262,6 +4264,28 @@ pub(crate) fn send_macro_restores(session: &mut Session, edits: &[(u64, u32, f64
     session.macro_restored = kept;
 }
 
+/// Why a built-in parameter cannot be automated, if it cannot: passing state, or a parameter
+/// that decides the device's delay when the graph is built. The parameter's
+/// [`suhina_device_api::ParamInfo`] says whether it is automatable; this names the reason for
+/// the ones that are not.
+pub(crate) fn automation_refusal(id: &str, param: &str) -> Option<&'static str> {
+    let info = suhina_device_registry::info(id)?;
+    let parameter = info.params.iter().find(|p| p.id == param)?;
+    if parameter.automatable {
+        return None;
+    }
+    Some(match (id, param) {
+        ("eq", "audition" | "auditionLevel" | "auditionKind") => {
+            "the EQ's audition cannot be automated: device.audition sets it while a band is held"
+        }
+        ("eq", "spectralWay" | "spectralResolution") => {
+            "the EQ's spectral way and resolution set its delay and cannot be automated"
+        }
+        ("bus-compressor", "oversample") => "the Bus Compressor's oversampling sets its delay and cannot be automated",
+        _ => "this parameter cannot be automated",
+    })
+}
+
 /// Most points one automation lane holds.
 const MAX_POINTS: usize = 65_536;
 
@@ -4294,22 +4318,15 @@ pub(crate) fn set_automation(session: &mut Session, params: &Value) -> Result<Va
         DeviceKind::Builtin(id) => {
             let info =
                 suhina_device_registry::info(id).ok_or_else(|| format!("{id:?} is not a device this version knows"))?;
-            // The EQ's audition, its level and what it plays are passing state: they have no lane,
-            // as they have no stored value.
-            if id == "eq" && matches!(param, "audition" | "auditionLevel" | "auditionKind") {
-                return Err(
-                    "the EQ's audition cannot be automated: device.audition sets it while a band is held".into()
-                );
-            }
-            // Its spectral way and resolution set its delay, which the engine reads when it builds:
-            // a lane could not move them while the project plays.
-            if id == "eq" && matches!(param, "spectralWay" | "spectralResolution") {
-                return Err("the EQ's spectral way and resolution set its delay and cannot be automated".into());
-            }
             let spec = info
                 .param_index(param)
                 .and_then(|i| info.params.get(i))
                 .ok_or_else(|| format!("{} has no parameter {param:?}; device.list lists them", info.name))?;
+            if !numbers.is_empty()
+                && let Some(reason) = crate::devices::automation_refusal(id, param)
+            {
+                return Err(reason.into());
+            }
             (Some(spec), None)
         }
         DeviceKind::Sd => {

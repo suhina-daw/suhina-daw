@@ -4,7 +4,7 @@
 //! CLAP entry and factory. Clack owns the raw ABI; synthesis uses the safe native adapter.
 
 use std::ffi::CStr;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use clack_extensions::audio_ports::{
     AudioPortFlags, AudioPortInfo, AudioPortInfoWriter, AudioPortType, PluginAudioPorts, PluginAudioPortsImpl,
@@ -91,6 +91,8 @@ impl PluginFactoryImpl for Factory {
                 Ok(Shared {
                     parameters: Parameters::new(info).map_err(|_| PluginError::Message("invalid device metadata"))?,
                     latency: AtomicU32::new(0),
+                    sample_rate: AtomicU64::new(0),
+                    active: AtomicBool::new(false),
                 })
             },
             |host, shared| Ok(MainThread { shared, host }),
@@ -102,6 +104,9 @@ struct NativePlugin;
 struct Shared {
     parameters: Parameters,
     latency: AtomicU32,
+    /// The activation sample rate, as f64 bits, for a state loaded after activation.
+    sample_rate: AtomicU64,
+    active: AtomicBool,
 }
 struct MainThread<'a> {
     shared: &'a Shared,
@@ -109,6 +114,7 @@ struct MainThread<'a> {
 }
 struct AudioProcessor<'a> {
     shared: &'a Shared,
+    host: HostSharedHandle<'a>,
     processor: Processor,
     buffer: Vec<f32>,
     events: Vec<NativeEvent>,
@@ -152,6 +158,23 @@ impl PluginLatencyImpl for MainThread<'_> {
     }
 }
 
+impl MainThread<'_> {
+    /// Recomputes the reported latency from the current parameters for a change made outside
+    /// processing, where an audio processor may not exist yet.
+    fn refresh_latency(&self) {
+        let rate = f64::from_bits(self.shared.sample_rate.load(Ordering::Relaxed));
+        let rate = if rate > 0.0 && rate.is_finite() { rate } else { 48_000.0 };
+        if let Ok(processor) = Processor::new(&self.shared.parameters, rate, 1) {
+            let latency = processor.latency();
+            if self.shared.latency.swap(latency, Ordering::Relaxed) != latency
+                && self.shared.active.load(Ordering::Acquire)
+            {
+                self.host.request_restart();
+            }
+        }
+    }
+}
+
 impl PluginAudioPortsImpl for MainThread<'_> {
     fn count(&self, input: bool) -> u32 {
         u32::from(!input || self.shared.parameters.info.role != Role::Instrument)
@@ -178,7 +201,8 @@ impl PluginMainThreadParams for MainThread<'_> {
         let parameters = &self.shared.parameters;
         if let (Some(parameter), Some(id)) = (parameters.info.params.get(index as usize), parameters.id(index as usize))
         {
-            let mut flags = ParamInfoFlags::IS_AUTOMATABLE;
+            let mut flags =
+                if parameter.automatable { ParamInfoFlags::IS_AUTOMATABLE } else { ParamInfoFlags::empty() };
             if !matches!(parameter.kind, suhina_device_api::ParamKind::Continuous(_)) {
                 flags |= ParamInfoFlags::IS_STEPPED;
             }
@@ -223,12 +247,21 @@ impl PluginMainThreadParams for MainThread<'_> {
         value.is_finite().then(|| clamp_host_plain(&parameters.info.id, parameter, value))
     }
     fn flush(&self, input: &InputEvents, _output: &mut OutputEvents) {
+        let parameters = &self.shared.parameters;
+        let mut latency_may_change = false;
         for event in input {
             if let Some(CoreEventSpace::ParamValue(value)) = event.as_core_event()
                 && let Some(id) = value.param_id()
             {
-                self.shared.parameters.control_set_host(id.get(), value.value());
+                latency_may_change |= parameters
+                    .index(id.get())
+                    .and_then(|index| parameters.info.params.get(index))
+                    .is_some_and(|parameter| !parameter.automatable);
+                parameters.control_set_host(id.get(), value.value());
             }
+        }
+        if latency_may_change {
+            self.refresh_latency();
         }
     }
 }
@@ -251,6 +284,7 @@ impl PluginAudioProcessorParams for AudioProcessor<'_> {
         self.processor.sync_parameters(&self.shared.parameters);
         flush(&self.shared.parameters, input);
         self.processor.sync_parameters(&self.shared.parameters);
+        self.update_latency();
     }
 }
 
@@ -269,6 +303,7 @@ impl PluginStateImpl for MainThread<'_> {
             .read_to_end(&mut bytes)
             .map_err(|_| PluginError::Message("could not read state"))?;
         state::load(&self.shared.parameters, &bytes).map_err(|_| PluginError::Message("invalid native state"))?;
+        self.refresh_latency();
         if let Some(params) = self.host.get_extension::<HostParams>() {
             params.rescan(&self.host, ParamRescanFlags::VALUES);
         }
@@ -278,7 +313,7 @@ impl PluginStateImpl for MainThread<'_> {
 
 impl<'a> PluginAudioProcessor<'a, Shared, MainThread<'a>> for AudioProcessor<'a> {
     fn activate(
-        _host: HostAudioProcessorHandle<'a>,
+        host: HostAudioProcessorHandle<'a>,
         _main: &MainThread<'a>,
         shared: &'a Shared,
         config: PluginAudioConfiguration,
@@ -287,7 +322,15 @@ impl<'a> PluginAudioProcessor<'a, Shared, MainThread<'a>> for AudioProcessor<'a>
         let processor = Processor::new(&shared.parameters, config.sample_rate, frames)
             .map_err(|_| PluginError::Message("invalid processing configuration"))?;
         shared.latency.store(processor.latency(), Ordering::Relaxed);
-        Ok(Self { shared, processor, buffer: vec![0.0; frames * 2], events: Vec::with_capacity(MAX_EVENTS) })
+        shared.sample_rate.store(config.sample_rate.to_bits(), Ordering::Relaxed);
+        shared.active.store(true, Ordering::Release);
+        Ok(Self {
+            shared,
+            host: host.shared(),
+            processor,
+            buffer: vec![0.0; frames * 2],
+            events: Vec::with_capacity(MAX_EVENTS),
+        })
     }
     fn reset(&mut self) {
         self.processor.reset();
@@ -315,7 +358,17 @@ impl<'a> PluginAudioProcessor<'a, Shared, MainThread<'a>> for AudioProcessor<'a>
     }
 }
 
+impl Drop for AudioProcessor<'_> {
+    fn drop(&mut self) {
+        self.shared.active.store(false, Ordering::Release);
+    }
+}
+
 impl AudioProcessor<'_> {
+    fn update_latency(&self) {
+        note_latency(&self.processor, self.shared, &self.host);
+    }
+
     fn process_audio(
         &mut self,
         process: Process,
@@ -398,9 +451,12 @@ impl AudioProcessor<'_> {
                 playing: transport.flags.contains(TransportFlags::IS_PLAYING),
             })
             .unwrap_or_default();
-        self.processor
+        let result = self
+            .processor
             .process(&self.shared.parameters, context, buffer, None, &self.events)
-            .map_err(|_| PluginError::Message("invalid native processing block"))?;
+            .map_err(|_| PluginError::Message("invalid native processing block"));
+        note_latency(&self.processor, self.shared, &self.host);
+        result?;
         for (port_index, mut port) in (&mut *audio).into_iter().enumerate() {
             if port_index != 0 {
                 continue;
@@ -422,6 +478,15 @@ impl AudioProcessor<'_> {
             }
         }
         Ok(ProcessStatus::Continue)
+    }
+}
+
+/// Keeps the host-visible latency current after parameters or state changed, asking the host
+/// to restart the active plugin when it moved.
+fn note_latency(processor: &Processor, shared: &Shared, host: &HostSharedHandle) {
+    let latency = processor.latency();
+    if shared.latency.swap(latency, Ordering::Relaxed) != latency {
+        host.request_restart();
     }
 }
 

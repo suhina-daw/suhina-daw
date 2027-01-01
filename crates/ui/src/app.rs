@@ -4534,6 +4534,8 @@ impl App {
                         suhina_plugins::plugin_editor_at,
                     )
                 };
+            let sample_drop_pointer = self.sample_drop_pointer(ui, over_editor, system.as_ref());
+            detail_view::set_sample_drop_pointer(ui.ctx(), sample_drop_pointer);
             self.detail_drop = None;
             self.sample_drops.clear();
             self.pad_drops.clear();

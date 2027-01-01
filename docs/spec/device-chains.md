@@ -3,7 +3,7 @@ description: How the engine runs devices on tracks - chains, instruments and the
 read_when: device chain, chain, instrument notes, note events, MIDI effect, process_events, group bus, bus, sends into returns, device group in the engine, main channel chain, latency compensation, graph swap keeps devices, chain order, Slot::Group
 type: spec
 status: current
-last_verified: 2026-12-31
+last_verified: 2027-01-01
 covers:
   - crates/engine/src/chain.rs
   - crates/engine/src/slot_factory.rs
@@ -157,7 +157,8 @@ Switched-off effects still pass audio through.
 A built-in device's lanes (`Device::automation`, ADR 0001) set its parameters at their points and at
 every 64th frame of the arrangement where the value moved, at a block's first frame only when
 the transport started or moved; the chain splits the device's block there, with note events,
-a parameter change before a note at one frame. So the sound does not depend on the block size,
+a parameter change before a note at one frame. A lane on a parameter that cannot be automated
+does not play. So the sound does not depend on the block size,
 as ADR 0004 › 5 asks, and the device smooths each step. A track whose mixer has lanes runs through a
 chain, one without devices when it has none, whose gains move frame by frame after its devices.
 [The automation spec](automation.md) has the details.

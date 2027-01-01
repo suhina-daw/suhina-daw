@@ -3,7 +3,7 @@ description: How the crates, threads and commands fit together, from a file to t
 read_when: adding a crate or feature, where does code go, threads, audio thread, data flow, layers, player, controller
 type: system
 status: current
-last_verified: 2026-12-31
+last_verified: 2027-01-01
 covers:
   - crates/style/
   - apps/suhina/src/theme_io.rs
@@ -146,6 +146,7 @@ reads the program's RAM for the control bar and the plug-in hosts' reports their
 | `devices/lion` | Lion: a multi-stage saturation and coloring effect with input drive and tilt tone, three shaper-and-filter stages in seven routings, mirrored tone compensation, a feedback loop, two LFOs, an envelope follower, noise and a 36 by 4 modulation matrix, a soft-knee compressor, output hard clip and dry/wet; High Quality runs the shapers at four times the sample rate; reports and compensates a constant 6 frames of latency; a wide compact panel and an expanded editor for the modulation sources and matrix ([spec](spec/lion.md)). | dsp, device-api, device-sdk |
 | `devices/drum-enhancer` | Drum Enhancer: an all-in-one drum bus effect - input trim, a fixed per-side compressor, three Drive curves with a fixed tone curve and Hard's bass lift, band-limited Crunch, first-order Damp, a 100 Hz-split transient shaper, a tuned Boom resonator with Decay Q and Audition, dry/wet and output ([spec](spec/drum-enhancer.md)); no oversampling, no latency. | dsp, device-api |
 | `devices/compressor` | Compressor: stereo-linked feed-forward, peak detector on a high-passed side-chain, soft knee, attack and release in decibels, input and output gain, dry/wet for parallel compression; no latency. | dsp, device-api |
+| `devices/bus-compressor` | Bus Compressor: stereo-linked feed-forward bus compressor with stepped Ratio, Attack and Release (Auto as a fast and a slow follower), Range limit, Makeup, soft clip, side-chain key with equal-power blend and six-type EQ, Listen, Dry/Wet and 2× oversampling ([spec](spec/bus-compressor.md)); 31 frames of latency when oversampling, none otherwise. | dsp, device-api, device-sdk |
 | `devices/multiband` | Multiband: three bands split by 24 dB/octave Linkwitz-Riley crossovers (the low band through the upper all-pass, so they sum flat); per band an input gain, one level follower on the mean of both sides (on `\|x\|` in Peak mode, `x²` in RMS mode, time constants of a setting / 8 scaled by Time), an above and a below stage with quadratic knees and a shared gain limit, Amount scaling every gain in decibels; no latency ([spec](spec/multiband.md)). | dsp, device-api |
 | `devices/limiter` | Brickwall peak limiter: threshold as a drive into the ceiling, release, 1.5 ms lookahead (a sliding minimum and a moving average), so no sample comes out over the ceiling; the lookahead is its latency. | dsp, device-api |
 | `devices/delay` | Stereo delay: one line per side read with cubic interpolation, a Butterworth band-pass inside the feedback loop, times synced to the tempo or free, an LFO on the time and the band, Repitch/Fade/Jump, ping-pong and freeze ([spec](spec/delay.md)); no latency. | dsp, device-api |

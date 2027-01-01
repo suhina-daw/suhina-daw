@@ -4,9 +4,9 @@
 agent-dialog suhina-glass afae9c25b5d62c8f
 arrangement suhina-glass 4b604f4a1ee0c9fb
 arrangement-scrolled suhina-glass 97b7483110fe8820
-browser suhina-glass 3f6496ecdfa939b9
+browser suhina-glass 8616dcfe8878a723
 browser-plug-ins suhina-glass 306697d77b4209e1
-browser-search suhina-glass ee16276501865988
+browser-search suhina-glass 4f3fd350aed9944c
 clip-audio suhina-glass 9b360836c19947c3
 clip-midi suhina-glass f3eec582381e2baf
 color-menu-saved suhina-glass 0a010b2c66dde3fb
@@ -18,8 +18,9 @@ count-in-menu suhina-glass cc3af9a6d7465628
 cpu suhina-glass 03b16af5e460330d
 detail-beside suhina-glass 28293b4c881611bd
 device-group suhina-glass a25060a96c8726d1
-devices suhina-glass 4d0aa24f6f562c54
+devices suhina-glass 0d8d8826c9a872bd
 empty-space-menu suhina-glass be38193d01fdfd0d
+expanded-bus-compressor suhina-glass 2b550048f45a2d8d
 expanded-cello suhina-glass d9c4e6d9e7ea166a
 expanded-delay suhina-glass 189fb6bfc448258e
 expanded-double-bass suhina-glass 4858291e90987605

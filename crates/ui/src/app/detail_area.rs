@@ -18,6 +18,17 @@ pub(super) fn device_index_of(session: &Session, track: TrackId, device: DeviceI
     session.project().channel_of_track(track)?.devices.iter().position(|d| d.id == device)
 }
 
+/// Stores the sample read heads `state` published for a Sampler panel. A busy publication leaves
+/// the last coherent positions in place until the audio thread finishes writing the table.
+pub(super) fn store_sample_positions(ctx: &egui::Context, id: egui::Id, state: suhina_engine::SamplePositions) {
+    let positions = match state {
+        suhina_engine::SamplePositions::Positions(positions) => positions,
+        suhina_engine::SamplePositions::Absent => [None; 32],
+        suhina_engine::SamplePositions::Busy => return,
+    };
+    ctx.data_mut(|d| d.insert_temp(id.with("position"), positions));
+}
+
 /// Only the assigned host may open here. A missing report means it is still loading.
 pub(super) fn ara_editor(
     session: &Session,
@@ -1146,7 +1157,6 @@ impl App {
                     {
                         continue;
                     }
-                    let index = path.first().copied().unwrap_or(0);
                     let id = crate::detail::device_canvas::sample_source_id_at(track.id, &path);
                     ui.ctx().data_mut(|d| {
                         let version = (self.projects.active(), self.revision);
@@ -1169,9 +1179,10 @@ impl App {
                             d.remove::<std::sync::Arc<[f64]>>(id.with("manual-points"));
                         }
                     });
-                    let position =
-                        session.player().map_or([None; 32], |p| p.meter_monitor().sample_positions(track.id, index));
-                    ui.ctx().data_mut(|d| d.insert_temp(id.with("position"), position));
+                    let positions = session.player().map_or(suhina_engine::SamplePositions::Absent, |p| {
+                        p.meter_monitor().sample_positions_state_at(track.id, &path)
+                    });
+                    store_sample_positions(ui.ctx(), id, positions);
                     let channels =
                         session.player().and_then(suhina_session::Player::output_info).map_or(0, |i| i.input_channels);
                     ui.ctx().data_mut(|d| {

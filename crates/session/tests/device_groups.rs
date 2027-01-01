@@ -1557,3 +1557,150 @@ fn pad_velocity_range_is_validated_and_undoes_one_step() {
     undo_all(&mut session, 1);
     assert_eq!(session.project().channels[0].devices, before.channels[0].devices);
 }
+
+#[test]
+fn a_c1_clip_note_plays_the_sample_loaded_on_its_pad() {
+    let folder = std::env::temp_dir().join(format!("suhina-pad-c1-play-{}", std::process::id()));
+    let kick = sample_wav(&folder, "kick.wav");
+    let make = |key: u8| {
+        let project = suhina_test_support::ProjectBuilder::new()
+            .midi_track(1, "Drums")
+            .notes(1, "Drums", 4.0, vec![Note::new(1.0, 0.25, key, 100.0 / 127.0)])
+            .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+            .build_without_ids();
+        let mut session = Session::new(project);
+        run(&mut session, "device.addDrumKit", json!({ "track": 1 })).unwrap();
+        run(&mut session, "pad.loadSample", json!({ "track": 1, "device": 0, "pad": 36, "path": kick })).unwrap();
+        let out = suhina_engine::render_offline_from(
+            session.project(),
+            suhina_engine::RenderInputs::from_audio(session.audio(), suhina_session::devices()),
+            48_000,
+            512,
+            None,
+        )
+        .unwrap();
+        out.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+    };
+    let c1 = make(36);
+    let unused = make(37);
+    assert!(c1 > 0.001, "the C1 clip note plays the kick loaded on Pad 37");
+    assert!(unused < 1e-6, "an unused key's clip note stays silent");
+
+    // The pad's play button (preview.noteOn) plays the same kick through the same pad.
+    let project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids();
+    let mut session = Session::new(project);
+    run(&mut session, "device.addDrumKit", json!({ "track": 1 })).unwrap();
+    run(&mut session, "pad.loadSample", json!({ "track": 1, "device": 0, "pad": 36, "path": kick })).unwrap();
+    let mut renderer =
+        suhina_engine::Renderer::stopped(session.project(), session.audio(), 48_000, suhina_session::devices())
+            .unwrap();
+    session.attach_player(suhina_session::Player::new(renderer.controller(), None));
+    run(&mut session, "preview.noteOn", json!({ "track": 1, "key": 36, "velocity": 100, "length": 0.5 })).unwrap();
+    let mut block = vec![0.0f32; 512 * 2];
+    let mut audition = 0.0f32;
+    for _ in 0..8 {
+        renderer.process(&mut block);
+        audition = audition.max(block.iter().fold(0.0f32, |m, s| m.max(s.abs())));
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+    assert!(audition > 0.001, "the pad audition plays the same kick");
+}
+
+#[test]
+fn a_drum_kits_pad_read_heads_publish_at_their_own_paths_for_clip_playback() {
+    let folder = std::env::temp_dir().join(format!("suhina-pad-heads-clip-{}", std::process::id()));
+    let kick = sample_wav(&folder, "kick.wav");
+    let snare = sample_wav(&folder, "snare.wav");
+    let project = suhina_test_support::ProjectBuilder::new()
+        .midi_track(1, "Drums")
+        .notes(
+            1,
+            "Take",
+            4.0,
+            vec![Note::new(0.0, 1.0, 36, 1.0), Note::new(0.0, 0.5, 36, 0.8), Note::new(0.0, 0.5, 38, 1.0)],
+        )
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .build_without_ids();
+    let mut session = Session::new(project);
+    run(&mut session, "device.addDrumKit", json!({ "track": 1 })).unwrap();
+    run(&mut session, "pad.loadSample", json!({ "track": 1, "device": 0, "pad": 36, "path": kick })).unwrap();
+    run(&mut session, "pad.loadSample", json!({ "track": 1, "device": 0, "pad": 38, "path": snare })).unwrap();
+    let mut renderer =
+        suhina_engine::Renderer::stopped(session.project(), session.audio(), 48_000, suhina_session::devices())
+            .unwrap();
+    session.attach_player(suhina_session::Player::new(renderer.controller(), None));
+    run(&mut session, "transport.play", json!({})).unwrap();
+    let mut block = vec![0.0f32; 512 * 2];
+    renderer.process(&mut block);
+    let monitor = session.player().unwrap().meter_monitor_arc();
+    let kick_path = [0, 36, 0];
+    let snare_path = [0, 38, 0];
+    let kick_heads = monitor.sample_positions_at(TrackId(1), &kick_path);
+    let snare_heads = monitor.sample_positions_at(TrackId(1), &snare_path);
+    assert!(kick_heads.iter().flatten().count() >= 2, "two overlapping hits have two voices");
+    assert!(snare_heads.iter().flatten().count() >= 1, "the other pad's voice is its own");
+    assert_eq!(monitor.sample_positions_at(TrackId(1), &[0, 0, 0]), [None; 32], "an untouched pad has none");
+    assert_eq!(monitor.sample_positions_at(TrackId(1), &[0]), [None; 32], "the kit is not a Sampler itself");
+    assert_eq!(monitor.sample_positions(TrackId(1), 0), [None; 32], "the top-level device is the kit");
+    let first_kick = kick_heads.into_iter().flatten().next().unwrap();
+    let first_snare = snare_heads.into_iter().flatten().next().unwrap();
+    renderer.process(&mut block);
+    let later_kick = monitor.sample_positions_at(TrackId(1), &kick_path).into_iter().flatten().next().unwrap();
+    let later_snare = monitor.sample_positions_at(TrackId(1), &snare_path).into_iter().flatten().next().unwrap();
+    assert!(later_kick > first_kick, "the kick's voice advances");
+    assert!(later_snare > first_snare, "the snare's voice advances");
+    // The short samples end; no stale head stays on either pad.
+    for _ in 0..20 {
+        renderer.process(&mut block);
+    }
+    assert_eq!(monitor.sample_positions_at(TrackId(1), &kick_path), [None; 32]);
+    assert_eq!(monitor.sample_positions_at(TrackId(1), &snare_path), [None; 32]);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_pad_audition_and_another_pads_hit_keep_their_own_read_heads() {
+    let folder = std::env::temp_dir().join(format!("suhina-pad-heads-preview-{}", std::process::id()));
+    let kick = sample_wav(&folder, "kick.wav");
+    let snare = sample_wav(&folder, "snare.wav");
+    let project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids();
+    let mut session = Session::new(project);
+    run(&mut session, "device.addDrumKit", json!({ "track": 1 })).unwrap();
+    run(&mut session, "pad.loadSample", json!({ "track": 1, "device": 0, "pad": 36, "path": kick })).unwrap();
+    run(&mut session, "pad.loadSample", json!({ "track": 1, "device": 0, "pad": 38, "path": snare })).unwrap();
+    let mut renderer =
+        suhina_engine::Renderer::stopped(session.project(), session.audio(), 48_000, suhina_session::devices())
+            .unwrap();
+    session.attach_player(suhina_session::Player::new(renderer.controller(), None));
+    run(&mut session, "preview.noteOn", json!({ "track": 1, "key": 36, "velocity": 100, "length": 0.5 })).unwrap();
+    let mut block = vec![0.0f32; 512 * 2];
+    renderer.process(&mut block);
+    let monitor = session.player().unwrap().meter_monitor_arc();
+    let (kick_path, snare_path) = ([0, 36, 0], [0, 38, 0]);
+    let before = monitor.sample_positions_at(TrackId(1), &kick_path).into_iter().flatten().next().unwrap();
+    assert_eq!(monitor.sample_positions_at(TrackId(1), &snare_path), [None; 32], "the other pad is silent");
+    renderer.process(&mut block);
+    let after = monitor.sample_positions_at(TrackId(1), &kick_path).into_iter().flatten().next().unwrap();
+    assert!(after > before, "the pad audition advances its own read head");
+    // A second pad hit alongside the first does not move the first Sampler's head.
+    run(&mut session, "preview.noteOn", json!({ "track": 1, "key": 38, "velocity": 100, "length": 0.5, "add": true }))
+        .unwrap();
+    renderer.process(&mut block);
+    let kick_now = monitor.sample_positions_at(TrackId(1), &kick_path).into_iter().flatten().next().unwrap();
+    let snare_now = monitor.sample_positions_at(TrackId(1), &snare_path).into_iter().flatten().next().unwrap();
+    assert!(kick_now > after, "the first pad's head keeps advancing");
+    assert!(snare_now < kick_now, "the second pad's head started at its own sample position");
+    // A standalone Sampler still publishes at its top-level path.
+    let mut plain = Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids());
+    run(&mut plain, "device.add", json!({ "track": 1, "id": "sampler" })).unwrap();
+    run(&mut plain, "device.loadSample", json!({ "track": 1, "device": 0, "path": kick })).unwrap();
+    let mut plain_renderer =
+        suhina_engine::Renderer::stopped(plain.project(), plain.audio(), 48_000, suhina_session::devices()).unwrap();
+    plain.attach_player(suhina_session::Player::new(plain_renderer.controller(), None));
+    run(&mut plain, "preview.noteOn", json!({ "track": 1, "key": 60, "velocity": 100, "length": 0.5 })).unwrap();
+    plain_renderer.process(&mut block);
+    let plain_monitor = plain.player().unwrap().meter_monitor_arc();
+    assert!(plain_monitor.sample_positions_at(TrackId(1), &[0]).into_iter().flatten().next().is_some());
+    assert!(plain_monitor.sample_position(TrackId(1), 0).is_some());
+    let _ = std::fs::remove_dir_all(&folder);
+}

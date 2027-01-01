@@ -891,7 +891,12 @@ pub fn show(
         state.muting.clear();
         state.stroke.clear();
     }
-    draw_strip(ui, &layout, state);
+    draw_strip(ui, &layout, clip, state);
+    // The pointer label in the narrow strip clips long sound names; hovering the row in the grid
+    // makes the full name available in a tooltip, as hovering the row's label in the key column does.
+    if let Some(name) = state.hover_key().and_then(|key| clip.drum_row_label(key)) {
+        let _ = response.on_hover_text(name);
+    }
     corner(
         ui,
         Rect::from_min_max(Pos2::new(strip.left(), ruler.top()), Pos2::new(keys.right(), ruler.bottom())),

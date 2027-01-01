@@ -3,7 +3,7 @@ description: What the level meters measure (tracks, groups, returns, the main ou
 read_when: level meter, meters, peak, RMS, clip indicator, clipping, peak hold, mixer.levels, mixer.resetClip, MeterMonitor, track header meter, mixer strip meter, dBFS
 type: spec
 status: current
-last_verified: 2026-11-23
+last_verified: 2026-12-31
 covers:
   - crates/engine/src/meters.rs
   - crates/engine/src/meters_tests.rs
@@ -40,10 +40,17 @@ Levels are linear, 1.0 being full scale (0 dBFS). A centred track at unity volum
 full-scale audio clip reads 0 dB; the built-in sine voice of a note at full velocity reads
 −12 dB.
 
-**Sampler read heads.** Sample instruments also publish up to 32 voice positions per metered
-track, in fixed atomic slots beside the levels: read heads, not audio levels. An inactive voice
-is absent, so no stale line stays on the waveform. A chain writes them through the meter slots
-it was assigned, so the render callback does not search the meter rows for each chain.
+**Sampler read heads.** Sample instruments also publish up to 32 voice positions per device, for
+up to 32 devices per metered track, in fixed atomic slots beside the levels: read heads, not audio
+levels. Each device is keyed by its path on the track (its index, or its path through groups:
+position, branch, position), so nested Samplers such as a drum kit pad's have their own heads. An
+inactive voice is absent, so no stale line stays on the waveform, and a device with no active
+voice publishes nothing. The path key and all 32 voice positions are read as one validated
+snapshot: a reader never pairs one path's key with another's positions, retries a bounded number
+of times while the audio thread publishes the table, and reports Busy rather than absent meanwhile
+so the window keeps its last coherent read heads until the next publication. Publication takes no
+allocation or lock. A chain writes them through the meter slots it was assigned, so the
+render callback does not search the meter rows for each chain.
 
 ## Ballistics
 

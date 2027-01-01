@@ -210,6 +210,7 @@ mod tests {
             max: 24.0,
             default: 0.0,
             unit: Unit::Decibels,
+            automatable: true,
         },
         ParamInfo {
             id: Cow::Borrowed("freq"),
@@ -220,6 +221,7 @@ mod tests {
             max: 20000.0,
             default: 1000.0,
             unit: Unit::Hertz,
+            automatable: true,
         },
         ParamInfo {
             id: Cow::Borrowed("mode"),
@@ -230,6 +232,7 @@ mod tests {
             max: 1.0,
             default: 0.0,
             unit: Unit::None,
+            automatable: true,
         },
     ];
     static INFO: DeviceInfo = DeviceInfo::new("test", "Test", Role::Effect, &PARAMS);

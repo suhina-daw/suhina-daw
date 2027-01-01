@@ -4,7 +4,7 @@ read_when: device, built-in effect or instrument, effect, instrument, dsp, filte
 type: decision
 status: accepted
 built: yes
-last_verified: 2026-12-28
+last_verified: 2027-01-01
 covers:
   - crates/dsp/**
   - crates/device-api/**
@@ -55,8 +55,9 @@ decision 9.
 2. **A device describes itself statically.** `DeviceInfo` gives a stable id (the id stored in the
    model as `DeviceKind::Builtin`), a display name and the parameters in a fixed order. Each
    `ParamInfo` has a stable id, a name, a kind (continuous with a linear or logarithmic scale,
-   toggle, or choice), a range, a default and a unit, and may name a group, the part of the
-   device it belongs to ("Op 1", "LFO"), which lists of many parameters gather it under.
+   toggle, or choice), a range, a default, a unit and whether automation lanes may set it, and
+   may name a group, the part of the device it belongs to ("Op 1", "LFO"), which lists of many
+   parameters gather it under.
 3. **Parameter values are plain values in their unit** (decibels, hertz, a fraction for a
    percentage, an option index for a choice), not 0..1. A stored value keeps its meaning when a
    range changes, and import mappings convert units directly. `ParamInfo` converts to and from

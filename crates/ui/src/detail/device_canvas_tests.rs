@@ -4797,6 +4797,22 @@ fn a_two_axis_controls_typed_line_follows_its_primary_axis() {
     assert!((line.top() - (bounds.top() + 2.0)).abs() < 0.01, "the only bound text is on the X axis: {line:?}");
 }
 
+/// The Bus Compressor's compact Dry/Wet readout carries its percentage format, so typing 50 sets
+/// 50 % rather than clamping to 100 % as a raw value.
+#[test]
+fn bus_compressor_dry_wet_takes_a_typed_percentage() {
+    let panel = suhina_device_registry::panel("bus-compressor").expect("bus compressor panel");
+    let parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let values = Values::new(&parameters);
+    let canvas = panel.ui.as_ref().expect("the compact panel");
+    let control = canvas.controls.iter().find(|c| c.id == "mix").expect("Dry/Wet control");
+    let parameter = parameters.iter().find(|p| p.id == "mix").expect("Dry/Wet parameter");
+    let drawings = control.drawings_with_palette(&widget_palette());
+    let shown = shown_format(control, &drawings, &parameters);
+    assert_eq!(shown, ShownFormat::Format(suhina_device_sdk::ui::TextFormat::Percent));
+    assert_eq!(shown.typed(50.0, parameter.value, &values), 0.5);
+}
+
 /// The EQ's canvas follows its room: given a taller place it grows to it (its display with it),
 /// and a shorter one keeps its own height and scrolls (#1745).
 #[test]

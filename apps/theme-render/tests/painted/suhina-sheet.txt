@@ -4,9 +4,9 @@
 agent-dialog suhina-sheet 4968deb30c2714aa
 arrangement suhina-sheet d5d926467216fb4d
 arrangement-scrolled suhina-sheet 259fd726b2364e91
-browser suhina-sheet 3a2cfc4393805e61
+browser suhina-sheet edf51e8446753d3d
 browser-plug-ins suhina-sheet 36ee298ab6dc60cc
-browser-search suhina-sheet 1e11fc99ef22d505
+browser-search suhina-sheet f288fbe73ac16e07
 clip-audio suhina-sheet 2ec7701ebeec8deb
 clip-midi suhina-sheet 0d299b7e5f2200cc
 color-menu-saved suhina-sheet c962762dc9121f15
@@ -18,8 +18,9 @@ count-in-menu suhina-sheet 6d02e05aff45f859
 cpu suhina-sheet d12c1cb6eb38d225
 detail-beside suhina-sheet a18982ff3b1650e1
 device-group suhina-sheet 7d2c54cc143726be
-devices suhina-sheet 00b824de2b6c7629
+devices suhina-sheet 89ebdfa7699836c5
 empty-space-menu suhina-sheet 6377a5b3b0d35fcd
+expanded-bus-compressor suhina-sheet ac867eb8e33f85a2
 expanded-cello suhina-sheet 3e2144ac0e77110f
 expanded-delay suhina-sheet e1ff31028e1c93fa
 expanded-double-bass suhina-sheet 1a4dd8ca121f3e4c

@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use egui::{Key, Modifiers, Pos2};
+use egui::{Key, Modifiers, Pos2, Rect};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
@@ -4335,4 +4335,176 @@ fn the_sidebar_reads_its_inks_once_for_all_its_rows() {
     // Each row adds its own elements (3 nodes); reading the inks in each
     // row added the four labels to every one of them (7).
     assert!(four - one <= 3 * 3, "each folder row adds only its own elements: {one} and {four}");
+}
+
+/// A window on the demo project with a drum kit added to Drums, its pad grid showing.
+fn drum_kit_window(settings: &Path, folder: &Path) -> Harness<'static, App> {
+    let mut harness = window(settings, folder);
+    let track = harness.state().session().unwrap().project().tracks.iter().find(|t| t.name == "Drums").unwrap().id;
+    harness.state_mut().run(&suhina_ui::kit::widgets::Action::new("device.addDrumKit", json!({ "track": track.0 })));
+    harness.run();
+    harness.get_by_label("Track Drums").click();
+    harness.run_steps(8);
+    harness
+}
+
+/// The file a pad's Sampler plays, when it has one.
+fn kit_pad_sample(app: &App, pad: usize) -> Option<String> {
+    let project = app.session()?.project();
+    let track = project.tracks.iter().find(|t| t.name == "Drums")?;
+    let channel = project.channel_of_track(track.id)?;
+    let group = channel.devices.iter().find_map(|device| device.as_group().filter(|group| group.drum_kit))?;
+    group.branches.get(pad)?.devices.first()?.sample_file().map(str::to_owned)
+}
+
+/// Whether a 2 px or wider outline is painted around `cell` this frame.
+fn outlined(h: &Harness<'static, App>, cell: Rect) -> bool {
+    fn walk(shape: &egui::Shape, cell: Rect, found: &mut bool) {
+        match shape {
+            egui::Shape::Rect(rect) => {
+                if rect.stroke.width >= 2.0 && rect.rect.intersects(cell.shrink(2.0)) {
+                    *found = true;
+                }
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    walk(shape, cell, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = false;
+    for clipped in &h.output().shapes {
+        walk(&clipped.shape, cell, &mut found);
+    }
+    found
+}
+
+/// A sample dragged from the browser outlines the pad that would receive it, before release;
+/// moving, leaving, cancelling and dropping clear or move the outline, and the outlined pad
+/// receives the sample on an empty pad and when replacing a sound.
+#[test]
+fn a_sample_dragged_from_the_browser_highlights_the_pad_it_will_fill() {
+    let (settings, folder) = (temp("pad-highlight-browser-settings"), temp("pad-highlight-browser"));
+    pack(&folder);
+    let mut harness = drum_kit_window(&settings, &folder);
+    let bank3 = harness.get_by_label("Show bank 3").rect().center();
+    harness.state_mut().browser.search = "kick".into();
+    harness.run();
+    let from = harness.get_by_label(&row("Kick Hard.wav")).rect().center();
+    // Hovering bank 3 while dragging a sample jumps to bank 3, where C1 (pad 37, key 36) lives.
+    hold_drag(&mut harness, from, bank3);
+    assert!(harness.query_by_label("Pad 37 C1").is_some(), "hovering bank 3 shows it while a sample is dragged");
+    assert!(harness.query_by_label("Pad 1 C-2").is_none(), "bank 1 has scrolled away");
+    let c1 = harness.get_by_label("Pad 37 C1").rect();
+    let c_sharp = harness.get_by_label("Pad 38 C#1").rect();
+    harness.hover_at(c1.center());
+    harness.step();
+    assert!(outlined(&harness, c1), "the empty pad under the pointer is outlined");
+    assert!(!outlined(&harness, c_sharp), "the pad beside it is not");
+    harness.hover_at(c_sharp.center());
+    harness.step();
+    assert!(!outlined(&harness, c1), "moving between pads moves the outline");
+    assert!(outlined(&harness, c_sharp));
+    // Leaving the pads clears it, and returning brings it back.
+    harness.hover_at(Pos2::new(c_sharp.right() + 140.0, c_sharp.center().y));
+    harness.step();
+    assert!(!outlined(&harness, c_sharp), "leaving the pads clears the outline");
+    harness.hover_at(c1.center());
+    harness.step();
+    assert!(outlined(&harness, c1));
+    // Letting go drops on the outlined pad and clears the outline.
+    finish_drag(&mut harness, c1.center());
+    assert!(!outlined(&harness, c1), "dropping clears the outline");
+    assert!(
+        until(&mut harness, |app| kit_pad_sample(app, 36).is_some_and(|file| file.ends_with("Kick Hard.wav"))),
+        "the highlighted C1 pad receives the sample"
+    );
+    // A second sample dropped on that populated pad replaces its sound, still on the outlined pad.
+    harness.state_mut().browser.search = "snare".into();
+    harness.run();
+    let from = harness.get_by_label(&row("Snare.wav")).rect().center();
+    hold_drag(&mut harness, from, c1.center());
+    assert!(outlined(&harness, c1), "the populated pad is outlined when it will take the sample");
+    finish_drag(&mut harness, c1.center());
+    assert!(
+        until(&mut harness, |app| kit_pad_sample(app, 36).is_some_and(|file| file.ends_with("Snare.wav"))),
+        "the highlighted pad replaces the sound it held"
+    );
+    // Cancelling a drag clears the outline without changing the pad, even while the browser
+    // search field has the keyboard.
+    let from = harness.get_by_label(&row("Snare.wav")).rect().center();
+    hold_drag(&mut harness, from, c_sharp.center());
+    assert!(outlined(&harness, c_sharp));
+    harness.state_mut().browser.focus_search = true;
+    harness.step();
+    assert!(harness.state().browser.search_focused, "the search field holds the keyboard during the drag");
+    harness.key_press(Key::Escape);
+    harness.step();
+    assert!(harness.state().browser.drag.is_none(), "Escape cancels the drag");
+    assert_eq!(harness.state().browser.search, "snare", "the drag's Escape leaves the search text");
+    assert!(!outlined(&harness, c_sharp), "cancelling clears the outline");
+    harness.drop_at(c_sharp.center());
+    harness.step();
+    assert!(kit_pad_sample(harness.state(), 37).is_none(), "no sample was dropped on the C#1 pad");
+    // Switching the visible pad bank leaves the C1 pad's sample and trigger key where they are.
+    harness.get_by_label("Show bank 1").click();
+    harness.run_steps(8);
+    assert!(harness.query_by_label("Pad 1 C-2").is_some(), "bank 1 shows");
+    let project = harness.state().session().unwrap().project();
+    let track = project.tracks.iter().find(|t| t.name == "Drums").unwrap();
+    let group = project.channel_of_track(track.id).unwrap().devices[0].as_group().unwrap();
+    assert_eq!(group.branches[36].key_low, 36, "C1 still triggers pad 37");
+    assert!(kit_pad_sample(harness.state(), 36).is_some_and(|file| file.ends_with("Snare.wav")));
+    let _ = std::fs::remove_dir_all(&settings);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// A sample dragged in from the system file manager outlines the pad under the pointer and the
+/// outlined pad receives it when dropped.
+#[test]
+fn a_sample_dragged_from_the_system_highlights_the_pad_it_will_fill() {
+    let (settings, folder) = (temp("pad-highlight-system-settings"), temp("pad-highlight-system"));
+    pack(&folder);
+    let mut harness = drum_kit_window(&settings, &folder);
+    let pad1 = harness.get_by_label("Pad 1 C-2").rect();
+    let pad2 = harness.get_by_label("Pad 2 C#-2").rect();
+    let sample = folder.join("Drums").join("Snare.wav");
+    harness.input_mut().hovered_files.push(egui::HoveredFile { path: Some(sample.clone()), ..Default::default() });
+    harness.hover_at(pad1.center());
+    harness.step();
+    assert!(outlined(&harness, pad1), "the pad under the dragged file is outlined");
+    harness.hover_at(pad2.center());
+    harness.step();
+    assert!(!outlined(&harness, pad1));
+    assert!(outlined(&harness, pad2), "the outline follows the pointer");
+    harness.input_mut().hovered_files.clear();
+    harness.step();
+    assert!(!outlined(&harness, pad2), "leaving clears the outline");
+    harness.input_mut().hovered_files.push(egui::HoveredFile { path: Some(sample.clone()), ..Default::default() });
+    harness.hover_at(pad2.center());
+    harness.step();
+    assert!(outlined(&harness, pad2));
+    harness.input_mut().hovered_files.clear();
+    harness.input_mut().dropped_files.push(std::sync::Arc::new(TestFile(sample)));
+    harness.step();
+    assert!(!outlined(&harness, pad2), "dropping clears the outline");
+    assert!(
+        until(&mut harness, |app| kit_pad_sample(app, 1).is_some_and(|file| file.ends_with("Snare.wav"))),
+        "the highlighted pad receives the dropped sample"
+    );
+    // Hovering a bank button while a system file drag is active also jumps to that bank.
+    harness
+        .input_mut()
+        .hovered_files
+        .push(egui::HoveredFile { path: Some(folder.join("Drums").join("Snare.wav")), ..Default::default() });
+    let bank8 = harness.get_by_label("Show bank 8").rect().center();
+    harness.hover_at(bank8);
+    harness.step();
+    assert!(harness.query_by_label("Pad 128 G8").is_some(), "hovering bank 8 shows it during a system drag");
+    harness.input_mut().hovered_files.clear();
+    harness.step();
+    let _ = std::fs::remove_dir_all(&settings);
+    let _ = std::fs::remove_dir_all(&folder);
 }

@@ -26,6 +26,7 @@ suhina-device-cello.workspace = true
 suhina-device-viola.workspace = true
 suhina-device-double-bass.workspace = true
 suhina-device-compressor.workspace = true
+suhina-device-bus-compressor.workspace = true
 suhina-device-multiband.workspace = true
 suhina-device-limiter.workspace = true
 suhina-device-nam-amp-modeler.workspace = true
