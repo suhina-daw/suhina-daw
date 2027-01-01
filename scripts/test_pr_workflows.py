@@ -58,6 +58,45 @@ class CiChangesTests(unittest.TestCase):
                     flags = dict(line.split("=") for line in output.read_text(encoding="utf-8").splitlines())
                     self.assertEqual(flags, dict(code=full, deny=full, pack=full, probe="false"))
 
+    def test_partitions_run_whenever_the_test_archive_was_uploaded(self):
+        tests = (WORKFLOWS / "ci-tests.yml").read_text(encoding="utf-8")
+        build = tests.split("\n  build:\n", 1)[1].split("\n  bridge:\n", 1)[0]
+        run = tests.split("\n  run:\n", 1)[1]
+        # The output is the upload's, and the upload comes before every check that may fail after it.
+        self.assertIn("      archive: ${{ steps.archive.outputs.artifact-id }}\n", build)
+        upload = build.index("      - id: archive\n        uses: actions/upload-artifact@")
+        for check in ("Documentation tests", "Native device export runtime", "Native CLAP and VST3 artifacts"):
+            self.assertLess(upload, build.index(f"      - name: {check}"), check)
+        # The job's condition is JavaScript too, so Node answers for each way the build job can end.
+        # It may not ask for the bridge job: `needs` has none here, as on Linux.
+        condition = " ".join(run.split("    if: >-\n", 1)[1].split("\n    name:", 1)[0].split())
+        cases = [
+            (False, "success", "123", True),
+            (False, "failure", "123", True),  # a doc test or a device export check failed
+            (False, "failure", "", False),  # the tests did not compile
+            (False, "success", "", True),  # a successful build is never left untested
+            (True, "failure", "123", False),
+        ]
+        result = subprocess.run(
+            ["node", "-e", CONDITION_HARNESS], input=json.dumps([condition, [case[:3] for case in cases]]),
+            env=workflow_env(), check=True, text=True, capture_output=True,
+        )
+        self.assertEqual(json.loads(result.stdout), [case[3] for case in cases])
+        # Only the steps that need the 32-bit host wait for the job that builds it.
+        bridge_steps = [line for line in run.splitlines() if "matrix.partition == strategy.job-total" in line]
+        self.assertEqual(len(bridge_steps), 2)
+        for line in bridge_steps:
+            self.assertTrue(line.endswith("&& needs.bridge.result == 'success'"), line)
+
+
+CONDITION_HARNESS = r"""
+const [condition, cases] = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+console.log(JSON.stringify(cases.map(([stopped, result, archive]) => {
+  const needs = { build: { result, outputs: { archive } } };
+  return new Function("cancelled", "needs", `return (${condition});`)(() => stopped, needs);
+})));
+"""
+
 
 CACHE_HARNESS = r"""
 const script = require("node:fs").readFileSync(0, "utf8");
