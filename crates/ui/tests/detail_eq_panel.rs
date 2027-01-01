@@ -56,15 +56,14 @@ fn window_with(project: Project) -> Harness<'static, App> {
     let mut app = App::new();
     app.set_browser_open(false);
     app.set_session(Session::new(project), &[]);
+    app.do_action("view.arrangement", &mut Vec::new());
     let mut harness = Harness::builder()
         .allow_missing_glyphs()
+        .with_context_setup(theme::install)
         .with_size(SIZE)
         .with_step_dt(1.0 / 60.0)
         .with_max_steps(60)
         .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
-    theme::install(&harness.ctx);
-    harness.run();
-    harness.get_by_label("Arrangement view").click();
     harness.run();
     crate::window::open_clip(&mut harness, CLIP);
     harness.get_by_label("Show Devices").click();

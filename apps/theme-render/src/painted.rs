@@ -219,7 +219,7 @@ pub struct Drawing {
     pub cut: Vec<crate::cut::Cut>,
 }
 
-/// `scene` drawn in `subject`: driven, settled, then one more frame.
+/// `scene` drawn in `subject`, from the last frame after its workers finish.
 ///
 /// Drawn on a thread of its own, whose window state (the color map, the style engine, the user
 /// sheet) starts afresh and goes with it: one drawing never depends on the one before, and the
@@ -240,8 +240,8 @@ pub fn scene(subject: &crate::Subject, scene: &crate::scenes::Scene) -> Result<D
                 // wait for them before the scene settles, or whether the picture's mesh or the
                 // map is in the listing depends on which thread is first.
                 h.state_mut().wait_for_workers();
-                let settled = h.try_run().is_ok();
-                h.step();
+                // run_ok draws at least one frame, including the final still frame.
+                let settled = h.run_ok().is_some();
                 let listing = last_frame(&h);
                 let cut = crate::cut::texts(&h.output().shapes);
                 Ok(Drawing { listing: if settled { listing } else { format!("restless\n{listing}") }, cut })
