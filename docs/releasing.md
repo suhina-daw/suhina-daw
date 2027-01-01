@@ -447,10 +447,10 @@ rust-cache saves only when the cache's key changes (`Cargo.lock`, the toolchain)
 builds is not part of the key. When a job comes to build less, a new `prefix-key` is what makes
 `main` save a smaller cache: `check` has `v1-rust` since the tests moved to `test` and its old
 cache, which still held the test build, took 1.1 to 1.3 GB a system of the 10 GB. A cache nothing
-restores any more is the first GitHub evicts. The test jobs leave Cargo's bin directory out
-of the cache because they install the pinned nextest archive on every run. Only one partition
-per system saves dependencies, so each cache contains the shared build without the export
-artifacts or Windows bridge. `gh cache list --sort last_accessed_at` shows what the 10 GB holds.
+restores any more is the first GitHub evicts. Changing which paths are cached also changes
+GitHub's cache version and prevents even a partial match. The test jobs keep the same paths
+and limit what the first partition builds before it saves the cache. `gh cache list --sort
+last_accessed_at` shows what the 10 GB holds.
 
 The test build follows the same rule: its `cache` job builds the test build's binaries on every
 push to `main` that changes them, only to save the cache, and pull requests' test builds restore it
