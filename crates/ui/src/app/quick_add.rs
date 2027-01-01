@@ -154,9 +154,8 @@ pub(super) struct QuickAdd {
     job: Option<(Arc<AtomicBool>, Receiver<Vec<Found>>)>,
     /// The field still has to take the keyboard.
     focus: bool,
-    /// The user preset whose Delete is armed in a row's right-click menu; leaving the menu
-    /// cancels it.
-    delete_confirm: Option<String>,
+    /// The file named by the confirmation dialog.
+    pub(super) delete_confirm: Option<project_dialog::DeletePreset>,
 }
 
 /// Whether an item of `kind` (as `library.search` names it) is offered; `notes` is whether the
@@ -436,12 +435,13 @@ impl App {
             self.close_quick_add();
             return;
         }
-        if take_key(ctx, Key::Escape) {
+        let confirming = self.quick_add.as_ref().is_some_and(|p| p.delete_confirm.is_some());
+        if !confirming && take_key(ctx, Key::Escape) {
             self.close_quick_add();
             return;
         }
-        let enter = take_key(ctx, Key::Enter);
-        let (down, up) = floating_list::take_arrow_moves(ctx);
+        let enter = !confirming && take_key(ctx, Key::Enter);
+        let (down, up) = if confirming { (0, 0) } else { floating_list::take_arrow_moves(ctx) };
         self.quick_add_search(ctx);
         let library_base = self.projects.library_base().map(|base| base.to_path_buf());
         let header = {
@@ -467,13 +467,6 @@ impl App {
         // Only what the format buttons keep; the lit row counts among those.
         let listed: Vec<usize> =
             (0..palette.found.len()).filter(|&i| filter.keeps(&palette.found[i], devices_only)).collect();
-        let armed_gone = match palette.delete_confirm.as_deref() {
-            Some(key) => !listed.iter().any(|&i| palette.found.get(i).is_some_and(|found| found.item.key() == key)),
-            None => false,
-        };
-        if armed_gone {
-            palette.delete_confirm = None;
-        }
         palette.picked = floating_list::step(palette.picked, listed.len(), down, up);
         let rows: Vec<floating_list::Row> = listed
             .iter()
@@ -541,7 +534,6 @@ impl App {
         let look =
             floating_list::Look { width: WIDTH, row_height: 34.0, visible_rows: VISIBLE_ROWS, fixed_height: true };
         let picked = (!rows.is_empty()).then_some(palette.picked);
-        let mut pending_delete: Option<String> = None;
         let shown = floating_list::show(
             ctx,
             egui::Id::unique("quick-add"),
@@ -554,27 +546,14 @@ impl App {
             |ui, place| {
                 let Some(&index) = listed.get(place) else { return };
                 let Some(found) = palette.found.get(index) else { return };
-                let key = found.item.key();
-                let confirming = palette.delete_confirm.as_deref() == Some(key.as_str());
-                let label = if confirming { format!("Delete {}?", found.name) } else { "Delete".to_string() };
-                if crate::kit::menu::entry(ui, &label, None, true).clicked() {
-                    if !confirming {
-                        palette.delete_confirm = Some(key);
-                    } else {
-                        palette.delete_confirm = None;
-                        pending_delete = Some(key);
-                        ui.close();
-                    }
-                }
-                if confirming && crate::kit::menu::entry(ui, "Keep", None, true).clicked() {
-                    palette.delete_confirm = None;
+                if crate::kit::menu::entry(ui, "Delete…", None, true).clicked() {
+                    palette.delete_confirm =
+                        Some(project_dialog::DeletePreset { key: found.item.key(), name: found.name.clone() });
+                    ui.close();
                 }
             },
         );
-        if shown.menu_closed {
-            palette.delete_confirm = None;
-        }
-        if let Some(key) = pending_delete {
+        if let Some(key) = project_dialog::confirm_preset_delete(ctx, &mut palette.delete_confirm) {
             match self.projects.execute("device.deletePreset", &json!({ "preset": &key })) {
                 Ok(reply) => {
                     let name = reply["name"].as_str().map(str::to_owned).unwrap_or_else(|| key.clone());
@@ -595,6 +574,9 @@ impl App {
                     self.status = Status::Error(e.message().to_owned());
                 }
             }
+        }
+        if confirming || palette.delete_confirm.is_some() {
+            return;
         }
         // A button changed what is listed: the lit row goes back to the top.
         if filter != self.quick_add_filter {

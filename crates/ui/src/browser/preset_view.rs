@@ -7,6 +7,7 @@
 //! preset says is changed by commands (`preset.*`, `collection.*`); trying one and the system's
 //! file dialogs are the window's, asked for through [`PresetAsk`].
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use egui::{Align2, Color32, Id, Key, Pos2, Rect, Ui, Vec2};
@@ -48,6 +49,8 @@ pub struct PresetTools {
     pub track: Option<String>,
     /// A preset is being tried.
     pub trying: bool,
+    /// Another copy of this effect can be tried at the end of the chain.
+    pub another: bool,
 }
 
 /// What the view asks the window to do.
@@ -57,12 +60,31 @@ pub enum PresetAsk {
     Window,
     /// Try the selected preset, or stop.
     Try(bool),
+    /// Try a new audio effect after the last device.
+    TryNew,
     /// Put the tried preset on the track.
     Keep,
     /// Take back the last change to the details of the preset with this key.
     UndoDetails(String),
     /// Ask where to write a preset or a collection.
-    Export(PathBuf),
+    Export(ExportSource),
+}
+
+/// Keep the collection a preset was chosen in, even after the selection has moved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportSource {
+    pub path: PathBuf,
+    pub from_collection: Option<PathBuf>,
+}
+
+impl ExportSource {
+    fn collection(path: PathBuf) -> Self {
+        Self { path, from_collection: None }
+    }
+
+    pub(crate) fn faults(&self, projects: &Projects) -> Result<Vec<ExportFault>, suhina_session::CommandError> {
+        projects.export_faults(&self.path, self.from_collection.as_deref())
+    }
 }
 
 /// What the view keeps of the collections between frames.
@@ -77,7 +99,7 @@ pub(crate) struct PresetRows {
     /// while the browser holds the drag.
     pub(crate) carried: bool,
     /// Why the last export asked for was not made: of what, and each fault.
-    pub(crate) faults: Option<(PathBuf, Vec<ExportFault>)>,
+    pub(crate) faults: Option<(ExportSource, Vec<ExportFault>)>,
     /// The text being typed in one of the forms, saved when another row takes the form away.
     draft: Option<Draft>,
     /// The presets' revision the list was made at.
@@ -154,9 +176,33 @@ pub(crate) fn collection_path(item: &BrowserItem) -> Option<PathBuf> {
 
 /// The collection a row is listed in.
 fn collection_of(node: &str) -> Option<PathBuf> {
-    let parent = node.rsplit_once('\u{1}')?.0;
-    let key = parent.rsplit('\u{1}').next()?;
-    key.strip_prefix(COLLECTION_KEY).map(PathBuf::from)
+    let mut parts = node.split('\u{1}');
+    if parts.next()? != COLLECTIONS {
+        return None;
+    }
+    parts.next()?.strip_prefix(COLLECTION_KEY).map(PathBuf::from)
+}
+
+/// Keep names from the files intact. Reserve even a literal "Set 2" before numbering copies.
+fn collection_items(listed: &[ListedCollection]) -> Vec<BrowserItem> {
+    let mut items: Vec<_> = listed.iter().map(collection_item).collect();
+    let mut names: HashSet<_> = items.iter().map(|item| item.name.to_lowercase()).collect();
+    let mut counts = HashMap::new();
+    for item in &mut items {
+        let count = counts.entry(item.name.to_lowercase()).or_insert(0);
+        *count += 1;
+        if *count > 1 {
+            loop {
+                let name = format!("{} {count}", item.name);
+                if names.insert(name.to_lowercase()) {
+                    item.name = name;
+                    break;
+                }
+                *count += 1;
+            }
+        }
+    }
+    items
 }
 
 fn plain(item: BrowserItem, depth: usize, opens: bool, open: bool, node: String) -> Row {
@@ -165,7 +211,7 @@ fn plain(item: BrowserItem, depth: usize, opens: bool, open: bool, node: String)
 
 impl BrowserState {
     /// Adds the rows of the collections: a heading, each collection and, under an open one, its
-    /// presets in their order.
+    /// devices and presets. Keep the collection's order within each device.
     pub(super) fn collection_rows(&mut self, projects: &Projects, rows: &mut Vec<Row>) {
         self.presets.collections = projects.collections();
         self.presets.missing.clear();
@@ -178,24 +224,67 @@ impl BrowserState {
             return;
         }
         let Some(base) = self.library.clone() else { return };
-        for listed in &self.presets.collections {
-            let item = collection_item(listed);
+        let items = collection_items(&self.presets.collections);
+        for (listed, item) in self.presets.collections.iter().zip(items) {
             let node = child_node(COLLECTIONS, &item.key);
             let presets = listed.collection.as_ref().map(|collection| &*collection.presets).unwrap_or_default();
             let open = self.open.contains(&node);
             rows.push(plain(item, 1, !presets.is_empty(), open, node.clone()));
-            for preset in presets.iter().filter(|_| open) {
-                let Some(path) = preset.path(&base) else { continue };
-                let there = path.is_file();
-                let key = path.display().to_string();
-                let child = child_node(&node, &key);
-                if !there {
-                    self.presets.missing.insert(child.clone());
+            if !open {
+                continue;
+            }
+            // The same device order as My presets. Keep even a missing or unknown device visible.
+            let mut groups = BTreeMap::new();
+            for preset in presets {
+                let id = preset.device.as_str();
+                let order = if id == "drum-kit" {
+                    0
+                } else {
+                    suhina_device_registry::DEVICES
+                        .iter()
+                        .position(|info| info.id == id)
+                        .map_or(usize::MAX, |index| index + 1)
+                };
+                groups.entry((order, id)).or_insert_with(Vec::new).push(preset);
+            }
+            for ((_, id), entries) in groups {
+                let title = match id {
+                    "drum-kit" => "Drum Kit",
+                    "" => "Unknown device",
+                    _ => suhina_device_registry::info(id).map_or(id, |info| &info.name),
+                };
+                let group = child_node(&node, id);
+                let expanded = self.open.contains(&group);
+                rows.push(plain(heading(&group, title), 2, true, expanded, group.clone()));
+                for preset in entries.into_iter().filter(|_| expanded) {
+                    let Some(path) = preset.path(&base) else { continue };
+                    let there = path.is_file();
+                    let key = path.display().to_string();
+                    let child = child_node(&group, &key);
+                    if !there {
+                        self.presets.missing.insert(child.clone());
+                    }
+                    let item = BrowserItem { key, name: preset.name.clone(), kind: ItemKind::Preset, plugin: false };
+                    rows.push(plain(item, 3, false, false, child));
                 }
-                let item = BrowserItem { key, name: preset.name.clone(), kind: ItemKind::Preset, plugin: false };
-                rows.push(plain(item, 2, false, false, child));
             }
         }
+    }
+
+    /// A preset may occur in multiple collections and in My presets at the same time.
+    fn preset_collection(&self, item: &BrowserItem) -> Option<PathBuf> {
+        let node = self.anchor.as_deref()?;
+        if node.rsplit('\u{1}').next()? != item.key {
+            return None;
+        }
+        collection_of(node)
+    }
+
+    pub(super) fn collection_author(&self, item: &BrowserItem) -> Option<&str> {
+        let path = self.preset_collection(item)?;
+        let listed = self.presets.collections.iter().find(|listed| listed.path == path)?;
+        let author = &listed.collection.as_ref().ok()?.author;
+        (!author.is_empty()).then_some(author)
     }
 
     /// Adds the rows of the presets that came as single files from elsewhere.
@@ -315,6 +404,17 @@ pub(super) fn bar(
     // What is left of the row is the switch's, its track's name cut short to it.
     let left = area.left() + PAD;
     let mut room = right - left;
+    if tools.another {
+        let words = "Try new";
+        let width = widgets::text_width(ui, words, theme::ui_font(theme::TEXT_SMALL)) + PAD * 2.0;
+        let hint = "Try another effect at the end of the chain";
+        if room >= width {
+            if chip_at(ui, painter, &mut right, area, (words, words), hint, false, width) {
+                out.presets.push(PresetAsk::TryNew);
+            }
+            room = right - left;
+        }
+    }
     if tools.trying {
         let width = widgets::text_width(ui, "Keep", theme::ui_font(theme::TEXT_SMALL)) + PAD * 2.0;
         room -= width + 2.0;
@@ -416,11 +516,14 @@ fn subject(state: &BrowserState) -> Option<Subject> {
 /// The faults to show under the selected preset or collection.
 fn faults(state: &BrowserState) -> &[ExportFault] {
     let Some((of, faults)) = &state.presets.faults else { return &[] };
-    let selected = match state.selected.as_slice() {
-        [one] => collection_path(one).or_else(|| one.path()),
-        _ => None,
-    };
-    if selected.as_ref() == Some(of) { faults } else { &[] }
+    let [one] = state.selected.as_slice() else { return &[] };
+    let path = collection_path(one).or_else(|| one.path());
+    if path.as_ref() != Some(&of.path)
+        || (one.kind == ItemKind::Preset && state.preset_collection(one) != of.from_collection)
+    {
+        return &[];
+    }
+    faults
 }
 
 fn faults_height(state: &BrowserState) -> f32 {
@@ -435,7 +538,7 @@ pub(super) fn strip_height(state: &BrowserState, plain: f32) -> f32 {
     let lines = |n: f32| n * (LINE + GAP) + GAP * 2.0;
     faults_height(state)
         + match subject(state) {
-            Some(Subject::Collection(_)) => lines(4.0),
+            Some(Subject::Collection(_)) => lines(5.0),
             Some(Subject::Several(_)) => lines(2.0 + state.presets.tag_lines.clamp(1, TAG_LINES) as f32),
             // Nothing selected, nothing shown.
             None if one_preset(state).is_none() => 0.0,
@@ -558,7 +661,8 @@ fn collection_form(
     let id = form_id(&Subject::Collection(listed.clone()));
     let fields = [
         ("Name", "name", &collection.name, "Name"),
-        ("Artist", "artist", &collection.artist, "Who made it"),
+        ("Author", "author", &collection.author, "For presets without an author"),
+        ("Artist", "artist", &collection.artist, "Artist name"),
         ("Description", "description", &collection.description, "What it is for"),
     ];
     for (index, (caption, param, value, hint)) in fields.into_iter().enumerate() {
@@ -581,7 +685,7 @@ fn collection_form(
             }
         }
     }
-    let line = line_at(area, 3);
+    let line = line_at(area, 4);
     let missing = state
         .library
         .as_deref()
@@ -605,7 +709,7 @@ fn collection_form(
         "Export the collection as one file",
         false,
     ) {
-        out.presets.push(PresetAsk::Export(listed.path.clone()));
+        out.presets.push(PresetAsk::Export(ExportSource::collection(listed.path.clone())));
     }
 }
 
@@ -812,7 +916,7 @@ pub(super) fn menu(
         let imported = state.presets.collections.iter().any(|listed| listed.path == path && listed.imported);
         if menu::entry(ui, "Export…", None, true).clicked() {
             state.select(vec![item.clone()]);
-            out.presets.push(PresetAsk::Export(path));
+            out.presets.push(PresetAsk::Export(ExportSource::collection(path)));
             ui.close();
         }
         let delete = if imported { "Move to the Trash with its presets" } else { "Delete collection" };
@@ -867,8 +971,10 @@ pub(super) fn menu(
         });
     }
     if menu::entry(ui, "Export…", None, true).clicked() {
+        state.anchor = Some(node.to_owned());
         state.select(vec![item.clone()]);
-        out.presets.push(PresetAsk::Export(preset.path.clone()));
+        out.presets
+            .push(PresetAsk::Export(ExportSource { path: preset.path.clone(), from_collection: collection_of(node) }));
         ui.close();
     }
     // The name, typed here as a clip's or a device's is in its menu.

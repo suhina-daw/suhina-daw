@@ -38,6 +38,7 @@ plain JSON. How all of this behaves is [the spec](../spec/presets.md).
      "format": "suhina-preset-collection",
      "version": 1,
      "name": "Night Drive",
+     "author": "Aino",
      "artist": "Kivi",
      "description": "Slow basses and wide pads.",
      "presets": [
@@ -48,9 +49,10 @@ plain JSON. How all of this behaves is [the spec](../spec/presets.md).
 
    An entry whose place is absolute, has `..` or leads out of `Presets/` makes the file unreadable.
 2. **An exported collection is a zip of plain files:** `<name>.collection.zip`, with the collection
-   file and every preset file at its root, and nothing else. A preset in it is byte for byte the
-   preset file, so it can be taken out and used alone, attached to the website's form or added to a
-   pull request. In it, an entry's place is the file's name.
+   file and every preset file at its root, and nothing else. When a preset lacks an author, the
+   exported copy takes the collection's author if present. All other preset files keep their
+   original bytes. In the exported collection, each entry points to its file by name.
+   Each exported preset can be used alone or submitted on the website.
 3. **One preset is exported as its preset file,** with nothing round it.
 4. **Import reads everything before it writes anything.** Entry count, each file's size and the
    total are capped while unpacking, by what is read and not by what the zip says. Only names

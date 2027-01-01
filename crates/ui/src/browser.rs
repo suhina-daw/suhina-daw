@@ -400,16 +400,12 @@ pub struct BrowserState {
     /// The tag whose Remove is armed in the tag's right-click menus: the second click removes
     /// it.
     pub(crate) tag_remove_confirm: Option<String>,
-    /// The user preset whose Delete is armed in its row's right-click menu: the second click
-    /// moves it to the Trash, and leaving the menu cancels.
-    pub(crate) preset_delete_confirm: Option<String>,
+    /// The preset named by the confirmation dialog in this window.
+    pub(crate) preset_delete_confirm: Option<crate::app::project_dialog::DeletePreset>,
     /// The preset whose texts are open for editing in the strip at the bottom.
     preset_edit: Option<preset_strip::Edit>,
     /// Presets whose fields closed on a text that was refused.
     preset_refused: Vec<preset_strip::Edit>,
-    /// The row menu open in the last results frame, so a menu opened afresh starts unarmed
-    /// even if its row was not drawn when the previous one closed.
-    pub(crate) open_row_menu: Option<egui::Id>,
     /// How many items carry each tag, counted when the library's tags last changed (the
     /// sidebar's rows share the cache).
     pub(crate) tag_counts: Arc<HashMap<u32, usize>>,
@@ -547,7 +543,6 @@ impl Default for BrowserState {
             preset_delete_confirm: None,
             preset_edit: None,
             preset_refused: Vec::new(),
-            open_row_menu: None,
             tag_counts: Arc::new(HashMap::new()),
             tag_counts_revision: None,
             plugin_sort: (0, false),
@@ -650,7 +645,6 @@ impl BrowserState {
     pub fn set_library(&mut self, base: Option<PathBuf>) {
         self.library = base;
         self.preset_delete_confirm = None;
-        self.open_row_menu = None;
         self.rows_key = None;
     }
 
@@ -736,7 +730,6 @@ impl BrowserState {
         self.drop_section = None;
         self.tag_remove_confirm = None;
         self.preset_delete_confirm = None;
-        self.open_row_menu = None;
         self.reveal_tag_row = None;
         self.tag_epoch = self.tag_epoch.wrapping_add(1);
         self.relist();

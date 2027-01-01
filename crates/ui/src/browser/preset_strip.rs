@@ -160,7 +160,10 @@ fn show_texts(
         right = button.left() - PAD;
     }
     let font = theme::ui_font(theme::TEXT_SMALL);
-    let maker = if details.maker().is_empty() { String::new() } else { format!("by {}", details.maker()) };
+    let maker = match details.maker() {
+        "" => state.collection_author(one).map(|name| format!("by {name}")).unwrap_or_default(),
+        name => format!("by {name}"),
+    };
     // The name keeps at least half the line beside a long maker's name.
     let maker_width = widgets::text_width(ui, &maker, font.clone()).min((right - inside.left()) * 0.5);
     let show = |index: f32, left: f32, right: f32, label: &str, text: &str, ink: egui::Color32, align: Align2| {
@@ -198,6 +201,7 @@ fn show_fields(
     projects: &mut Projects,
     out: &mut BrowserOut,
 ) {
+    let inherited = state.collection_author(one).map(|author| format!("{author} (collection)"));
     let Some(edit) = state.preset_edit.as_mut() else { return };
     for (draft, now) in edit.drafts.iter_mut().zip(texts(details)) {
         draft.follow(now);
@@ -206,7 +210,11 @@ fn show_fields(
     let top = |index: usize| inside.top() + LINE * index as f32;
     for (index, ((param, label, limit), draft)) in FIELDS.iter().zip(edit.drafts.iter_mut()).enumerate() {
         let row = Rect::from_min_size(Pos2::new(inside.left(), top(index + 1)), Vec2::new(inside.width(), LINE));
-        let hint = if *param == "tags" { "warm, bass" } else { "" };
+        let hint = match *param {
+            "tags" => "warm, bass",
+            "author" => inherited.as_deref().unwrap_or_default(),
+            _ => "",
+        };
         if field_row(ui, row, Id::unique(("preset-field", *param)), label, hint, *limit, draft) {
             focused = Some(index);
         }

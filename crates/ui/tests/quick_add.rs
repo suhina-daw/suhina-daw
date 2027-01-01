@@ -170,21 +170,24 @@ fn a_user_presets_quick_add_row_deletes_it_and_stock_presets_offer_none() {
     assert!(harness.query_by_label("Add Fixture Of This Test").is_some(), "the user preset is listed");
     harness.get_by_label("Add Fixture Of This Test").click_secondary();
     harness.run();
-    assert!(harness.query_by_label("Delete").is_some(), "a user preset offers Delete");
-    harness.get_by_label("Delete").click();
+    assert!(harness.query_by_label("Delete…").is_some(), "a user preset offers Delete");
+    harness.get_by_label("Delete…").click();
     harness.run();
-    assert!(harness.query_by_label_contains("Delete Fixture Of This Test?").is_some(), "the menu asks first");
-    assert!(preset.exists(), "the first click only arms");
-    harness.get_by_label("Keep").click();
+    assert!(
+        harness.query_by_label("Move the preset “Fixture Of This Test” to the Trash?").is_some(),
+        "the dialog asks first"
+    );
+    assert!(preset.exists(), "the dialog waits for confirmation");
+    harness.get_by_label("Cancel").click();
     harness.run();
-    assert!(preset.exists(), "Keep leaves it");
+    assert!(preset.exists(), "Cancel leaves it");
     harness.get_by_label("Add Fixture Of This Test").click_secondary();
     harness.run();
-    harness.get_by_label("Delete").click();
+    harness.get_by_label("Delete…").click();
     harness.run();
-    harness.get_by_label_contains("Delete Fixture Of This Test?").click();
+    harness.get_by_label("Move to Trash").click();
     harness.run();
-    assert!(!preset.exists(), "the second click deletes the file");
+    assert!(!preset.exists(), "confirming moves the file to the Trash");
     assert!(harness.query_by_label("Add Fixture Of This Test").is_none(), "the row leaves quick add");
     assert!(
         matches!(harness.state().status(), Status::Done(text) if text.contains("Fixture Of This Test")),
@@ -196,7 +199,7 @@ fn a_user_presets_quick_add_row_deletes_it_and_stock_presets_offer_none() {
     assert!(harness.query_by_label("Add Warm FM Bass").is_some(), "the stock preset is listed");
     harness.get_by_label("Add Warm FM Bass").click_secondary();
     harness.run();
-    assert!(harness.query_by_label("Delete").is_none(), "stock presets have no Delete");
+    assert!(harness.query_by_label("Delete…").is_none(), "stock presets have no Delete");
     let _ = std::fs::remove_dir_all(&settings);
     let _ = std::fs::remove_dir_all(&library_base);
 }

@@ -85,6 +85,22 @@ impl fmt::Display for PresetFault {
     }
 }
 
+/// Fill a blank author in an export copy only. Parse strictly so re-encoding cannot
+/// hide duplicate fields. The caller still checks the exact bytes that will be shared.
+pub fn with_default_author(data: &[u8], author: &str) -> Option<Vec<u8>> {
+    if author.is_empty() || data.len() > MAX_SHARED_PRESET_BYTES {
+        return None;
+    }
+    let Strict(Value::Object(mut file)) = serde_json::from_slice(data).ok()? else { return None };
+    match file.get("author") {
+        None => (),
+        Some(Value::String(name)) if name.trim().is_empty() => (),
+        _ => return None,
+    }
+    file.insert("author".into(), Value::String(author.to_owned()));
+    serde_json::to_vec(&file).ok()
+}
+
 /// What keeps the preset file `data` from being shared; empty for one that can be.
 pub fn check_shared_preset(data: &[u8]) -> Vec<PresetFault> {
     let mut faults = match read_shared(data) {

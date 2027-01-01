@@ -87,7 +87,7 @@ Under the list, the view shows what is selected and only that:
 | An own preset | its details, each a field |
 | Several own presets | Artist and Tags, for all of them |
 | A stock preset | its details, as text |
-| A collection | its name, artist and description, and Export |
+| A collection | its name, author, artist and description, and Export |
 | Nothing | nothing |
 
 **Text is saved at once**, when a field is left or Enter is pressed. There is no Save, Revert or
@@ -113,6 +113,10 @@ off, the track sounds as before.
 - The preset takes the place of the selected device when that is the same device, else of the first
   such device on the track. A track without one plays an instrument in place of its instrument, an
   effect after its last device and a MIDI effect after its last MIDI effect.
+- With an audio effect already in the chain, **Try new** auditions another copy at the
+  end, even for the same unchanged preset. Browsing effects keeps that position. **Keep**
+  adds it in one step and ends the trial notice. Stopping leaves the original chain alone.
+  Select either device in a chain such as EQ, Compressor, EQ to try a sound in that slot.
 - Up and Down in the list, and a click on another preset, move the trial to that preset.
 - The switch is not shown when the device the trial would use already holds the preset unchanged,
   when no track is selected, or when the track cannot play the preset (an instrument on an audio
@@ -136,7 +140,13 @@ off, the track sounds as before.
 
 ## Collections
 
-- A collection has a name, an artist, a description and a list of presets, of any devices.
+- A collection has a name, an optional author, an artist, a description and a list of presets.
+  It groups presets under their device just like **My presets**. Collections sharing a name
+  have distinct labels in the browser, including earlier imports.
+- **Author** supplies a missing or blank preset author inside this collection. A preset's
+  own author always wins. The ZIP and individual presets exported from the collection use
+  the inherited author. The original preset, its other collections and exports from **My presets**
+  keep their own details. Clearing the field removes the default.
 - Presets are dragged onto it. They stay in their own folders, and a preset may be in several
   collections. Dropping one that is already there changes nothing.
 - A preset that is no longer in its place is shown in the collection by its name and device, dimmed
@@ -169,7 +179,7 @@ off, the track sounds as before.
 | `device.savePreset` | `track`, `device`, `name`, `collect?`, `replace?` | saves the device as an own preset, which the device then holds; a name in use is refused unless `replace`, which keeps the details of the preset it replaces |
 | `device.updatePreset` | `track`, `device` | writes the device's sound into the own preset it holds and keeps the details |
 | `device.presetState` | `track`, `device` | the preset the device holds: its `preset` (a path) or `stock` (a key), `name`, `changed`, and whether it can be updated |
-| `preset.try` | `track`, `device?`, `preset?`, `stock?` | plays a preset on a track without changing the project; again, moves the trial |
+| `preset.try` | `track`, `device?`, `append?`, `preset?`, `stock?` | plays a preset on a track without changing the project; again, moves the trial. `append` tries a new audio effect at the end instead of targeting a device |
 | `preset.keep` | | puts the tried preset on the track, as one undo step |
 | `preset.endTry` | | ends the trial with the old sound |
 | `preset.tryState` | | the trial, if there is one |
@@ -177,11 +187,11 @@ off, the track sounds as before.
 | `preset.rename` | `preset`, `name` | gives an own preset another name; its collections, pins, tags and the devices that hold it follow |
 | `preset.undo`, `preset.redo` | `preset?` (undo) | takes back, or makes again, the last change to details or collections |
 | `preset.check` | `preset?`, `collection?` | every fault that keeps one from being exported, with its preset and field |
-| `preset.export` | `preset`, `path` | checks a preset and writes it to `path` |
+| `preset.export` | `preset`, `path`, `collection?` | checks and writes a preset, inheriting a missing author if exported from a collection it belongs to |
 | `preset.import` | `path` | adds the presets of a preset file or an exported collection |
 | `collection.list` | | the collections, their details and presets, with the missing ones marked |
-| `collection.create` | `name`, `presets?` | adds a collection |
-| `collection.edit` | `collection`, `name?`, `artist?`, `description?` | changes a collection's details |
+| `collection.create` | `name`, `author?`, `presets?` | adds a collection |
+| `collection.edit` | `collection`, `name?`, `author?`, `artist?`, `description?` | changes a collection's details |
 | `collection.add`, `collection.remove` | `collection`, `presets` | puts presets in a collection, or takes them out |
 | `collection.delete` | `collection` | deletes a collection, not its presets |
 | `collection.export` | `collection`, `path` | checks a collection and writes it as one file |

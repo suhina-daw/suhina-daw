@@ -195,6 +195,16 @@ impl Session {
         fits && self.trial_changes(track, device, id, source)
     }
 
+    /// Offer a second position only when a normal trial would replace an existing effect.
+    pub fn can_try_another(&self, track: TrackId, id: &str) -> bool {
+        self.project.track(track).is_none_or(|t| !t.frozen)
+            && suhina_device_registry::info(id).is_some_and(|info| info.role == suhina_device_api::Role::Effect)
+            && self
+                .project
+                .channel_of_track(track)
+                .is_some_and(|channel| same_device(&channel.devices, None, id).is_some())
+    }
+
     /// Where the library item `item` is, and the device its preset is for; `None` for an item that
     /// is no preset of a built-in device or a drum kit.
     pub fn preset_item(&self, item: &suhina_library::Item) -> Option<(PresetSource, String)> {
@@ -232,12 +242,16 @@ fn same_device(devices: &[Device], selected: Option<&[usize]>, id: &str) -> Opti
     walk_devices(devices).into_iter().find(|(_, device)| preset_device_id(device) == Some(id)).map(|(path, _)| path)
 }
 
-/// `preset.try {track, device?, preset?, stock?}`: plays a preset on a track without changing the
+/// `preset.try {track, device?, append?, preset?, stock?}`: plays a preset on a track without changing the
 /// project. While one is being tried, moves the trial to this preset.
 pub(crate) fn begin(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let args = Args::new(params);
     let track = track_or_main_id(&session.project, params)?;
     crate::freeze_lock::refuse(&session.project, track, "devices")?;
+    let append = args.flag("append")?;
+    if append && args.has("device") {
+        return Err("choose either an existing device or append".into());
+    }
     let selected = match args.value("device") {
         None => None,
         Some(_) => {
@@ -282,16 +296,23 @@ pub(crate) fn begin(session: &mut Session, params: &Value) -> Result<Value, Comm
 
     let id = preset_device_id(&device).ok_or("only a built-in device's or a drum kit's preset can be tried")?;
     let devices = &session.project.channel_of_track(track).ok_or("the track has no mixer channel")?.devices;
-    let place = match same_device(devices, selected.as_deref(), id).and_then(|path| device_at(devices, &path)) {
-        Some(same) => Place::In(same.id),
-        None => match kind_of(session, &device) {
+    let place = if append {
+        if kind_of(session, &device) != Kind::Effect {
+            return Err("only audio effects can be tried at the end of the chain".into());
+        }
+        Place::Last
+    } else if let Some(same) = same_device(devices, selected.as_deref(), id).and_then(|path| device_at(devices, &path))
+    {
+        Place::In(same.id)
+    } else {
+        match kind_of(session, &device) {
             Kind::Instrument => devices
                 .iter()
                 .find(|device| kind_of(session, device) == Kind::Instrument)
                 .map_or(Place::AfterMidiEffects, |instrument| Place::Instead(instrument.id)),
             Kind::MidiEffect => Place::AfterMidiEffects,
-            _ => Place::Last,
-        },
+            Kind::Effect => Place::Last,
+        }
     };
     let name = Record::of(&device).map_or_else(|| device.name.clone(), |record| record.name);
     let last = session.preset_trial.replace(PresetTrial {

@@ -47,7 +47,7 @@ impl std::fmt::Display for ExportFault {
 }
 
 /// The preset file at `path`, when it can be shared, or what is wrong with it.
-fn shared(path: &Path, name: &str) -> Result<Vec<u8>, Vec<ExportFault>> {
+fn shared(path: &Path, name: &str, author: &str) -> Result<Vec<u8>, Vec<ExportFault>> {
     let fault = |field, reason| ExportFault { preset: Some(path.to_path_buf()), name: name.to_owned(), field, reason };
     // A file over the limit is not a missing one: the kit presets of a drum kit can be large.
     let data = match suhina_fs::read_plain(path, MAX_SHARED_PRESET_BYTES) {
@@ -57,6 +57,7 @@ fn shared(path: &Path, name: &str) -> Result<Vec<u8>, Vec<ExportFault>> {
         }
         Err(_) => return Err(vec![fault("file", "is missing".into())]),
     };
+    let data = suhina_device_registry::with_default_author(&data, author).unwrap_or(data);
     let faults = check_shared_preset(&data);
     if faults.is_empty() {
         return Ok(data);
@@ -91,7 +92,7 @@ fn collected(base: &Path, collection: &Collection) -> Result<Vec<PresetFile>, Ve
             });
             continue;
         }
-        match shared(&path, &preset.name) {
+        match shared(&path, &preset.name, &collection.author) {
             Ok(data) => {
                 preset.place.clone_from(&file);
                 files.push((file, data));
@@ -217,24 +218,42 @@ fn staging_folder(root: &Path) -> std::io::Result<PathBuf> {
     Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "too many unfinished imports are left there"))
 }
 
+/// A single preset can be exported from a collection's row. Check membership again when
+/// writing, as the collection may have changed while the save dialog was open.
+fn default_author(base: &Path, params: &Value, path: &Path) -> Result<String, CommandError> {
+    if !Args::new(params).has("collection") {
+        return Ok(String::new());
+    }
+    let (_, _, collection, _) = named(base, params)?;
+    if !collection.presets.iter().any(|entry| entry.path(base).as_deref() == Some(path)) {
+        return Err("the preset is not in this collection".into());
+    }
+    Ok(collection.author)
+}
+
 fn faults_of(projects: &Projects, params: &Value) -> Result<Vec<ExportFault>, CommandError> {
     let base = projects.library_base().ok_or("the library's folder is not set")?;
     let args = Args::new(params);
-    if args.has("collection") {
+    if args.has("collection") && !args.has("preset") {
         let (_, _, collection, _) = named(base, params)?;
         return Ok(collected(base, &collection).err().unwrap_or_default());
     }
     let path = PathBuf::from(args.text("preset")?);
     library_preset(base, &path).map_err(CommandError::new)?;
-    Ok(shared(&path, &shown(&path)).err().unwrap_or_default())
+    let author = default_author(base, params, &path)?;
+    Ok(shared(&path, &shown(&path), &author).err().unwrap_or_default())
 }
 
 impl Projects {
     /// What keeps the preset file or the collection `path` from being exported; empty when it can
     /// be.
-    pub fn export_faults(&self, path: &Path) -> Result<Vec<ExportFault>, CommandError> {
+    pub fn export_faults(&self, path: &Path, from_collection: Option<&Path>) -> Result<Vec<ExportFault>, CommandError> {
         let key = if path.to_string_lossy().ends_with(ENDING) { "collection" } else { "preset" };
-        faults_of(self, &json!({ key: path.display().to_string() }))
+        let mut params = json!({ key: path.display().to_string() });
+        if let Some(collection) = from_collection {
+            params["collection"] = json!(collection.display().to_string());
+        }
+        faults_of(self, &params)
     }
 }
 
@@ -273,7 +292,14 @@ fn export_preset(projects: &mut Projects, params: &Value) -> Result<Value, Comma
     let path = PathBuf::from(Args::new(params).text("preset")?);
     let preset = library_preset(base, &path).map_err(CommandError::new)?;
     let to = target(params, &format!(".{}{PRESET_ENDING}", preset.device))?;
-    let data = shared(&path, &preset.name).map_err(|faults| refuse(&faults))?;
+    let author = default_author(base, params, &path)?;
+    if !author.is_empty()
+        && let Ok(dest) = to.canonicalize()
+        && path.canonicalize().is_ok_and(|src| src == dest)
+    {
+        return Err("choose another file for the copy with the collection's author".into());
+    }
+    let data = shared(&path, &preset.name, &author).map_err(|faults| refuse(&faults))?;
     suhina_fs::write_atomic(&to, data).map_err(|e| CommandError::new(format!("{}: {e}", to.display())))?;
     Ok(json!({ "path": to.display().to_string(), "name": preset.name }))
 }
@@ -365,7 +391,7 @@ pub(crate) static COMMANDS: &[CommandSpec<Projects>] = &[
             optional(
                 "collection",
                 ParamType::Path(PathKind::LibraryItem),
-                "instead of preset: a collection's file, as collection.list gives it",
+                "a collection to check, or the collection to take the preset's default author from",
             ),
         ],
         kind: CommandKind::on(Target::Library, Effect::Read),
@@ -377,6 +403,11 @@ pub(crate) static COMMANDS: &[CommandSpec<Projects>] = &[
         label: "Check a preset and write it as a file for others",
         params: &[
             PRESET,
+            optional(
+                "collection",
+                ParamType::Path(PathKind::LibraryItem),
+                "the collection to take a missing author from",
+            ),
             param(
                 "path",
                 ParamType::Path(PathKind::WriteFile),

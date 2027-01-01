@@ -221,10 +221,9 @@ from disk).
 
 A **user preset** row — one of the library's own `Presets/<device>/User/` files (`device.savePreset`'s
 or an Instrument preset's collected form), or a drum kit's `Presets/drum-kit/User/` preset, not a
-stock preset, a `.syx` bank or voice, or a preset in an added folder — also has **Delete**. The
-first click arms it and names the preset
-("Delete Home Squeeze?"), with **Keep** standing it down; leaving the menu cancels it. The second
-click moves the `.preset.suhina` file, and the sibling `<name>.assets/` folder a collected
+stock preset, a `.syx` bank or voice, or a preset in an added folder — also has **Delete…**. This closes the menu and opens a dialog
+naming the preset. **Cancel**, Escape or closing the dialog leaves it in place.
+**Move to Trash** moves the `.preset.suhina` file, and the sibling `<name>.assets/` folder a collected
 Instrument preset keeps its source in, to the system's Trash (Recycle Bin on Windows, freedesktop
 Trash on Linux), removes the item's pin, recent entries and color tags from `browser.json`, and
 reads the Presets folder again so its row leaves every place without a restart. A project is not
@@ -584,10 +583,9 @@ choice goes on that track's chain as any device added from the palette does.
 - **Keys:** Up and Down move the lit row, wrapping round; Enter adds the lit item and closes;
   a click on a row adds it and closes; Escape or a click outside closes without changing
   anything. Letting go of a modifier does not close it.
-- **Deleting a user preset:** right-clicking a user preset row offers **Delete**, asking
-  first the way the browser's row menu does: the first click arms it and names the preset,
-  **Keep** or leaving the menu cancels, and the second click moves the preset and its sibling
-  `.assets` folder to the system Trash as `device.deletePreset` does; the row leaves the list
+- **Deleting a user preset:** right-clicking a user preset row opens the same **Delete…**
+  action and confirmation dialog as the browser. Confirming moves the preset and its sibling
+  `.assets` folder to the system Trash as `device.deletePreset` does and the row leaves the list
   at once. Stock presets, `.syx` banks and voices, and presets in added folders have no Delete.
 - **What a choice runs**, each one command and one undo step, so agents and the CLI do the same:
   a device on the target track is `device.add` (built-in) or `device.addPlugin` (plug-in), and

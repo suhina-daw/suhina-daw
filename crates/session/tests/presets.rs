@@ -459,3 +459,43 @@ fn a_trial_ends_when_another_project_is_shown() {
     projects.switch(first).unwrap();
     assert!(projects.get(first).unwrap().tried_preset().is_none());
 }
+
+#[test]
+fn try_a_second_eq_after_a_compressor_and_target_either_slot() {
+    let (_dir, mut session, track) = library("preset-try-second-eq");
+    run(&mut session, "device.add", json!({"track": track, "id": "compressor"})).unwrap();
+    let id = suhina_model::TrackId(u32::try_from(track).unwrap());
+    assert!(session.can_try_another(id, "eq"));
+    assert!(!session.can_try_another(id, "fm-synth"));
+    let before = session.project().channel_of_track(id).unwrap().devices.clone();
+    let mut eq = suhina_device_registry::stock_presets().iter().filter(|s| s.preset.device == "eq");
+    let (a, b) = (eq.next().unwrap().key, eq.next().unwrap().key);
+    let add = json!({"track":track,"stock":a,"append":true});
+    for _ in 0..2 {
+        let tried = run(&mut session, "preset.try", add.clone()).unwrap();
+        assert_eq!(tried["device"], 2);
+        let heard = session.devices_with_trial(id).unwrap();
+        assert_eq!(heard.len(), 3);
+        assert_eq!(heard[..2], before);
+        assert_eq!(session.project().channel_of_track(id).unwrap().devices, before);
+        assert!(run(&mut session, "preset.try", json!({"track":track,"stock":b,"append":true,"device":0})).is_err());
+        assert_eq!(session.devices_with_trial(id).unwrap(), heard);
+        run(&mut session, "preset.endTry", json!({})).unwrap();
+        assert_eq!(session.project().channel_of_track(id).unwrap().devices, before);
+    }
+    run(&mut session, "preset.try", add).unwrap();
+    run(&mut session, "preset.keep", json!({})).unwrap();
+    let kept = session.project().channel_of_track(id).unwrap().devices.clone();
+    assert_eq!(kept.len(), 3);
+    for slot in [2, 0] {
+        let trial = run(&mut session, "preset.try", json!({"track":track,"stock":b,"device":slot})).unwrap();
+        assert_eq!(trial["device"], slot);
+        let heard = session.devices_with_trial(id).unwrap();
+        assert_eq!(heard[2 - slot], kept[2 - slot]);
+        assert_eq!(heard[1], kept[1]);
+        assert_ne!(heard[slot], kept[slot]);
+    }
+    run(&mut session, "preset.endTry", json!({})).unwrap();
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(session.project().channel_of_track(id).unwrap().devices, before);
+}

@@ -18,6 +18,11 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
                 ParamType::DevicePath,
                 "the device to try it in when it is the preset's device; else the first such device on the track",
             ),
+            optional(
+                "append",
+                ParamType::Bool,
+                "try an audio effect at the end of the chain, even if it is already present",
+            ),
             optional("preset", ParamType::Path(PathKind::File), "a .preset.suhina file"),
             optional("stock", ParamType::Text, "a preset that ships with Suhina, by its key"),
         ],

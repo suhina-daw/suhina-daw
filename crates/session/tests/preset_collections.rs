@@ -480,3 +480,46 @@ fn a_faulty_collection_from_outside_adds_nothing() {
     let left = std::fs::read_dir(imported).map_or(0, |entries| entries.count());
     assert_eq!(left, 0, "nothing was written");
 }
+
+#[test]
+fn collection_authors_fill_only_blank_export_copies_and_can_be_cleared() {
+    let (dir, mut p) = library("collection-author");
+    let (one, two, three) = (save(&mut p, "One"), save(&mut p, "Two"), save(&mut p, "Three"));
+    edit(&one, |f| {
+        f.as_object_mut().unwrap().remove("author");
+    });
+    edit(&two, |f| f["author"] = json!("  "));
+    let originals = [&one, &two, &three].map(|path| std::fs::read(path).unwrap());
+    for name in ["Alice", "Bob"] {
+        let created =
+            run(&mut p, "collection.create", json!({"name":name,"presets":[one,two,three],"author":name})).unwrap();
+        let collection = &created["collection"];
+        assert_eq!(created["author"], name);
+        assert_eq!(run(&mut p, "preset.check", json!({"collection":collection})).unwrap()["ok"], true);
+        let single = dir.join(format!("{name}.eq.preset.suhina"));
+        let from_row = json!({"collection":collection,"preset":one,"path":single});
+        assert_eq!(run(&mut p, "preset.check", json!({"collection":collection,"preset":one})).unwrap()["ok"], true);
+        run(&mut p, "preset.export", from_row).unwrap();
+        assert_eq!(read(single.to_str().unwrap())["author"], name);
+        let overwrite = json!({"collection":collection,"preset":one,"path":one});
+        assert!(run(&mut p, "preset.export", overwrite).is_err());
+        let zip = dir.join(format!("{name}.collection.zip"));
+        run(&mut p, "collection.export", json!({"collection":collection,"path":zip})).unwrap();
+        let imported = run(&mut p, "preset.import", json!({"path":zip})).unwrap();
+        for path in imported["presets"].as_array().unwrap() {
+            let file = read(path.as_str().unwrap());
+            assert_eq!(file["author"], if file["name"] == "Three" { "kivi" } else { name });
+        }
+        assert_eq!(read(imported["collection"].as_str().unwrap())["author"], name);
+        run(&mut p, "collection.edit", json!({"collection":collection,"author":""})).unwrap();
+        assert_eq!(run(&mut p, "preset.check", json!({"collection":collection})).unwrap()["ok"], false);
+        run(&mut p, "preset.undo", json!({})).unwrap();
+        assert_eq!(read(collection.as_str().unwrap())["author"], name);
+    }
+    let empty = run(&mut p, "collection.create", json!({"name":"Other","author":"Other"})).unwrap();
+    let wrong = json!({"collection":empty["collection"],"preset":one});
+    assert!(run(&mut p, "preset.check", wrong).is_err());
+    assert_eq!(originals, [&one, &two, &three].map(|path| std::fs::read(path).unwrap()));
+    assert_eq!(run(&mut p, "preset.check", json!({"preset":one})).unwrap()["ok"], false);
+    assert!(suhina_device_registry::with_default_author(br#"{"name":"a","name":"b"}"#, "me").is_none());
+}

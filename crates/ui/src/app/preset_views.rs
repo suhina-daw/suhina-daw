@@ -15,7 +15,7 @@ use suhina_session::{Category, HeldPreset, PresetSource, ProjectId, Session};
 
 use super::browser_panel::{MapWindow, ToolWindow};
 use super::{App, Projects, drops};
-use crate::browser::preset_view::{self, PresetAsk, PresetTools};
+use crate::browser::preset_view::{self, ExportSource, PresetAsk, PresetTools};
 use crate::browser::{BrowserState, browser_view};
 use crate::detail::detail_view::{AskName, DeviceAt};
 use crate::interaction::drop::{BrowserItem, ItemKind};
@@ -96,12 +96,18 @@ pub(super) struct PresetViews {
     pub(super) browser: BrowserState,
     place: MapWindow,
     /// The item being tried, so another one selected takes its place.
-    trying: Option<String>,
+    trying: Option<TrialSelection>,
     /// The presets' revision an export's faults were last looked for at.
     checked: u64,
     /// What the save dialog that is open writes.
-    exporting: Option<PathBuf>,
+    exporting: Option<ExportSource>,
     turns: Turns,
+}
+
+struct TrialSelection {
+    key: String,
+    append: bool,
+    hint: String,
 }
 
 impl PresetViews {
@@ -354,14 +360,18 @@ impl App {
             tools.track = named(tried.track);
             return tools;
         }
-        let can = |track: &TrackId| {
-            let item = preset_view::one_preset(state)?.item()?;
-            let (source, device) = session.preset_item(&item)?;
-            let there = source.path(self.projects.library_base()).is_none_or(|path| path.is_file());
-            let selected = self.selected_device_path();
-            (there && session.can_try(*track, selected.as_deref(), &device, &source)).then_some(())
+        let Some(track) = self.selected_track() else { return tools };
+        let Some((source, device)) =
+            preset_view::one_preset(state).and_then(|item| item.item()).and_then(|item| session.preset_item(&item))
+        else {
+            return tools;
         };
-        tools.track = self.selected_track().filter(|track| can(track).is_some()).and_then(named);
+        if source.path(self.projects.library_base()).is_none_or(|path| path.is_file()) {
+            tools.another = session.can_try_another(track, &device);
+            if session.can_try(track, self.selected_device_path().as_deref(), &device, &source) {
+                tools.track = named(track);
+            }
+        }
         tools
     }
 
@@ -375,17 +385,16 @@ impl App {
             match ask {
                 PresetAsk::Window => self.toggle_preset_window(),
                 PresetAsk::Keep => {
-                    self.preset_views.trying = None;
                     self.run(&Action::new("preset.keep", json!({})));
                 }
                 PresetAsk::Try(false) => self.end_trial(),
-                PresetAsk::Try(true) => {
+                PresetAsk::Try(true) | PresetAsk::TryNew => {
                     let state = if window { &self.preset_views.browser } else { &self.browser };
                     if let Some(item) = preset_view::one_preset(state).cloned() {
-                        self.try_preset(&item);
+                        self.try_preset(&item, ask == PresetAsk::TryNew);
                     }
                 }
-                PresetAsk::Export(path) => self.ask_to_export(path, window),
+                PresetAsk::Export(source) => self.ask_to_export(source, window),
                 PresetAsk::UndoDetails(key) => {
                     self.preset_views.turns.follow(&self.projects);
                     let Some(after) = self.projects.details_step_of(Path::new(&key)) else { continue };
@@ -406,7 +415,7 @@ impl App {
     }
 
     /// Tries `item` on the selected track, or on the track the trial is on.
-    fn try_preset(&mut self, item: &BrowserItem) {
+    fn try_preset(&mut self, item: &BrowserItem, append: bool) {
         let Some(session) = self.session() else { return };
         let on = session.tried_preset().map(|tried| tried.track);
         let Some(track) = on.or_else(|| self.selected_track()) else { return };
@@ -416,16 +425,20 @@ impl App {
             PresetSource::Stock(key) => params["stock"] = json!(key),
             _ => params["preset"] = json!(item.key),
         }
-        if let Some(path) = self.selected_device_path().filter(|_| self.selected_track() == Some(track)) {
+        if append {
+            params["append"] = json!(true);
+        } else if let Some(path) = self.selected_device_path().filter(|_| self.selected_track() == Some(track)) {
             params["device"] = DeviceAt(path).value();
         }
         match self.projects.execute("preset.try", &params) {
             Ok(tried) => {
-                self.preset_views.trying = Some(item.key.clone());
-                self.status = Status::Hint(match tried["file_missing"].as_str() {
+                let hint = match tried["file_missing"].as_str() {
                     Some(why) => format!("Trying {} without its file: {why}", item.name),
+                    None if append => format!("Trying {} at the end of the chain", item.name),
                     None => format!("Trying {}: the project is not changed until you keep it", item.name),
-                });
+                };
+                self.preset_views.trying = Some(TrialSelection { key: item.key.clone(), append, hint: hint.clone() });
+                self.status = Status::Hint(hint);
             }
             Err(e) => {
                 // The row that was moved to cannot be tried: what is heard is the old sound.
@@ -450,9 +463,12 @@ impl App {
     pub(super) fn follow_presets(&mut self) {
         self.preset_views.turns.follow(&self.projects);
         self.follow_faults();
-        let Some(trying) = self.preset_views.trying.clone() else { return };
+        let Some(trying) = self.preset_views.trying.as_ref() else { return };
         // Changing the device kept the preset, or its track went.
         let Some(tried) = self.session().and_then(Session::tried_preset) else {
+            if matches!(&self.status, Status::Hint(text) if text == &trying.hint) {
+                self.status = Status::Done("Preset trial ended".into());
+            }
             self.preset_views.trying = None;
             return;
         };
@@ -463,8 +479,8 @@ impl App {
             return;
         }
         let state = if window { &self.preset_views.browser } else { &self.browser };
-        if let Some(item) = preset_view::one_preset(state).filter(|item| item.key != trying).cloned() {
-            self.try_preset(&item);
+        if let Some(item) = preset_view::one_preset(state).filter(|item| item.key != trying.key).cloned() {
+            self.try_preset(&item, trying.append);
         }
     }
 
@@ -475,9 +491,9 @@ impl App {
         if std::mem::replace(&mut self.preset_views.checked, revision) == revision {
             return;
         }
-        let Some((path, _)) = self.preset_list().presets.faults.take() else { return };
-        let faults = self.projects.export_faults(&path).unwrap_or_default();
-        self.preset_list().presets.faults = (!faults.is_empty()).then_some((path, faults));
+        let Some((source, _)) = self.preset_list().presets.faults.take() else { return };
+        let faults = source.faults(&self.projects).unwrap_or_default();
+        self.preset_list().presets.faults = (!faults.is_empty()).then_some((source, faults));
     }
 
     /// Undo and Redo take changes back in the order they were made: whether this turn was a change
@@ -519,8 +535,8 @@ impl App {
 
     /// Checks a preset or a collection and asks where to write it; what is wrong is shown at its
     /// fields instead.
-    fn ask_to_export(&mut self, path: PathBuf, window: bool) {
-        let faults = match self.projects.export_faults(&path) {
+    fn ask_to_export(&mut self, source: ExportSource, window: bool) {
+        let faults = match source.faults(&self.projects) {
             Ok(faults) => faults,
             Err(e) => {
                 self.status = Status::Error(e.message().to_owned());
@@ -531,18 +547,18 @@ impl App {
         if faults.is_empty() {
             state.presets.faults = None;
             self.pick_request =
-                Some(PickRequest { field: PickField::PresetFile, start: None, name: Some(export_name(&path)) });
-            self.preset_views.exporting = Some(path);
+                Some(PickRequest { field: PickField::PresetFile, start: None, name: Some(export_name(&source.path)) });
+            self.preset_views.exporting = Some(source);
         } else {
             let count = if faults.len() == 1 { "1 thing".to_owned() } else { format!("{} things", faults.len()) };
             self.status = Status::Error(format!("Not exported yet: {count} to put right first, under the list"));
-            state.presets.faults = Some((path, faults));
+            state.presets.faults = Some((source, faults));
         }
     }
 
     /// Writes what the save dialog was opened for.
     pub(super) fn export_presets_to(&mut self, picked: PathBuf) {
-        let Some(source) = self.preset_views.exporting.take() else { return };
+        let Some(ExportSource { path: source, from_collection }) = self.preset_views.exporting.take() else { return };
         let to = export_target(&source, &picked);
         if to != picked && to.exists() {
             self.status = Status::Error(format!("{} is there already; choose another name", to.display()));
@@ -550,7 +566,10 @@ impl App {
         }
         let collection = source.to_string_lossy().ends_with(".collection.suhina");
         let (command, key) = if collection { ("collection.export", "collection") } else { ("preset.export", "preset") };
-        let params = json!({ key: source.display().to_string(), "path": to.display().to_string() });
+        let mut params = json!({ key: source.display().to_string(), "path": to.display().to_string() });
+        if let Some(from) = from_collection {
+            params["collection"] = json!(from.display().to_string());
+        }
         self.status = match self.projects.execute(command, &params) {
             Ok(_) => Status::Done(format!("Exported to {}", to.display())),
             Err(e) => Status::Error(e.message().to_owned()),
@@ -612,6 +631,8 @@ fn holds_presets(items: &[BrowserItem]) -> bool {
 
 /// Gives the view's selection, open rows and search to the list it moves to.
 fn hand_over(from: &mut BrowserState, to: &mut BrowserState, selection: bool) {
+    // Closing a window also dismisses the confirmation it owns.
+    from.preset_delete_confirm = None;
     to.open.extend(from.open.iter().cloned());
     if selection {
         to.search = std::mem::take(&mut from.search);

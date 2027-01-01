@@ -1350,29 +1350,36 @@ fn a_user_presets_row_deletes_it_asking_first_and_stock_presets_have_no_delete()
     // The stock preset's menu has no Delete.
     harness.get_by_label(&row("Warm FM Bass")).click_secondary();
     harness.run();
-    assert!(harness.query_by_label("Delete").is_none(), "stock presets have no Delete");
+    assert!(harness.query_by_label("Delete…").is_none(), "stock presets have no Delete");
     // The open menu may cover the rows under it, the user preset's among them.
     click_at(&mut harness, Pos2::new(TALL.0 - 20.0, TALL.1 - 10.0));
     harness.run();
-    // The user preset's menu offers it; the first click arms it and names the preset.
+    // The user preset's menu offers it; the dialog names the preset.
     harness.get_by_label(&row("Fixture Of This Test")).click_secondary();
     harness.run();
-    assert!(harness.query_by_label("Delete").is_some());
-    harness.get_by_label("Delete").click();
+    assert!(harness.query_by_label("Delete…").is_some());
+    harness.get_by_label("Delete…").click();
     harness.run();
-    assert!(harness.query_by_label_contains("Delete Fixture Of This Test?").is_some(), "the menu asks first");
+    assert!(
+        harness.query_by_label("Move the preset “Fixture Of This Test” to the Trash?").is_some(),
+        "the dialog asks first"
+    );
     assert!(preset.exists(), "the first click deletes nothing");
-    // Leaving the menu cancels the asking.
-    click_at(&mut harness, Pos2::new(TALL.0 - 20.0, TALL.1 - 10.0));
+    assert!(harness.query_by_label("Delete…").is_none(), "the menu closed");
+    harness.key_press(egui::Key::Escape);
     harness.run();
     harness.get_by_label(&row("Fixture Of This Test")).click_secondary();
     harness.run();
-    assert!(harness.query_by_label_contains("Delete Fixture Of This Test?").is_none(), "leaving the menu cancelled");
-    harness.get_by_label("Delete").click();
+    assert!(
+        harness.query_by_label("Move the preset “Fixture Of This Test” to the Trash?").is_none(),
+        "Escape cancelled"
+    );
+    assert!(preset.exists());
+    harness.get_by_label("Delete…").click();
     harness.run();
-    harness.get_by_label_contains("Delete Fixture Of This Test?").click();
+    harness.get_by_label("Move to Trash").click();
     harness.run();
-    assert!(!preset.exists(), "the second click deletes the file");
+    assert!(!preset.exists(), "confirming moves the file to the Trash");
     assert!(harness.query_by_label(&row("Fixture Of This Test")).is_none(), "the row leaves the browser");
     assert!(harness.query_by_label(&row("Warm FM Bass")).is_some(), "the stock preset stays");
     assert!(
@@ -4582,8 +4589,8 @@ fn a_presets_edits_are_its_own_and_a_refused_text_is_kept() {
     // Deleted and made again under its name, it is another preset: there is nothing to undo.
     harness.get_by_label(&row("Aamu")).click_secondary();
     harness.run();
-    click(&mut harness, "Delete");
-    click(&mut harness, "Delete Aamu?");
+    click(&mut harness, "Delete…");
+    click(&mut harness, "Move to Trash");
     assert!(!aamu.exists());
     write("Aamu");
     harness.state_mut().browser.search = "aamu".into();

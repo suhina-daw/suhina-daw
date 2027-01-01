@@ -81,6 +81,7 @@ pub fn imported_presets(base: &Path) -> Vec<(PathBuf, String)> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Collection {
     pub name: String,
+    pub author: String,
     pub artist: String,
     pub description: String,
     pub presets: Vec<CollectionPreset>,
@@ -136,6 +137,7 @@ impl Collection {
         }
         Ok(Self {
             name,
+            author: text(&file, "author", MAX_ARTIST)?,
             artist: text(&file, "artist", MAX_ARTIST)?,
             description: text(&file, "description", MAX_DESCRIPTION)?,
             presets,
@@ -149,7 +151,7 @@ impl Collection {
             .map(|preset| json!({ "preset": preset.place, "name": preset.name, "device": preset.device }))
             .collect();
         let file = json!({
-            "format": FORMAT, "version": VERSION, "name": self.name, "artist": self.artist,
+            "format": FORMAT, "version": VERSION, "name": self.name, "author": self.author, "artist": self.artist,
             "description": self.description, "presets": presets,
         });
         let mut bytes = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
@@ -569,6 +571,7 @@ fn answer(base: &Path, listed: &ListedCollection) -> Value {
     match &listed.collection {
         Ok(collection) => {
             out["name"] = json!(collection.name);
+            out["author"] = json!(collection.author);
             out["artist"] = json!(collection.artist);
             out["description"] = json!(collection.description);
             out["presets"] = collection
@@ -600,19 +603,21 @@ fn one(base: &Path, path: PathBuf, collection: Collection) -> Value {
 
 fn create(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {
     let base = projects.preset_base()?;
-    let name = check_text("name", Args::new(params).text("name")?, MAX_ARTIST)?;
+    let args = Args::new(params);
+    let name = check_text("name", args.text("name")?, MAX_ARTIST)?;
     let name = check_preset_name(&name)?.to_owned();
     let mut presets: Vec<CollectionPreset> = Vec::new();
-    if Args::new(params).has("presets") {
+    if args.has("presets") {
         for preset in presets_of(&base, params)? {
             if !presets.contains(&preset) {
                 presets.push(preset);
             }
         }
     }
+    let author = check_text("author", args.raw_str("author").unwrap_or_default(), MAX_ARTIST)?;
     let path = free_place(&base, &name, None)?;
     crate::preset_folders::ready_folder(&base, &[FOLDER]).map_err(CommandError::new)?;
-    let collection = Collection { name: name.clone(), presets, ..Collection::default() };
+    let collection = Collection { name: name.clone(), author, presets, ..Collection::default() };
     let change = DiskChange { path: path.clone(), before: None, after: Some(collection.write()?) };
     projects.change_presets(format!("Collection {name} added"), vec![change], Vec::new())?;
     Ok(one(&base, path, collection))
@@ -625,6 +630,9 @@ fn edit(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> 
     let mut now = was.clone();
     if let Some(name) = args.opt_text("name")? {
         now.name = check_preset_name(&check_text("name", name, MAX_ARTIST)?)?.to_owned();
+    }
+    if let Some(author) = args.raw_str("author") {
+        now.author = check_text("author", author, MAX_ARTIST)?;
     }
     if let Some(artist) = args.raw_str("artist") {
         now.artist = check_text("artist", artist, MAX_ARTIST)?;
@@ -870,7 +878,7 @@ const COLLECTION: crate::commands::Param =
 pub(crate) static COMMANDS: &[CommandSpec<Projects>] = &[
     CommandSpec {
         id: "collection.list",
-        label: "List the preset collections: their name, artist, description and presets, with the presets that have gone missing marked",
+        label: "List the preset collections: their name, author, artist, description and presets, with the presets that have gone missing marked",
         params: &[],
         kind: CommandKind::on(Target::Library, Effect::Read),
         run: list,
@@ -881,6 +889,7 @@ pub(crate) static COMMANDS: &[CommandSpec<Projects>] = &[
         label: "Add a preset collection",
         params: &[
             param("name", ParamType::Text, "the collection's name"),
+            optional("author", ParamType::Text, "default author for presets without one"),
             optional("presets", ParamType::Path(PathKind::Files), "preset files of the library to put in it"),
         ],
         kind: CHANGE,
@@ -889,10 +898,11 @@ pub(crate) static COMMANDS: &[CommandSpec<Projects>] = &[
     },
     CommandSpec {
         id: "collection.edit",
-        label: "Change a collection's name, artist or description; what is left out stays, and an empty text takes it away",
+        label: "Change a collection's name, author, artist or description; what is left out stays, and an empty text takes it away",
         params: &[
             COLLECTION,
             optional("name", ParamType::Text, "its name"),
+            optional("author", ParamType::Text, "default author for presets without one"),
             optional("artist", ParamType::Text, "who made it, at most 64 characters"),
             optional("description", ParamType::Text, "what it is for, at most 500 characters"),
         ],

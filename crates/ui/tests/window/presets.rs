@@ -197,6 +197,7 @@ fn a_preset_is_tried_from_the_list_and_the_old_sound_comes_back() {
     click(&mut h, "Try on Drums");
     assert_eq!(gain_heard(&h), 2.0);
     click(&mut h, "Keep the preset on the track");
+    assert!(matches!(h.state().status(), Status::Done(text) if text.contains("Kept")), "{:?}", h.state().status());
     assert!(h.state().session().unwrap().tried_preset().is_none());
     assert_eq!(gain_heard(&h), 2.0);
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
@@ -280,7 +281,15 @@ fn a_collection_is_made_named_and_told_why_it_cannot_be_exported() {
     let asked = h.state_mut().take_pick_request().expect(&status);
     assert_eq!(asked.name.as_deref(), Some("Night Drive.collection.zip"));
     h.state_mut().set_picked(asked.field, dir.join("Night Drive.zip"));
-    assert!(dir.join("Night Drive.collection.zip").exists(), "{:?}", h.state().status());
+    let zip = dir.join("Night Drive.collection.zip");
+    assert!(zip.exists(), "{:?}", h.state().status());
+    for _ in 0..2 {
+        h.state_mut().projects_mut().execute("preset.import", &json!({"path":zip})).unwrap();
+    }
+    h.run();
+    for label in ["Browser Night Drive", "Browser Night Drive 2", "Browser Night Drive 3"] {
+        assert!(h.query_by_label(label).is_some(), "{label}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -560,5 +569,81 @@ fn a_preset_dragged_onto_a_collection_is_in_it_and_stays_in_its_folder() {
     assert!(preset(&dir, "Two").exists());
     drag_row(&mut h, "Browser Two", "Browser Set");
     assert_eq!(presets(&mut h), 1, "a preset is in a collection once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn trying_another_effect_keeps_the_first_and_follows_the_selection() {
+    let (dir, mut h) = view("view-append");
+    click(&mut h, "Browser Three");
+    click(&mut h, "Try new");
+    let track = suhina_engine::model::TrackId(drums(&h));
+    for (name, gain) in [("Three", 3.0), ("One", 1.0)] {
+        if name == "One" {
+            click(&mut h, "Browser One");
+        }
+        let session = h.state().session().unwrap();
+        let devices = session.devices_with_trial(track).unwrap();
+        assert_eq!(devices.len(), 2);
+        assert_eq!(gain_heard(&h), 3.0);
+        assert_eq!(devices[1].params.iter().rev().find(|p| p.id == "gain").unwrap().value, gain);
+        assert_eq!(session.project().channel_of_track(track).unwrap().devices.len(), 1);
+    }
+    click(&mut h, "Try on Drums");
+    assert!(h.state().session().unwrap().tried_preset().is_none());
+    click(&mut h, "Try new");
+    click(&mut h, "Keep the preset on the track");
+    assert_eq!(h.state().session().unwrap().project().channel_of_track(track).unwrap().devices.len(), 2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!(h.state().session().unwrap().project().channel_of_track(track).unwrap().devices.len(), 1);
+    click(&mut h, "Try on Drums");
+    set_gain(&mut h, 0.5);
+    assert!(h.state().session().unwrap().tried_preset().is_none());
+    assert!(!matches!(h.state().status(),Status::Hint(text) if text.contains("Trying")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_collection_groups_by_device_and_lends_its_author_only_to_its_rows() {
+    let (dir, mut h) = view("view-group");
+    let file = preset(&dir, "One");
+    h.state_mut().projects_mut().execute("device.setPresetDetails", &json!({"preset":file,"tags":["warm"]})).unwrap();
+    h.run();
+    click(&mut h, "Browser One");
+    click(&mut h, "New collection with the selected preset");
+    click(&mut h, "Author");
+    type_name(&mut h, "Aino");
+    assert_eq!(h.state_mut().projects_mut().collections()[0].collection.as_ref().unwrap().author, "Aino");
+    click(&mut h, "Browser My presets");
+    // Open the collection with its chevron, one indent in from Collections.
+    let at = h.get_by_label("Browser New collection").rect().left_center() + egui::vec2(21.0, 0.0);
+    h.hover_at(at);
+    h.run();
+    h.drag_at(at);
+    h.step();
+    h.drop_at(at);
+    h.run();
+    assert!(h.query_by_label("Browser One").is_none());
+    click(&mut h, "Browser Utility");
+    click(&mut h, "Browser One");
+    assert!(h.query_by_label("Made: by Aino").is_some());
+    assert!(details(&dir, "One").author.is_empty());
+    h.get_by_label("Browser One").click_secondary();
+    h.run();
+    click(&mut h, "Export…");
+    let asked = h.state_mut().take_pick_request().expect("the collection supplied the missing author");
+    let copy = dir.join("Exported.utility.preset.suhina");
+    h.state_mut().set_picked(asked.field, copy.clone());
+    assert_eq!(suhina_session::preset_file_details(&copy).unwrap().author, "Aino");
+    assert!(details(&dir, "One").author.is_empty());
+    h.run();
+    h.get_by_label("Browser One").click_secondary();
+    h.run();
+    click(&mut h, "Take out of the collection");
+    assert!(h.state_mut().projects_mut().collections()[0].collection.as_ref().unwrap().presets.is_empty());
+    click(&mut h, "Browser My presets");
+    click(&mut h, "Browser One");
+    assert!(h.query_by_label("Made: by Aino").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }

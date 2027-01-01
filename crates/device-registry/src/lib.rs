@@ -26,7 +26,7 @@ pub use instrument_preset::{
 };
 pub use preset_check::{
     MAX_SHARED_PRESET_BYTES, MAX_SHARED_PRESETS, PresetFault, check_shared_preset, preset_rules, preset_text_fault,
-    printable,
+    printable, with_default_author,
 };
 pub use preset_details::{MAX_PRESET_DESCRIPTION, MAX_PRESET_NAME, MAX_PRESET_TAG, MAX_PRESET_TAGS, PresetDetails};
 pub use suhina_dsp::modal::profile::ModalProfile;
