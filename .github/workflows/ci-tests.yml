@@ -20,6 +20,9 @@ env:
 jobs:
   build:
     runs-on: ${{ inputs.os }}
+    # Set once the test archive is uploaded, also when a later step of this job fails.
+    outputs:
+      archive: ${{ steps.archive.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install ALSA headers (cpal)
@@ -38,7 +41,8 @@ jobs:
       - name: Build and pack the workspace tests
         shell: bash
         run: cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/tests.tar.zst" --zstd-level 1 --zstd-long
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - id: archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ inputs.os }}
           path: ${{ runner.temp }}/tests.tar.zst
@@ -81,10 +85,12 @@ jobs:
 
   run:
     needs: [build, bridge]
-    # The bridge is skipped on Linux. Only run with a successful build of each required artifact.
+    # Run whenever the test archive exists. A doc test, a device export check or the 32-bit host
+    # that fails still fails its own job, and the partitions report every other failing test in
+    # the same run. The bridge is skipped on Linux.
     if: >-
-      !cancelled() && needs.build.result == 'success' &&
-      (inputs.os != 'windows-latest' || needs.bridge.result == 'success')
+      !cancelled() &&
+      (needs.build.result == 'success' || needs.build.outputs.archive != '')
     name: partition ${{ matrix.partition }}/${{ strategy.job-total }}
     strategy:
       fail-fast: false
@@ -160,13 +166,14 @@ jobs:
           -E "package(suhina-engine)" --profile ci --partition "$PARTITION"
         env:
           SUHINA_RENDER_THREADS: "4"
+      # Without a 32-bit host the bridge job has failed already, so these two steps are left out.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: runner.os == 'Windows' && matrix.partition == strategy.job-total
+        if: runner.os == 'Windows' && matrix.partition == strategy.job-total && needs.bridge.result == 'success'
         with:
           name: windows-bridge
           path: target/debug
       - name: 32-bit plug-in host driven from the 64-bit side
-        if: runner.os == 'Windows' && matrix.partition == strategy.job-total
+        if: runner.os == 'Windows' && matrix.partition == strategy.job-total && needs.bridge.result == 'success'
         env:
           SUHINA_TEST_BRIDGE_HOST: ${{ github.workspace }}/target/debug/suhina-plugin-host-32.exe
         shell: bash

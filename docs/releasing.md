@@ -490,7 +490,10 @@ the doc tests (nextest skips them) and the native device export checks. The arch
 so it contains the ordinary plug-in host before Cargo builds the one with `device-exports`.
 The archive is an artifact of that run, kept for one day. Only the build job saves dependencies
 on the default branch. On Windows, a second job builds the 32-bit plug-in host alongside the native archive.
-Each system starts its own partitions once its artifacts are ready.
+Each system starts its own partitions once its build jobs have ended and the archive exists.
+A failing doc test, device export check or 32-bit host fails its own job and with it `ci`.
+The partitions still run, so one run reports every failing test. Only the two bridge tests
+are left out when there is no 32-bit host to drive.
 
 Four runners per system unpack the archive in the checkout, where the paths to helper programs
 in the compiled tests point. `--partition slice:N/4` deals out every fourth test of each binary
