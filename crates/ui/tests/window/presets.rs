@@ -664,33 +664,40 @@ fn a_collection_groups_by_device_and_lends_its_author_only_to_its_rows() {
 
 #[test]
 fn the_effect_picker_extends_a_trial_without_intermediate_keeps() {
+    // The compressor keeps repainting its meters. Check the effect of each click
+    // without waiting for the whole window to stop repainting.
+    fn press(h: &mut Harness<'static, App>, label: &str) {
+        h.get_by_label(label).click();
+        h.run_steps(4);
+    }
+
     let (dir, mut h) = view("view-trial-chain");
     let track = suhina_engine::model::TrackId(drums(&h));
     let original = h.state().session().unwrap().project().channel_of_track(track).unwrap().devices.clone();
     let steps = h.state().session().unwrap().undo_steps();
     let add = |h: &mut Harness<'static, App>, name: &str| {
-        click(h, "Add an effect to the trial chain");
+        press(h, "Add an effect to the trial chain");
         assert!(h.state().quick_add_open());
         h.event(egui::Event::Text(name.into()));
         h.run_steps(4);
-        click(h, &format!("Try {name} in the chain"));
+        press(h, &format!("Try {name} in the chain"));
         assert!(!h.state().quick_add_open());
     };
     for keep in [false, true] {
-        click(&mut h, "Browser One");
-        click(&mut h, "Try on Drums");
-        click(&mut h, "Add a device to Drums");
+        press(&mut h, "Browser One");
+        press(&mut h, "Try on Drums");
+        press(&mut h, "Add a device to Drums");
         assert!(h.query_by_label("Track: Drums · Add to trial chain").is_some());
         h.key_press(Key::Escape);
-        h.run();
+        h.run_steps(4);
         assert_eq!(h.state().session().unwrap().tried_preset().unwrap().count, 1);
         add(&mut h, "Compressor");
         if keep {
             add(&mut h, "Telephone");
         } else {
-            click(&mut h, "Add Two to the trial chain");
+            press(&mut h, "Add Two to the trial chain");
             assert_eq!(h.state().session().unwrap().tried_preset().unwrap().name, "Two");
-            click(&mut h, "Browser Three");
+            press(&mut h, "Browser Three");
         }
         let session = h.state().session().unwrap();
         let heard = session.devices_with_trial(track).unwrap();
@@ -701,12 +708,12 @@ fn the_effect_picker_extends_a_trial_without_intermediate_keeps() {
         assert_eq!(session.undo_steps(), steps);
         assert_eq!(session.project().channel_of_track(track).unwrap().devices, original);
         if keep {
-            click(&mut h, "Keep the whole chain on the track");
+            press(&mut h, "Keep the whole chain on the track");
             assert_eq!(h.state().session().unwrap().project().channel_of_track(track).unwrap().devices, heard);
             h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
-            h.run();
+            h.run_steps(4);
         } else {
-            click(&mut h, "Discard the whole trial chain");
+            press(&mut h, "Discard the whole trial chain");
         }
         let session = h.state().session().unwrap();
         assert!(session.tried_preset().is_none());
