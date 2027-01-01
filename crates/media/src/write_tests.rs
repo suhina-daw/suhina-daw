@@ -920,3 +920,71 @@ fn the_real_writer_grows_linearly_over_noise() {
         let _ = std::fs::remove_file(&path);
     }
 }
+
+#[test]
+fn windows_file_commit_retries_only_temporary_access_errors_and_stops() {
+    use std::io::Error;
+    let mut errors = [5, 32, 33].into_iter();
+    let mut waits = Vec::new();
+    super::retry_file_commit(
+        || errors.next().map_or(Ok(()), |code| Err(Error::from_raw_os_error(code))),
+        |delay| waits.push(delay.as_millis()),
+    )
+    .unwrap();
+    assert_eq!(waits, [2, 8, 32]);
+
+    let mut calls = 0;
+    let error = super::retry_file_commit(
+        || {
+            calls += 1;
+            Err(Error::from_raw_os_error(5))
+        },
+        |_| {},
+    )
+    .unwrap_err();
+    assert_eq!(calls, 8);
+    assert_eq!(error.raw_os_error(), Some(5));
+
+    // ERROR_ALREADY_EXISTS must immediately preserve the no-overwrite decision.
+    let exists = super::retry_file_commit(|| Err(Error::from_raw_os_error(183)), |_| panic!("unexpected retry"));
+    assert_eq!(exists.unwrap_err().raw_os_error(), Some(183));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_new_export_moves_the_stage_and_refuses_a_late_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let stage = dir.path().join("stage");
+    let path = dir.path().join("mix.wav");
+    std::fs::write(&stage, b"first").unwrap();
+    super::link_in_place(&stage, &path).unwrap();
+    assert!(!stage.try_exists().unwrap());
+    std::fs::write(&stage, b"second").unwrap();
+    let error = super::link_in_place(&stage, &path).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&path).unwrap(), b"first");
+    assert_eq!(std::fs::read(&stage).unwrap(), b"second");
+    super::rename_over(&stage, &path).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"second");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_export_can_publish_a_stage_longer_than_max_path() {
+    use std::os::windows::ffi::OsStrExt;
+    let root = tempfile::tempdir().unwrap();
+    let mut dir = root.path().to_path_buf();
+    while dir.as_os_str().encode_wide().count() < 240 {
+        dir.push("audio");
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["mix.wav", "a-longer-destination-for-the-export.wav"] {
+        let path = dir.join(name);
+        let stage = super::staged(&path).unwrap();
+        assert!(stage.as_os_str().encode_wide().count() >= 260);
+        std::fs::write(&stage, b"mix").unwrap();
+        super::link_in_place(&stage, &path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"mix");
+        assert!(!stage.try_exists().unwrap());
+    }
+}

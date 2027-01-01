@@ -21,6 +21,9 @@ flacenc = { version = "0.5", default-features = false }
 vorbis_rs = { version = "0.5", default-features = false }
 symphonia = { version = "0.6", default-features = false, features = ["wav", "aiff", "pcm", "flac", "mp3", "ogg", "vorbis", "isomp4", "aac", "alac"] }  # MPL-2.0
 
+[target.'cfg(windows)'.dependencies]
+tempfile = "3.27" # MIT OR Apache-2.0: no-replace move of a staged audio file
+
 [dev-dependencies]
 suhina-device-compressor.workspace = true
 suhina-device-limiter.workspace = true

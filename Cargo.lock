@@ -6781,6 +6781,7 @@ dependencies = [
  "suhina-model",
  "suhina-mp3",
  "symphonia",
+ "tempfile",
  "vorbis_rs",
 ]
 
