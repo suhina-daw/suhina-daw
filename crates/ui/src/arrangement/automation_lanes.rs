@@ -639,6 +639,11 @@ impl Params {
                         let Some(info) = suhina_device_registry::info(id) else { continue };
                         for spec in info.params.iter() {
                             let lane = lane_of(&device.automation, &spec.id);
+                            // A refused parameter gets no lane; keep a legacy lane visible so it
+                            // can still be turned off, removed or cleared.
+                            if !spec.automatable && lane.is_none() {
+                                continue;
+                            }
                             params.push(Param {
                                 key: LaneKey { device: Some(index), param: spec.id.to_string() },
                                 name: spec.name.to_string(),

@@ -3,7 +3,7 @@ description: Device groups - several devices on a track as one unit, with parall
 read_when: device group, group effects, group devices, parallel processing, parallel chain, branch, macro, macro control, mix, dry/wet, group preset, nested devices, layering instruments
 type: spec
 status: current
-last_verified: 2026-12-28
+last_verified: 2026-12-31
 covers:
   - crates/model/src/lib.rs
   - crates/model/src/groups.rs
@@ -145,8 +145,12 @@ A drum kit also has a pad mixer, shared effect returns and post-fader pad sends,
 processing, outgoing notes, replacement sample audition and opt-in controller/MIDI follow; those
 are specified in [drum kit](drum-kit.md).
 The model fields, commands, panel and file shape are in [drum kit](drum-kit.md); an ordinary
-group's branches have the full key and velocity range and no choke, so nothing changes for a
-device group that is not a kit.
+group's branches keep the full key and velocity range and default to no choke group, so nothing
+changes for a device group whose instruments declare no choke group. An instrument that declares
+a choke group (`Device::choke_group`, such as Drum Synth's Hi-hat) joins that group in a branch
+whose own choke group is 0, in an ordinary group as in a kit, so a note-on playing one branch
+cuts the other branches of the group. A nested drum kit is one instrument and keeps its pads'
+choke groups inside it: it supplies no choke group to the branch that holds it.
 
 ### Nesting
 

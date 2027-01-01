@@ -4,9 +4,9 @@
 agent-dialog suhina-meadow d4e79f695c745066
 arrangement suhina-meadow 968c8727143da17d
 arrangement-scrolled suhina-meadow 1dceab0da0ac5441
-browser suhina-meadow 80eb16c32c3e5dc0
+browser suhina-meadow f466f615ca49ba38
 browser-plug-ins suhina-meadow 3a116af1b0ffb69f
-browser-search suhina-meadow 76bd4f595cbe35e2
+browser-search suhina-meadow 7dd722df03daa3e4
 clip-audio suhina-meadow 4237972cfaa5aa36
 clip-midi suhina-meadow 7b98c6b92aee141b
 color-menu-saved suhina-meadow 65c5f25beb856350
@@ -18,8 +18,9 @@ count-in-menu suhina-meadow 95cbef8f481c8621
 cpu suhina-meadow 024605a93940b114
 detail-beside suhina-meadow 40c6d1afbb9eb1a5
 device-group suhina-meadow 4f307a5b024cc837
-devices suhina-meadow 7320260af2044c13
+devices suhina-meadow 39dbd95daf493492
 empty-space-menu suhina-meadow 7f8916bec00ae483
+expanded-bus-compressor suhina-meadow 6fc0ac5f1fa5c4c1
 expanded-cello suhina-meadow 01f8a14afcb9e34f
 expanded-delay suhina-meadow bd7753df50048e78
 expanded-double-bass suhina-meadow fcbd2d994bfc7b92
@@ -37,6 +38,7 @@ expanded-viola suhina-meadow 862be2172a4635de
 expanded-violin suhina-meadow 177a0aabfa507547
 export-dialog suhina-meadow e283a7263cdf8f62
 grid-menu suhina-meadow ece660f93f583bce
+instrument-drum-synth suhina-meadow aa9c5fc893d33c92
 instrument-instrument suhina-meadow 97c0e5612809601d
 instrument-sampler suhina-meadow d67f5ad635c73e1c
 launcher suhina-meadow 0562df6bd9815611
@@ -50,7 +52,7 @@ new-theme-dialog suhina-meadow 55f39647b3434e51
 piano-roll suhina-meadow 3d86e026311dc166
 project-dialog suhina-meadow 244b71f933d3b570
 quantize-menu suhina-meadow f08171bfd56e9f0c
-quick-add suhina-meadow 7c32b54f963cf4f9
+quick-add suhina-meadow 68c0fdcfa447ede4
 sample-map suhina-meadow 5e346cb8d8f353b6
 save-dialog suhina-meadow e123d69535ecc41e
 settings suhina-meadow 8f3d092acd7d66c3

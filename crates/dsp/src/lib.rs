@@ -20,8 +20,9 @@
 //! low-latency one (IIR half-band), first-order filters and shelves, a state-variable filter with
 //! every second-order response, delay lines with linear and cubic interpolation and a Schroeder
 //! allpass, a trim delay that moves smoothly while running, a windowed-sinc polyphase resampler and
-//! IR convolution (uniform-partitioned, `fft-convolver`) with its `Ir`. Real-time safe, panic-free
-//! on any input.
+//! IR convolution (uniform-partitioned, `fft-convolver`) with its `Ir`, and drum building blocks
+//! (a swept sine oscillator, deterministic noise, an inharmonic square bank and decay and burst
+//! envelopes). Real-time safe, panic-free on any input.
 
 pub mod analyser;
 pub mod band_dynamics;
@@ -32,6 +33,7 @@ pub mod convolver;
 pub mod crossover;
 pub mod dc;
 pub mod delay;
+pub mod drum;
 pub mod emphasis;
 pub mod envelope;
 pub mod first_order;
@@ -69,7 +71,7 @@ pub use first_order::{FirstOrder, FirstOrderCoefficients};
 pub use follower::AttackRelease;
 pub use iir_oversample::{IirOversampler2x, IirOversampler4x};
 pub use multimode::{Circuit, Multimode, MultimodeSettings, Response};
-pub use oversample::Oversampler2x;
+pub use oversample::{Oversampler2x, StereoOversampler2x};
 pub use resampler::{HALF_TAPS as RESAMPLER_HALF_TAPS, Resampler};
 pub use smooth::{Glide, OnePole, Smoother, time_constant};
 pub use spectral_dynamics::SpectralDynamics;
@@ -93,9 +95,9 @@ pub(crate) fn usable_sample_rate(sample_rate: f64) -> f64 {
 }
 
 /// Highest rate filter coefficients are designed for: Suhina's devices run up to 384 kHz, and
-/// above that f64 cookbook terms like `1 - cos(w0)` cancel to zero. A higher finite rate uses
-/// the same 48 kHz fallback as an unusable one.
-pub(crate) const MAX_FILTER_SAMPLE_RATE: f64 = 384_000.0;
+/// oversampled stages up to twice that; above 768 kHz f64 cookbook terms like `1 - cos(w0)` lose
+/// too much precision. A higher finite rate uses the same 48 kHz fallback as an unusable one.
+pub(crate) const MAX_FILTER_SAMPLE_RATE: f64 = 768_000.0;
 
 /// A sample rate a filter formula can still resolve, or 48 kHz when the rate is unusable or
 /// above [`MAX_FILTER_SAMPLE_RATE`].

@@ -45,11 +45,18 @@ impl IPluginFactoryTrait for Factory {
         for &info in &self.devices {
             let instance = if cid == class_id(&info.id, false) {
                 let Ok(parameters) = Parameters::new(info) else { return kResultFalse };
-                ComWrapper::new(Component { parameters, runtime: RefCell::new(None), latency: AtomicU32::new(0) })
-                    .to_com_ptr::<FUnknown>()
+                ComWrapper::new(Component {
+                    parameters,
+                    runtime: RefCell::new(None),
+                    latency: AtomicU32::new(0),
+                    peer: AtomicPtr::new(std::ptr::null_mut()),
+                    peers: Mutex::new(Vec::new()),
+                    latency_message: latency_message(),
+                })
+                .to_com_ptr::<FUnknown>()
             } else if cid == class_id(&info.id, true) {
                 let Ok(parameters) = Parameters::new(info) else { return kResultFalse };
-                ComWrapper::new(Controller { parameters }).to_com_ptr::<FUnknown>()
+                ComWrapper::new(Controller { parameters, handler: HandlerLink::new() }).to_com_ptr::<FUnknown>()
             } else {
                 continue;
             };

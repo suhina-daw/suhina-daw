@@ -555,13 +555,15 @@ fn search_field(ui: &mut Ui, rect: Rect, state: &mut BrowserState, key: &str, ou
     // field had the keyboard is remembered from the frame before.
     let focused = ui.ctx().memory(|m| m.has_focus(id)) || state.search_focused;
     if focused {
-        // The list's keys, taken before the field sees them.
+        // The list's keys, taken before the field sees them. Escape belongs to a drag under way,
+        // so the field leaves it alone then.
+        let dragging = state.drag.is_some();
         let (down, up, enter, escape) = ui.input_mut(|i| {
             (
                 i.consume_key(Modifiers::NONE, Key::ArrowDown),
                 i.consume_key(Modifiers::NONE, Key::ArrowUp),
                 i.consume_key(Modifiers::NONE, Key::Enter),
-                i.consume_key(Modifiers::NONE, Key::Escape),
+                !dragging && i.consume_key(Modifiers::NONE, Key::Escape),
             )
         });
         if down || up {

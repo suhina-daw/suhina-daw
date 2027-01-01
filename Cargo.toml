@@ -57,6 +57,7 @@ suhina-device-saturator = { path = "devices/saturator" }
 suhina-device-drum-enhancer = { path = "devices/drum-enhancer" }
 suhina-device-fm-synth = { path = "devices/fm-synth" }
 suhina-device-compressor = { path = "devices/compressor" }
+suhina-device-bus-compressor = { path = "devices/bus-compressor" }
 suhina-device-multiband = { path = "devices/multiband" }
 suhina-device-limiter = { path = "devices/limiter" }
 suhina-device-nam-amp-modeler = { path = "devices/nam-amp-modeler" }
@@ -67,6 +68,7 @@ suhina-device-pitch = { path = "devices/pitch" }
 suhina-device-sampler = { path = "devices/sampler" }
 suhina-device-instrument = { path = "devices/instrument" }
 suhina-device-subtractive = { path = "devices/subtractive" }
+suhina-device-drum-synth = { path = "devices/drum-synth" }
 suhina-device-violin = { path = "devices/violin" }
 suhina-device-cello = { path = "devices/cello" }
 suhina-device-viola = { path = "devices/viola" }

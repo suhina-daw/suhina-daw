@@ -4294,6 +4294,22 @@ fn a_typed_number_is_read_in_the_unit_its_value_shows_in() {
     assert_eq!(typed_in_shown_unit(440.0, TextFormat::Frequency, 1000.0), 440.0);
 }
 
+/// The Bus Compressor's compact Dry/Wet readout carries its percentage format, so typing 50 sets
+/// 50 % rather than clamping to 100 % as a raw value.
+#[test]
+fn bus_compressor_dry_wet_takes_a_typed_percentage() {
+    let panel = suhina_device_registry::panel("bus-compressor").expect("bus compressor panel");
+    let parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let values = Values::new(&parameters);
+    let canvas = panel.ui.as_ref().expect("the compact panel");
+    let control = canvas.controls.iter().find(|c| c.id == "mix").expect("Dry/Wet control");
+    let parameter = parameters.iter().find(|p| p.id == "mix").expect("Dry/Wet parameter");
+    let drawings = control.drawings_with_palette(&widget_palette());
+    let format = shown_format(control, &drawings, parameter, canvas, &values);
+    assert_eq!(format, suhina_device_sdk::ui::TextFormat::Percent);
+    assert_eq!(typed_in_shown_unit(50.0, format, parameter.value), 0.5);
+}
+
 /// The EQ's canvas follows its room: given a taller place it grows to it (its display with it),
 /// and a shorter one keeps its own height and scrolls (#1745).
 #[test]
@@ -6464,11 +6480,98 @@ fn the_double_basses_dial_captions_fit_without_shrinking() {
     dial_captions_fit("double-bass");
 }
 
+#[test]
+fn the_drum_synths_dial_captions_fit_without_shrinking() {
+    dial_captions_fit("drum-synth");
+}
+
+/// A drop-down bound to a parameter inside a group with macros (Drum Synth's Choke Group in a
+/// Drum Kit): a left-click opens its own list, while the right-click Map to macro menu keeps
+/// its popup apart, so neither menu closes or draws over the other.
+#[test]
+fn a_macro_mappable_menu_opens_on_left_click_and_maps_on_right_click() {
+    use crate::detail::macro_map::{MacroTargets, publish};
+    use egui_kittest::kittest::Queryable;
+    let panel = suhina_device_registry::panel("drum-synth").unwrap();
+    let mut parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    parameters.iter_mut().find(|p| p.id == "voice").unwrap().value = 2.;
+    let canvas = panel.ui.clone().unwrap();
+    let preview = canvas.clone();
+    let params = parameters.clone();
+    let size = Vec2::new(1000.0, 300.0);
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 0]);
+    let targets = MacroTargets {
+        group: Some((serde_json::json!(0), "0/0".into(), (1..=8).map(|n| format!("Macro {n}")).collect())),
+        mapped: vec![],
+    };
+    let mut harness = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(size).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            crate::kit::theme::install(ui.ctx());
+            publish(ui.ctx(), TrackId(1), &at, &targets);
+            show(
+                ui,
+                Rect::from_min_size(Pos2::new(0.0, 20.0), Vec2::new(canvas.size[0], canvas.size[1])),
+                &preview,
+                &crate::detail::device_widgets::PanelState::none(),
+                &params,
+                TrackId(1),
+                &at,
+                actions,
+            );
+        },
+        Vec::new(),
+    );
+    harness.run_steps(2);
+    harness.get_by_label("Choke Group").click();
+    harness.run();
+    let mut previous = None;
+    for choice in ["Off", "1", "2", "3", "4"] {
+        let rect = harness.get_by_label(choice).rect();
+        assert!(rect.right() <= size.x && rect.bottom() <= size.y, "{choice} is listed on screen: {rect:?}");
+        if let Some(previous) = previous {
+            assert!(rect.top() >= previous, "{choice} is listed under the row above: {rect:?}");
+        }
+        previous = Some(rect.bottom());
+    }
+    assert!(harness.state().is_empty(), "opening the list edits nothing");
+    harness.get_by_label("2").click();
+    harness.run();
+    let set: Vec<_> = harness.state().iter().filter(|action| action.id == "device.setParam").collect();
+    assert_eq!(set.len(), 1, "{:?}", harness.state());
+    assert_eq!(set[0].params["param"], "hihat_choke");
+    assert_eq!(set[0].params["value"], 2.0);
+    assert_eq!(set[0].params["gesture"], "hihat_choke_menu");
+
+    // A right-click offers the group's macro mapping instead, in a popup of its own.
+    harness.state_mut().clear();
+    harness.get_by_label("Choke Group").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Map to macro").is_some());
+    assert!(harness.query_by_label("Off").is_none(), "the choices do not share the context menu's popup");
+    harness.get_by_label("Map to macro").hover();
+    harness.run();
+    harness.get_by_label("Macro 2").click();
+    harness.run();
+    let map: Vec<_> = harness.state().iter().filter(|action| action.id == "macro.map").collect();
+    assert_eq!(map.len(), 1, "{:?}", harness.state());
+    assert_eq!(map[0].params["track"], 1);
+    assert_eq!(map[0].params["device"], 0);
+    assert_eq!(map[0].params["macro"], 2);
+    assert_eq!(map[0].params["target"], "0/0");
+    assert_eq!(map[0].params["param"], "hihat_choke");
+}
+
 fn dial_captions_fit(id: &str) {
     let panel = suhina_device_registry::panel(id).unwrap();
     let parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
-    for (canvas_name, canvas) in [("compact", panel.ui.clone().unwrap()), ("expanded", panel.expanded.clone().unwrap())]
-    {
+    let mut canvases: Vec<(&str, std::sync::Arc<DeviceUi>)> = Vec::new();
+    if let Some(compact) = panel.ui.clone() {
+        canvases.push(("compact", compact));
+    }
+    if let Some(expanded) = panel.expanded.clone() {
+        canvases.push(("expanded", expanded));
+    }
+    for (canvas_name, canvas) in canvases {
         let preview = canvas.clone();
         let params = parameters.clone();
         let size = Vec2::new(canvas.size[0], canvas.size[1]);

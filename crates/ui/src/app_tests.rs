@@ -915,6 +915,48 @@ fn a_system_file_drop_uses_the_desktop_pointer_after_the_hover_files_are_cleared
 }
 
 #[test]
+fn a_map_sample_drag_gives_the_pointer_for_the_pad_highlight() {
+    use crate::interaction::drop::{BrowserItem, ItemKind};
+    let item =
+        BrowserItem { key: "/samples/kick.wav".into(), name: "kick.wav".into(), kind: ItemKind::Sample, plugin: false };
+    let mut app = App::new();
+    app.browser.drag = Some(vec![item.clone()]);
+    app.map_window.drag = Some(RemoteDrag { screen: Some(Pos2::new(2020.0, 400.0)), ..RemoteDrag::default() });
+    let main = Rect::from_min_size(Pos2::new(1920.0, 100.0), Vec2::new(1280.0, 800.0));
+    let pointer = |app: &App, system: Option<&(Vec<BrowserItem>, bool)>, over_editor: bool| {
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        if let Some(info) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+            info.inner_rect = Some(main);
+        }
+        let mut found = None;
+        let mut output = ctx.run_ui(input, |ui| found = app.sample_drop_pointer(ui, over_editor, system));
+        output.textures_delta.clear();
+        found
+    };
+    assert_eq!(
+        pointer(&app, None, false),
+        Some(Pos2::new(100.0, 300.0)),
+        "the map window's pointer moves onto the main window"
+    );
+    assert_eq!(pointer(&app, None, true), None, "over a plug-in editor no pad is outlined");
+    app.map_window.drag =
+        Some(RemoteDrag { screen: Some(Pos2::new(2020.0, 400.0)), released: true, ..RemoteDrag::default() });
+    assert_eq!(pointer(&app, None, false), None, "releasing clears the outline");
+    app.map_window.drag =
+        Some(RemoteDrag { screen: Some(Pos2::new(2020.0, 400.0)), escape: true, ..RemoteDrag::default() });
+    assert_eq!(pointer(&app, None, false), None, "cancelling clears the outline");
+    app.map_window.drag = Some(RemoteDrag { screen: Some(Pos2::new(2020.0, 400.0)), ..RemoteDrag::default() });
+    app.browser.drag = Some(vec![BrowserItem {
+        key: "device:utility".into(),
+        name: "Utility".into(),
+        kind: ItemKind::Effect,
+        plugin: false,
+    }]);
+    assert_eq!(pointer(&app, None, false), None, "a device drag is not a sample drop");
+}
+
+#[test]
 fn a_kit_preset_drop_decodes_its_samples_on_the_drop_worker() {
     let dir = std::env::temp_dir().join(format!("suhina-ui-kit-preset-drop-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -1165,6 +1207,97 @@ fn a_pads_sampler_publishes_its_waveform_source_at_its_nested_path() {
         );
     });
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_pads_sampler_publishes_its_read_heads_at_its_nested_path() {
+    let path = std::env::temp_dir().join(format!("suhina-pad-heads-ui-{}.wav", std::process::id()));
+    let mut writer = hound::WavWriter::create(
+        &path,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for i in 0..9_600 {
+        writer.write_sample(((i as f32 * 0.04).sin() * 8000.0) as i16).unwrap();
+    }
+    writer.finalize().unwrap();
+    let mut session = Session::new(suhina_session::blank_project());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    session
+        .execute("pad.loadSample", &json!({ "track": 1, "device": 0, "pad": 36, "path": path.display().to_string() }))
+        .unwrap();
+    let mut renderer =
+        suhina_engine::Renderer::stopped(session.project(), session.audio(), 48_000, suhina_session::devices())
+            .unwrap();
+    session.attach_player(suhina_session::Player::new(renderer.controller(), None));
+    session.execute("preview.noteOn", &json!({ "track": 1, "key": 36, "velocity": 100, "length": 0.5 })).unwrap();
+    renderer.process(&mut [0.0f32; 512 * 2]);
+    assert!(
+        session
+            .player()
+            .unwrap()
+            .meter_monitor()
+            .sample_positions_at(TrackId(1), &[0, 36, 0])
+            .into_iter()
+            .flatten()
+            .next()
+            .is_some()
+    );
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.view.selected = Some(TrackId(1));
+    app.detail_open = true;
+    app.detail_showing = detail_view::Showing::Devices;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run_steps(4);
+    let pad_id = crate::detail::device_canvas::sample_source_id_at(TrackId(1), &[0, 36, 0]);
+    let shown =
+        harness.ctx.data(|data| data.get_temp::<[Option<f32>; 32]>(pad_id.with("position"))).unwrap_or([None; 32]);
+    let first = shown.iter().flatten().next().expect("the open pad's Sampler shows its own read heads");
+    assert!(
+        shown.iter().flatten().all(|position| (0.0..=1.0).contains(position)),
+        "the read heads are normalized sample positions"
+    );
+    let other_id = crate::detail::device_canvas::sample_source_id_at(TrackId(1), &[0, 38, 0]);
+    let other =
+        harness.ctx.data(|data| data.get_temp::<[Option<f32>; 32]>(other_id.with("position"))).unwrap_or([None; 32]);
+    assert_eq!(other, [None; 32], "the other pad's Sampler shows none");
+    let monitor = harness.state().session().unwrap().player().unwrap().meter_monitor();
+    assert_eq!(shown, monitor.sample_positions_at(TrackId(1), &[0, 36, 0]), "the panel reads the full path's heads");
+    // A block later the shown head has moved, and the other pad's stays absent.
+    renderer.process(&mut [0.0f32; 512 * 2]);
+    harness.run_steps(2);
+    let moved =
+        harness.ctx.data(|data| data.get_temp::<[Option<f32>; 32]>(pad_id.with("position"))).unwrap_or([None; 32]);
+    let later = moved.iter().flatten().next().expect("the head stays shown while the sample plays");
+    assert!(later > first, "the shown playhead moves: {first} -> {later}");
+    let other =
+        harness.ctx.data(|data| data.get_temp::<[Option<f32>; 32]>(other_id.with("position"))).unwrap_or([None; 32]);
+    assert_eq!(other, [None; 32], "the other pad's Sampler still shows none");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_busy_sample_position_publication_keeps_the_last_coherent_read_heads() {
+    let ctx = egui::Context::default();
+    let id = egui::Id::unique("test-sample-panel");
+    let mut heads = [None; 32];
+    heads[0] = Some(0.4);
+    detail_area::store_sample_positions(&ctx, id, suhina_engine::SamplePositions::Positions(heads));
+    detail_area::store_sample_positions(&ctx, id, suhina_engine::SamplePositions::Busy);
+    let kept = ctx.data(|d| d.get_temp::<[Option<f32>; 32]>(id.with("position")));
+    assert_eq!(kept, Some(heads), "a busy publication leaves the last coherent display in place");
+    detail_area::store_sample_positions(&ctx, id, suhina_engine::SamplePositions::Absent);
+    let cleared = ctx.data(|d| d.get_temp::<[Option<f32>; 32]>(id.with("position")));
+    assert_eq!(cleared, Some([None; 32]));
 }
 
 #[test]
@@ -4407,7 +4540,7 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     assert!(group.branches[80].sends[0] > 0.0, "dragging right raises the send: {:?}", group.branches[80].sends);
     // Selecting an empty pad at the top does not switch on Show empty pads; its own strip is
     // still listed because a selected pad is included by default.
-    let empty_pad = format!("Pad 82 {} (Drop a sample)", crate::interaction::key_name::key_name(81));
+    let empty_pad = format!("Pad 82 {}", crate::interaction::key_name::key_name(81));
     harness.get_by_label(&empty_pad).click();
     harness.run();
     assert!(harness.query_by_label("Show empty pads in the mixer").is_some());
@@ -4451,11 +4584,11 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     assert_eq!(picked, Some(127));
     let scroll = harness.ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("drum-scroll", 1, &at))));
     assert_eq!(scroll, Some(28), "editing a mixer row reveals its bank");
-    assert!(harness.query_by_label("Pad 128 G8 (Drop a sample)").is_some(), "the grid shows bank 8");
+    assert!(harness.query_by_label("Pad 128 G8").is_some(), "the grid shows bank 8");
     assert_eq!(mixer_start(&harness.ctx), mixer_before, "dragging a mixer control leaves its scroll alone");
     harness.get_by_label("Mute pad 128").click();
     harness.run();
-    assert!(harness.query_by_label("Pad 128 G8 (Drop a sample)").is_some(), "the grid stays on bank 8");
+    assert!(harness.query_by_label("Pad 128 G8").is_some(), "the grid stays on bank 8");
     let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
     assert!(group.branches[127].mute);
     assert!(group.branches[127].sends[0] > 0.25, "dragging right raises pad 128's send");
@@ -4478,7 +4611,7 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     assert_eq!(mixer_start(&harness.ctx), Some(0), "manual scrolling moves the mixer off the selected pad");
     harness.run();
     assert_eq!(mixer_start(&harness.ctx), Some(0), "an unchanged selection does not pull the mixer back");
-    harness.get_by_label("Pad 128 G8 (Drop a sample)").click();
+    harness.get_by_label("Pad 128 G8").click();
     harness.run();
     assert_eq!(mixer_start(&harness.ctx), Some(124), "selecting a top pad reveals its mixer strip");
     assert!(harness.query_by_label("Mix pad 128 Pad 128").is_some());
@@ -4539,7 +4672,7 @@ fn midi_follow_selects_reveals_and_never_steals_from_preview_or_playback() {
     let branch = |ctx: &egui::Context| ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("group-branch", 1, &at))));
     let row = |ctx: &egui::Context| ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("drum-scroll", 1, &at))));
     // Click Pad 1 so the selection is known, then turn follow off: a note changes nothing.
-    harness.get_by_label("Pad 1 C-2 (Drop a sample)").click();
+    harness.get_by_label("Pad 1 C-2").click();
     harness.run();
     assert_eq!(branch(&ctx), Some(0));
     let mut off = harness.state().settings().clone();
@@ -4844,6 +4977,7 @@ fn option_dragging_a_pad_layers_it_and_clear_pad_menu_clears_it() {
     harness.run();
     let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
     assert!(group.branches[2].devices.is_empty(), "Clear pad removes the chain in one step");
+    assert!(harness.query_all_by_label_contains("(Empty)").next().is_none(), "a cleared pad carries no Empty text");
 }
 
 /// Clicks a menu slider's rail at `along` (0 to 1) and runs the frame.
@@ -4996,7 +5130,7 @@ fn dragging_a_pad_in_the_grid_moves_its_chain_one_undo_step() {
     harness.get_by_label("Track Drums").click();
     harness.run();
     let from = harness.get_by_label("Pad 1 C-2 (FM Synth)").rect().center();
-    let to = harness.get_by_label("Pad 2 C#-2 (Drop a sample)").rect().center();
+    let to = harness.get_by_label("Pad 2 C#-2").rect().center();
     harness.hover_at(from);
     harness.run();
     harness.drag_at(from);
@@ -5011,6 +5145,11 @@ fn dragging_a_pad_in_the_grid_moves_its_chain_one_undo_step() {
     assert!(group.branches[0].devices.is_empty(), "the source pad is emptied");
     assert_eq!(group.branches[1].devices[0].name, "FM Synth");
     assert_eq!(group.branches[1].key_low, 1, "the moved chain plays the destination key");
+    assert!(harness.query_by_label("Pad 1 C-2").is_some(), "the emptied source pad shows only its number and note");
+    assert!(
+        harness.query_all_by_label_contains("(Empty)").next().is_none(),
+        "an emptied source pad carries no Empty text"
+    );
     // One undo step puts the pad back where it was.
     harness.state_mut().run(&Action::new("edit.undo", json!({})));
     harness.run();
@@ -5045,7 +5184,7 @@ fn dragging_a_pad_switches_banks_and_drops_there() {
     harness.run();
     harness.hover_at(bank);
     harness.run();
-    let to = harness.get_by_label("Pad 17 E-1 (Drop a sample)").rect().center();
+    let to = harness.get_by_label("Pad 17 E-1").rect().center();
     harness.hover_at(to);
     harness.run();
     harness.drop_at(to);

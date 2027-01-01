@@ -3,7 +3,7 @@ description: The MCP server for agents: tools, file roots, errors and how to run
 read_when: MCP, agents, attach, mcp --attach, agents in the app, live agent edits, allow agent, audio output, MIDI input, arm, record, recording, count-in, audio device, buffer size, ASIO, project_open, command_run, file roots, rmcp, suhina-cli mcp, several projects, project id, plug-in commands, device commands, library commands, add samples, track.add, clip.addFiles, preview, preview.noteOn, preview.noteOff, note.split, mute a note, note.setMuted, note.humanize, note.fitToScale, note.invert, note.reverse, note.legato, note.stretch, note.randomizeVelocity, note.rampVelocity, MIDI tools, note.setVelocityRange, velocity range, note.join, note.fitToTime, clip.crop, clip.setOrigin
 type: system
 status: current
-last_verified: 2026-12-28
+last_verified: 2026-12-31
 covers:
   - crates/automation/src/server/knowledge.rs
   - crates/automation/src/server.rs
@@ -473,7 +473,8 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
 - **Drum kits.** `device.addDrumKit {track, position?, name?}` adds a drum kit: a device group
   (`drum_kit: true`) with 128 pads, one for each MIDI key from 0 up in eight banks of sixteen,
   each a branch holding a Sampler at its note ([spec](spec/drum-kit.md)). `pad.setNote {track, device, pad, key}` moves a pad's note and
-  `pad.setChoke {track, device, pad, choke}` puts it in choke group 1 … 16 (0 is off); a pad's
+  `pad.setChoke {track, device, pad, choke}` sets its own choke group 1 … 16 (0 clears the pad's
+  own group; its instrument's declared group still applies); a pad's
   `branch.rename`, `branch.setVolume`, `branch.setPan`, `branch.setMute` and `branch.setSolo` work
   as for any branch. `track.devices` lists the kit's `branches` with `key_low`, `key_high`,
   `velocity_low`, `velocity_high` and `choke`. A Sampler's sample is loaded with

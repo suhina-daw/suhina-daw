@@ -3,7 +3,7 @@ description: How a device stored in a Live Set is brought into Suhina: the three
 read_when: device import, importing devices, importing MIDI effects, device mapping, placeholder device, Operator, Live device to Suhina device, which device imports into what, golden renders of imported sets
 type: spec
 status: current
-last_verified: 2026-12-31
+last_verified: 2027-01-01
 covers:
   - crates/als/src/devices.rs
 ---
@@ -80,7 +80,7 @@ comes in as it (otherwise as a placeholder):
 | Overdrive | overdrive | own, oversampled | DSP done; import planned |
 | Compressor | compressor: stereo-linked, soft knee, side-chain high-pass, dry/wet | own | DSP done; import planned |
 | Drum Buss | drum enhancer ([spec](drum-enhancer.md)) | own, no oversampling | DSP done; import done |
-| Glue Compressor | bus compressor | own, Airwindows (MIT) for reference | planned |
+| Glue Compressor | bus compressor ([spec](bus-compressor.md)) | own | DSP done; import done; external side-chain routing is warned and ignored |
 | Limiter | limiter: brickwall, 1.5 ms lookahead | own | DSP done; import planned |
 | Multiband Dynamics | multiband: three bands, above and below stages ([spec](multiband.md)) | own crossovers and level followers | done; side-chain planned |
 | Delay | delay ([spec](delay.md)) | own delay lines | DSP done; import done |
@@ -97,10 +97,14 @@ comes in as it (otherwise as a placeholder):
 | Simpler, Sampler | sampler ([spec](sampler.md)) | own | DSP done; import done for Simpler and a Sampler with one sample ([`als-format.md`](als-format.md) › Simpler and Sampler); several samples wait for zones (#739) |
 | Audio Effect Rack, Instrument Rack | device group ([spec](device-groups.md)) | | import done: chains as branches with volume, pan, mute and solo, their devices read like a track's, macro names and positions ([`als-format.md`](als-format.md) › Audio Effect Rack and Instrument Rack); macro mappings and an Instrument Rack's key and velocity zones not yet |
 | Drum Rack | drum kit ([spec](drum-kit.md)) | own | device done (#392); the mapping is #101 |
+| DS Kick, DS Snare, DS HH, DS Clap, DS Tom, DS Cymbal (Max for Live) | drum synth ([spec](drum-synth.md)), with Voice Kick, Snare, Hi-hat, Clap, Tom or Cymbal | own | DSP done; import waits for corpus series 8 and the Drum Rack import (#101) |
 | Collision, Tension, Electric | physical-modelling synth | Mutable Instruments Rings and Elements (MIT) | planned |
 
 ## Devices Suhina cannot run
 
-Max for Live devices are planned to come in as placeholders that keep their parameters, with the
-device's own files copied along with the project, so a set opened in Suhina and saved again still
-has them.
+Max for Live devices come in today as placeholders that keep only their type, name and on/off
+state. Keeping their parameters and copying the device's own files along with the project is
+planned, so a set opened in Suhina and saved again still has them. The six DS drum synths above
+will map to drum synth once corpus series 8 records how a set stores their parameters and the
+drum kit import (#101) places them on pads; the rest of the Max for Live family stays a
+placeholder unless a Suhina counterpart is decided.
