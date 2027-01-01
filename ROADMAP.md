@@ -85,6 +85,7 @@ exists in `devices/`, passes its tests and runs in track chains.
 | compressor: stereo-linked, soft knee, side-chain high-pass, dry/wet | own | done |
 | bus compressor: stereo-linked, stepped Ratio/Attack/Release with Auto, Range, soft clip, Dry/Wet, side-chain key and EQ, 2× oversampling ([spec](docs/spec/bus-compressor.md)) | own | done |
 | limiter: brickwall, 1.5 ms lookahead | own | done |
+| Chroma: saturation-forward limiter with Loudness drive, tilt Color, oversampled Saturation, 2.5 ms lookahead, grain-cloud Halo and Freeze ([spec](docs/spec/chroma.md)) | own (`dsp` filters, oversampler and smoothing) | done |
 | NAM Amp Modeler: a `.nam` capture through the pure-Rust `nam-rs` inference (MIT), with trims, its own EQ, HQ for the A2 width dial, a trim delay | nam-rs (MIT) | done |
 | NAM Cab Loader: a `.wav` impulse response through uniform-partitioned FFT convolution, with a phase invert, a high pass, tone cuts, a trim delay and a volume | fft-convolver (MIT) under `dsp` | done |
 | pitch, a MIDI effect: transposes by semitones or scale degrees, Block, Fold or Limit to a key window | own | done; step buttons planned |

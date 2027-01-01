@@ -60,6 +60,7 @@ suhina-device-compressor = { path = "devices/compressor" }
 suhina-device-bus-compressor = { path = "devices/bus-compressor" }
 suhina-device-multiband = { path = "devices/multiband" }
 suhina-device-limiter = { path = "devices/limiter" }
+suhina-device-chroma = { path = "devices/chroma" }
 suhina-device-nam-amp-modeler = { path = "devices/nam-amp-modeler" }
 suhina-device-nam-cab-loader = { path = "devices/nam-cab-loader" }
 suhina-device-delay = { path = "devices/delay" }

@@ -6403,6 +6403,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "suhina-device-chroma"
+version = "0.0.1"
+dependencies = [
+ "suhina-device-api",
+ "suhina-device-sdk",
+ "suhina-dsp",
+]
+
+[[package]]
 name = "suhina-device-compressor"
 version = "0.0.1"
 dependencies = [
@@ -6557,6 +6566,7 @@ dependencies = [
  "suhina-device-auto-pan",
  "suhina-device-bus-compressor",
  "suhina-device-cello",
+ "suhina-device-chroma",
  "suhina-device-compressor",
  "suhina-device-delay",
  "suhina-device-dj-eq",
