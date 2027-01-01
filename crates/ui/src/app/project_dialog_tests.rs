@@ -273,3 +273,26 @@ fn the_offer_of_a_backup_opens_shows_or_ignores_it() {
         assert_eq!(*harness.state(), Some(choice), "{label}");
     }
 }
+
+#[test]
+fn save_preview_keeps_the_destination_and_name() {
+    let folder = format!("{}Destination", "a very long folder/".repeat(12));
+    let prompt = SavePrompt {
+        template: false,
+        name: "Track".into(),
+        folder: folder.clone(),
+        focus: true,
+        collect: false,
+        format: SaveFormat::Suhina,
+        replace: None,
+    };
+    let mut h = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900., 600.)).build_ui_state(
+        |ui, prompt: &mut SavePrompt| {
+            show_save(ui, ui.max_rect(), prompt);
+        },
+        prompt,
+    );
+    h.run_steps(5);
+    assert_eq!(h.state().folder, folder);
+    assert!(h.output().shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("Destination") && t.galley.text().contains("Track") && t.galley.text().contains('\u{2026}') && t.galley.size().x <= SAVE_WIDTH)));
+}
