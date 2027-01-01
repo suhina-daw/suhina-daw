@@ -69,6 +69,7 @@ suhina-device-sampler = { path = "devices/sampler" }
 suhina-device-instrument = { path = "devices/instrument" }
 suhina-device-subtractive = { path = "devices/subtractive" }
 suhina-device-drum-synth = { path = "devices/drum-synth" }
+suhina-device-uni8 = { path = "devices/uni8" }
 suhina-device-violin = { path = "devices/violin" }
 suhina-device-cello = { path = "devices/cello" }
 suhina-device-viola = { path = "devices/viola" }

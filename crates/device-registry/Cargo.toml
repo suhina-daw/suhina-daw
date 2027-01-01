@@ -20,6 +20,7 @@ suhina-device-drum-enhancer.workspace = true
 suhina-device-fm-synth.workspace = true
 suhina-device-subtractive.workspace = true
 suhina-device-drum-synth.workspace = true
+suhina-device-uni8.workspace = true
 suhina-device-violin.workspace = true
 suhina-device-cello.workspace = true
 suhina-device-viola.workspace = true

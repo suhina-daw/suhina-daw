@@ -513,6 +513,7 @@ fn oscillator_mix_scope_validates_sources_noise_and_bounds() {
         choice("w2", &["Sine", "Triangle", "Saw"], 0.),
         Parameter::new("s1", "s1", (0., 1.), 0.5),
         Parameter::new("s2", "s2", (0., 1.), 0.5),
+        Parameter::new("pw1", "pw1", (0., 1.), 0.5),
         Parameter::new("g1", "g1", (-70.6, 6.), -9.),
         Parameter::new("g2", "g2", (-70.6, 6.), -9.),
         Parameter::new("gn", "gn", (-70.6, 6.), -18.),
@@ -522,14 +523,18 @@ fn oscillator_mix_scope_validates_sources_noise_and_bounds() {
         Parameter::new("oct1", "oct1", (-2., 3.), 0.),
         Parameter::new("oct2", "oct2", (-2., 3.), 0.),
         Parameter::new("det2", "det2", (-7., 7.), 0.07),
+        Parameter::new("cents2", "cents2", (-100., 100.), 0.),
     ];
     let source = |n: &str, with_pitch: bool| crate::ui::OscillatorMixSource {
         wave: format!("w{n}"),
         shape: (n == "1").then(|| format!("s{n}")),
+        pulse_width: (n == "1").then(|| "pw1".into()),
         gain: format!("g{n}"),
         enabled: Some(format!("on{n}")),
         octave: Some(format!("oct{n}")),
+        octave_offset: (n == "2").then_some(-1.0),
         detune: with_pitch.then(|| format!("det{n}")),
+        detune_cents: with_pitch.then(|| "cents2".into()),
     };
     let good = Widget::OscillatorMixScope {
         sources: vec![source("1", false), source("2", true)],
@@ -568,6 +573,22 @@ fn oscillator_mix_scope_validates_sources_noise_and_bounds() {
         },
         Widget::OscillatorMixScope {
             sources: vec![crate::ui::OscillatorMixSource { detune: Some("nope".into()), ..source("1", false) }],
+            noise: None,
+        },
+        Widget::OscillatorMixScope {
+            sources: vec![crate::ui::OscillatorMixSource { pulse_width: Some("nope".into()), ..source("1", false) }],
+            noise: None,
+        },
+        Widget::OscillatorMixScope {
+            sources: vec![crate::ui::OscillatorMixSource { detune_cents: Some("nope".into()), ..source("1", false) }],
+            noise: None,
+        },
+        Widget::OscillatorMixScope {
+            sources: vec![crate::ui::OscillatorMixSource { octave_offset: Some(7.0), ..source("1", false) }],
+            noise: None,
+        },
+        Widget::OscillatorMixScope {
+            sources: vec![crate::ui::OscillatorMixSource { octave_offset: Some(f64::NAN), ..source("1", false) }],
             noise: None,
         },
         Widget::OscillatorMixScope {

@@ -4490,18 +4490,24 @@ fn oscillator_mix_preview_sums_sources_respects_switches_and_noise() {
         OscillatorMixSource {
             wave: "osc1_wave".into(),
             shape: Some("osc1_shape".into()),
+            pulse_width: None,
             gain: "osc1_gain".into(),
             enabled: Some("osc1_on".into()),
             octave: Some("osc1_oct".into()),
+            octave_offset: None,
             detune: None,
+            detune_cents: None,
         },
         OscillatorMixSource {
             wave: "osc2_wave".into(),
             shape: None,
+            pulse_width: None,
             gain: "osc2_gain".into(),
             enabled: Some("osc2_on".into()),
             octave: Some("osc2_oct".into()),
+            octave_offset: None,
             detune: Some("osc2_detune".into()),
+            detune_cents: None,
         },
     ];
     let noise = NoiseMixSource { gain: "noise_gain".into(), enabled: Some("noise_on".into()) };
@@ -4540,6 +4546,148 @@ fn oscillator_mix_preview_sums_sources_respects_switches_and_noise() {
     let clipped = oscillator_mix_preview(&sources, Some(&noise), &hot, 8);
     assert!(clipped.iter().all(|v| v.abs() <= 1.0));
     assert!(clipped.iter().any(|v| (v.abs() - 1.0).abs() < 1e-9));
+}
+
+#[test]
+fn oscillator_mix_preview_uses_pulse_width_tuning_cents_and_fixed_octave_sources() {
+    let choice = |id: &str, options: &[&str], value: f64| {
+        let mut parameter = suhina_device_sdk::Parameter::new(id, id, (0., (options.len() - 1) as f64), value);
+        parameter.control = suhina_device_sdk::ParameterControl::Choice;
+        parameter.ui.options = options.iter().map(|s| (*s).to_string()).collect();
+        parameter
+    };
+    let continuous =
+        |id: &str, min: f64, max: f64, value: f64| suhina_device_sdk::Parameter::new(id, id, (min, max), value);
+
+    // A Pulse source with a direct 0..1 pulse width ignores shape and clamps to 5%..95%.
+    let params = [
+        choice("wave", &["Saw", "Pulse"], 1.0),
+        continuous("pulse_width", 0., 1., 0.5),
+        continuous("gain", -70.6, 6., 0.),
+    ];
+    let parameters: Vec<_> = params.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let pulse_source = OscillatorMixSource {
+        wave: "wave".into(),
+        shape: None,
+        pulse_width: Some("pulse_width".into()),
+        gain: "gain".into(),
+        enabled: None,
+        octave: None,
+        octave_offset: None,
+        detune: None,
+        detune_cents: None,
+    };
+    for (value, duty) in [(0.05, 0.05), (0.5, 0.5), (0.95, 0.95), (0.0, 0.05), (1.0, 0.95)] {
+        let mut set = parameters.clone();
+        set.iter_mut().find(|p| p.id == "pulse_width").unwrap().value = value;
+        let values = oscillator_mix_preview(std::slice::from_ref(&pulse_source), None, &set, 400);
+        let expected: Vec<f64> =
+            (0..=400).map(|i| suhina_dsp::oscillator::pulse(i as f64 / 400.0 * 2.0, duty, 0.0)).collect();
+        for (got, want) in values.iter().zip(&expected) {
+            assert!((got - want).abs() < 1e-9, "pulse width {value} (duty {duty}): {values:?} vs {expected:?}");
+        }
+        let high = values.iter().filter(|sample| **sample > 0.0).count() as f64 / values.len() as f64;
+        assert!((high - duty).abs() < 0.02, "pulse width {value} draws {duty} duty, got {high}");
+    }
+
+    // Coarse semitones and fine cents move a second source against the first source's pitch.
+    let params = [
+        choice("ref_wave", &["Sine", "Saw"], 0.0),
+        continuous("ref_on", 0., 1., 0.),
+        continuous("ref_gain", -70.6, 6., 0.),
+        choice("osc_wave", &["Sine", "Saw"], 0.0),
+        continuous("osc_on", 0., 1., 1.),
+        continuous("osc_gain", -70.6, 6., 0.),
+        continuous("coarse", -24., 24., 12.),
+        continuous("fine", -100., 100., 100.),
+    ];
+    let parameters: Vec<_> = params.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let sources = vec![
+        OscillatorMixSource {
+            wave: "ref_wave".into(),
+            shape: None,
+            pulse_width: None,
+            gain: "ref_gain".into(),
+            enabled: Some("ref_on".into()),
+            octave: None,
+            octave_offset: None,
+            detune: None,
+            detune_cents: None,
+        },
+        OscillatorMixSource {
+            wave: "osc_wave".into(),
+            shape: None,
+            pulse_width: None,
+            gain: "osc_gain".into(),
+            enabled: Some("osc_on".into()),
+            octave: None,
+            octave_offset: None,
+            detune: Some("coarse".into()),
+            detune_cents: Some("fine".into()),
+        },
+    ];
+    let values = oscillator_mix_preview(&sources, None, &parameters, 24);
+    let ratio = 2f64.powf(12.0 / 12.0 + 100.0 / 1200.0);
+    let expected: Vec<f64> = (0..=24)
+        .map(|i| {
+            suhina_dsp::oscillator::sample(
+                suhina_dsp::oscillator::Waveform::Sine,
+                i as f64 / 24.0 * 2.0 * ratio,
+                0.0,
+                0.0,
+            )
+        })
+        .collect();
+    for (got, want) in values.iter().zip(&expected) {
+        assert!((got - want).abs() < 1e-9, "tuned preview {values:?} vs {expected:?}");
+    }
+
+    // A fixed octave offset and the Square/Triangle labels reproduce the sub oscillator.
+    let params = [
+        choice("main_wave", &["Sine", "Saw"], 0.0),
+        continuous("main_on", 0., 1., 0.),
+        continuous("main_gain", -70.6, 6., 0.),
+        choice("sub_wave", &["Square", "Triangle"], 0.0),
+        continuous("sub_gain", -70.6, 6., 0.),
+    ];
+    let parameters: Vec<_> = params.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let sources = vec![
+        OscillatorMixSource {
+            wave: "main_wave".into(),
+            shape: None,
+            pulse_width: None,
+            gain: "main_gain".into(),
+            enabled: Some("main_on".into()),
+            octave: None,
+            octave_offset: None,
+            detune: None,
+            detune_cents: None,
+        },
+        OscillatorMixSource {
+            wave: "sub_wave".into(),
+            shape: None,
+            pulse_width: None,
+            gain: "sub_gain".into(),
+            enabled: None,
+            octave: None,
+            octave_offset: Some(-1.0),
+            detune: None,
+            detune_cents: None,
+        },
+    ];
+    for (index, waveform) in
+        [(0.0, suhina_dsp::oscillator::Waveform::Rectangle), (1.0, suhina_dsp::oscillator::Waveform::Triangle)]
+    {
+        let mut set = parameters.clone();
+        set.iter_mut().find(|p| p.id == "sub_wave").unwrap().value = index;
+        let values = oscillator_mix_preview(&sources, None, &set, 24);
+        let expected: Vec<f64> =
+            (0..=24).map(|i| suhina_dsp::oscillator::sample(waveform, i as f64 / 24.0 * 2.0 * 0.5, 0.0, 0.0)).collect();
+        for (got, want) in values.iter().zip(&expected) {
+            assert!((got - want).abs() < 1e-9, "sub waveform {waveform:?}: {values:?} vs {expected:?}");
+        }
+        assert!(values.iter().any(|value| value.abs() > 0.5), "the sub source is audible in the preview");
+    }
 }
 
 /// The filter response curve leaves the plot through its bottom edge where the response falls

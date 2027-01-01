@@ -555,6 +555,7 @@ fn held_as_instrument(d: &Device) -> bool {
                         | "fm-synth"
                         | "instrument"
                         | "subtractive"
+                        | "uni8"
                         | "drum-synth"
                         | "violin"
                         | "viola"

@@ -627,16 +627,21 @@ separate widgets, so the graph's surface does not darken surrounding fields.
 
 `OscillatorScope { wave, shape }` is a host-drawn live oscillator waveform preview with no
 X/Y bindings. `wave` names a choice parameter whose option labels name oscillator waves (Sine,
-Triangle, Shark Tooth, Saturated, Saw, Pulse, Rectangle, in any subset) and `shape` optionally
-names its 0..1 Shape parameter; without one the drawn shape is zero. The host draws two ideal
-cycles using the shared DSP oscillator. `OscillatorMixScope { sources, noise }` sums up to four
-`OscillatorMixSource` entries, each naming an oscillator `wave`, optional `shape`, decibel `gain`
-and optional `enabled`, `octave` and `detune` parameters, plus optional `NoiseMixSource { gain,
-enabled }`. The host draws two cycles of the first listed source, offsets each further source by
-its relative octave and detune, scales by each linear dB gain, adds deterministic noise when it
-is on, and clamps the sum to the scope's amplitude. Every referenced parameter must exist with
-the appropriate range, all referenced ids in the widget must be distinct, and there are one to
-four sources. `ModulationScope { shape, amount, enabled }` draws a live modulation waveform from
+Triangle, Shark Tooth, Saturated, Saw, Pulse, Square/Rectangle, in any subset) and `shape`
+optionally names its 0..1 Shape parameter; without one the drawn shape is zero. The host draws
+two ideal cycles using the shared DSP oscillator. `OscillatorMixScope { sources, noise }` sums
+up to four `OscillatorMixSource` entries, each naming an oscillator `wave`, optional `shape`,
+optional `pulse_width`, decibel `gain` and optional `enabled`, `octave`, `octave_offset`,
+`detune` (semitones) and `detune_cents` (cents) parameters, plus optional `NoiseMixSource { gain,
+enabled }`. `pulse_width` names a 0..1 parameter used directly as the duty cycle of a Pulse
+source instead of `shape`, clamped to 5%..95%; `octave_offset` is a fixed offset in octaves for
+sources with a constant pitch offset. The host draws two cycles of the first listed source,
+offsets each further source by its relative octave and detune, scales by each linear dB gain,
+adds deterministic noise when it is on, and clamps the sum to the scope's amplitude. Every
+referenced parameter must exist with the appropriate range (a pulse width in 0..1; detune up to
++/-24 semitones; detune cents up to +/-1200; octave offset within +/-6 octaves), all referenced
+ids in the widget must be distinct, and there are one to four sources. `ModulationScope { shape,
+amount, enabled }` draws a live modulation waveform from
 the same nine-shape modulation wave family used by the Subtractive LFO, optionally scaled by a
 0..1 amount parameter and flattened to its zero line by an optional 0..1 enabled parameter when
 that parameter is off. `CyclingScope { tilt, hold }` draws the cycling envelope from two 0..1 parameters and
