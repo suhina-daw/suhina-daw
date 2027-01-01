@@ -9,8 +9,8 @@
 //!   point selects it with others, and dragging a selected point moves them all;
 //! - a point drags freely (Alt: on the grid and whole semitones), Shift keeps the drag to one
 //!   axis and makes vertical moves fine, and a point dragged past a neighbour removes it;
-//! - Shift and a drag on a line moves the segment; Alt and a drag curves it, Alt and a
-//!   double-click straightens it;
+//! - a vertical drag on a line or a bend's diamond curves the segment, Shift moves it;
+//!   a double-click on a diamond or Alt and a double-click on a line straightens it;
 //! - a double-click on the empty grid or lane in a selected note's time adds a point;
 //! - with the Draw tool, a drag over a selected note's time draws the curve freehand;
 //! - Ctrl and a vertical drag in a lane scales the selected notes' curves there;
@@ -22,7 +22,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use egui::{Align2, Color32, Id, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
+use egui::{Align2, Color32, Id, Pos2, Rangef, Rect, Sense, Shape, Stroke, Ui, Vec2};
 use serde_json::{Value, json};
 use suhina_engine::model::expression::{curve_value, shaped};
 use suhina_engine::model::{ExpressionKind, ExpressionPoint, Lfo, MAX_CURVE_POINTS, Note, NoteId, NoteLfo};
@@ -35,6 +35,8 @@ use crate::kit::widgets::Action;
 
 /// How far from a point or a line, in points, a press takes it.
 const HANDLE: f32 = 5.0;
+/// How far from the middle of a kept LFO's depth knob a press takes it.
+const KNOB: f32 = 5.0;
 /// The smallest gap kept between two points' offsets, in beats.
 const GAP: f64 = 1.0e-4;
 /// The drag, in points, that curves a segment all the way.
@@ -79,7 +81,8 @@ impl Lane {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum DragMode {
     /// One point, or the selected points together; `at`, where the grabbed point is in the curve
-    /// while a hold point put before it moved it on by one (› Editing points).
+    /// as dragged: a hold point put before it moves it on by one, and each earlier point it
+    /// passes, which goes, moves it back by one (› Editing points).
     Points { press: Pos2, at: Option<usize> },
     /// The segment after point `index`, up or down.
     Segment { press: Pos2 },
@@ -133,8 +136,8 @@ pub(super) fn with_hold(
     if (before.value - old.value).abs() > 1e-9 || !(step.is_finite() && step > 0.0) {
         return None;
     }
+    let now = place_in(from, grabbed, moved, (delta.beats, duration))?;
     let offset = (old.offset + delta.beats).clamp(0.0, duration.max(0.0));
-    let now = moved.iter().position(|p| (p.offset - offset).abs() <= GAP)?;
     let value = moved.get(now)?.value;
     if (value - old.value).abs() <= 1e-9 || moved.len() >= MAX_CURVE_POINTS {
         return None;
@@ -147,6 +150,18 @@ pub(super) fn with_hold(
     let mut out = moved.to_vec();
     out.insert(now, ExpressionPoint::new(hold, old.value));
     Some((out, now + 1))
+}
+
+/// Where point `grabbed` of `from` is in `moved`, the curve with it moved by `beats` inside a note
+/// `duration` long: the points it passed are gone, so its index can be another one.
+fn place_in(
+    from: &[ExpressionPoint],
+    grabbed: usize,
+    moved: &[ExpressionPoint],
+    (beats, duration): (f64, f64),
+) -> Option<usize> {
+    let offset = (from.get(grabbed)?.offset + beats).clamp(0.0, duration.max(0.0));
+    moved.iter().position(|p| (p.offset - offset).abs() <= GAP)
 }
 
 /// [`MpeState::point_span`] for `clip`: from the first selected point to the point after it, or
@@ -434,12 +449,8 @@ pub(super) fn curve_line(
     line.extend(at(0.0, first.value));
     for (i, p) in curve.iter().enumerate() {
         line.extend(at(p.offset, p.value));
-        if let Some(next) = curve.get(i + 1).filter(|_| p.curve != 0.0 && next_rise(p, curve.get(i + 1)) != 0.0) {
-            let rise = next.value - p.value;
-            for step in 1..16 {
-                let t = f64::from(step) / 16.0;
-                line.extend(at(p.offset + (next.offset - p.offset) * t, p.value + rise * shaped(t, p.curve, rise)));
-            }
+        if let Some(next) = curve.get(i + 1) {
+            line.extend(arc_samples(p, next).filter_map(|(offset, value)| at(offset, value)));
         }
     }
     if let Some(last) = curve.last() {
@@ -562,8 +573,14 @@ pub(super) fn with_lfo_drag(state: &PianoRollState, id: Option<NoteId>, note: No
     note
 }
 
-fn next_rise(p: &ExpressionPoint, next: Option<&ExpressionPoint>) -> f64 {
-    next.map_or(0.0, |n| n.value - p.value)
+/// The points a segment is painted through between its ends. A straight one needs only its ends.
+fn arc_samples(a: &ExpressionPoint, b: &ExpressionPoint) -> impl Iterator<Item = (f64, f64)> {
+    let rise = b.value - a.value;
+    let steps = if a.curve == 0.0 || rise == 0.0 { 1 } else { 16 };
+    (1..steps).map(move |step| {
+        let t = f64::from(step) / f64::from(steps);
+        (a.offset + (b.offset - a.offset) * t, a.value + rise * shaped(t, a.curve, rise))
+    })
 }
 
 /// The pitch line of a note's curve, for the tests and the hover.
@@ -776,19 +793,21 @@ fn draw_curves(
                 ));
             }
         }
+        let points = handles(layout, note, kind, area, &curve);
         for (lfo, bar) in kept_bars(layout, note, kind, area) {
+            let knob = knob_of(bar, &points);
             let picked = state.mpe.kept == id.map(|id| (id, lfo));
             let fill = if picked { inks.accent } else { inks.accent.gamma_multiply(0.55) };
             painter.rect_filled(bar, 2.0, fill);
             painter.rect_stroke(bar, 2.0, Stroke::new(1.0, inks.edge), egui::StrokeKind::Outside);
-            painter.circle_filled(bar.center(), 4.0, inks.edge);
-            painter.circle_stroke(bar.center(), 4.0, Stroke::new(1.5, inks.accent));
+            painter.circle_filled(knob, 4.0, inks.edge);
+            painter.circle_stroke(knob, 4.0, Stroke::new(1.5, inks.accent));
             if bar.width() > 30.0 {
                 let font = crate::kit::theme::mono_font(crate::kit::theme::TEXT_TINY);
                 painter.text(bar.left_center() + Vec2::new(3.0, 0.0), Align2::LEFT_CENTER, "LFO", font, inks.edge);
             }
         }
-        let shown = sparse(handles(layout, note, kind, area, &curve), hover, |p| chosen(p) || active_point == Some(p));
+        let shown = sparse(points, hover, |p| chosen(p) || active_point == Some(p));
         for (point, at) in shown {
             painter.circle_filled(at, 4.5, inks.edge);
             painter.circle_stroke(at, 4.0, Stroke::new(1.5, inks.accent));
@@ -934,25 +953,32 @@ pub(super) fn bend_handles(layout: &Layout, note: &Note, curve: &[ExpressionPoin
 /// The bar of each LFO `note` keeps on its `kind` curve, by its index among the note's LFOs:
 /// as long as its stretch, just above the curve there (pitch) or at the lane's top, or below the
 /// curve (at the lane's bottom) while its amount is negative, so the side it is on is the way the
-/// wave first swings. Bars on one side whose stretches overlap stand in rows of their own, the
-/// later further out, so a note keeping two LFOs on one stretch shows both.
+/// wave first swings. It is clear of the wave and of the curve's points alike: the points stay
+/// where the curve is without the LFO, and one on the bar would take the presses on its knob. Bars
+/// on one side whose stretches overlap stand in rows of their own, the later further out, so a note
+/// keeping two LFOs on one stretch shows both.
 pub(super) fn kept_bars(layout: &Layout, note: &Note, kind: ExpressionKind, area: Rect) -> Vec<(usize, Rect)> {
     let Some(expression) = note.expression() else { return Vec::new() };
-    let line = if kind == ExpressionKind::Pitch {
-        curve_line(layout, note, kind, area, expression.curve(kind))
+    let (line, points) = if kind == ExpressionKind::Pitch {
+        let curve = expression.curve(kind);
+        (curve_line(layout, note, kind, area, curve), handles(layout, note, kind, area, curve))
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let lift = if layout.bent && kind == ExpressionKind::Pitch { band_width(layout) / 2.0 } else { 0.0 };
     let mut bars: Vec<(usize, Rect, bool)> = Vec::new();
     for (i, l) in expression.lfos.iter().enumerate().filter(|(_, l)| l.kind == kind) {
         let (left, right) = (layout.x_of(note.time + l.from), layout.x_of(note.time + l.to));
         let under = l.lfo.amount < 0.0;
-        let ys = line.iter().filter(|p| p.x >= left - 1.0 && p.x <= right + 1.0).map(|p| p.y);
+        // How far out the wave's band and the points' handles reach over the stretch and its ends.
+        let out = if under { 1.0 } else { -1.0 };
+        let wave = line.iter().filter(|p| p.x >= left - 1.0 && p.x <= right + 1.0).map(|p| p.y + out * lift);
+        let held = points.iter().map(|(_, p)| *p).filter(|p| p.x >= left - 2.0 * HANDLE && p.x <= right + 2.0 * HANDLE);
+        let ys = wave.chain(held.map(|p| p.y + out * HANDLE));
         let edge = if under { ys.fold(f32::NEG_INFINITY, f32::max) } else { ys.fold(f32::INFINITY, f32::min) };
         let y = match (edge.is_finite(), under) {
-            (true, false) => edge - lift - 12.0,
-            (true, true) => edge + lift + 5.0,
+            (true, false) => edge - 12.0,
+            (true, true) => edge + 5.0,
             (false, false) => area.top() + 2.0,
             (false, true) => area.bottom() - 9.0,
         };
@@ -970,6 +996,26 @@ pub(super) fn kept_bars(layout: &Layout, note: &Note, kind: ExpressionKind, area
 
 /// How far apart two kept LFOs' bars stand when they share a stretch: a bar's height and a gap.
 const BAR_ROW: f32 = 10.0;
+
+/// Where the depth knob of a kept LFO's `bar` is: in its middle, or, with one of the curve's
+/// `points` there, the nearest place along the bar clear of them. A lane's bar stays at the lane's
+/// top and a pitch bar inside the grid, so neither can always be clear of the points itself.
+fn knob_of(bar: Rect, points: &[(usize, Pos2)]) -> Pos2 {
+    let middle = bar.center();
+    let apart = KNOB + HANDLE;
+    let on_bar = || points.iter().map(|(_, p)| *p).filter(|p| (p.y - middle.y).abs() < apart).map(|p| p.x);
+    let clear = |x: f32| on_bar().all(|point| (x - point).abs() >= apart);
+    if clear(middle.x) {
+        return middle;
+    }
+    // Inside the grips at the bar's ends.
+    let room = bar.x_range().shrink(KNOB + 3.0);
+    on_bar()
+        .flat_map(|x| [x - apart - 0.5, x + apart + 0.5])
+        .filter(|x| room.contains(*x) && clear(*x))
+        .min_by(|a, b| (a - middle.x).abs().total_cmp(&(b - middle.x).abs()))
+        .map_or(middle, |x| Pos2::new(x, middle.y))
+}
 
 /// Whether `p` is over `note` or near its line.
 fn near_line(layout: &Layout, note: &Note, kind: ExpressionKind, line: &[Pos2], p: Pos2) -> bool {
@@ -991,14 +1037,17 @@ pub(super) fn band_width(layout: &Layout) -> f32 {
 }
 
 /// The middle line of `note`'s band while pitch bends are drawn as bent notes and its curve is
-/// `curve`; empty when they are not. A note without a pitch curve is a band too, straight along
-/// the middle of its row, so every note is drawn at one thickness while bends are drawn as bent
-/// notes, bent or not.
+/// `curve`; empty when they are not. With MPE on, a note without a pitch curve is a band too,
+/// straight along the middle of its row, so the notes being shaped are all of one thickness; with
+/// it off such a note fills its row, as notes do.
 pub(super) fn band_line(layout: &Layout, note: &Note, curve: &[ExpressionPoint]) -> Vec<Pos2> {
     if !layout.bent {
         return Vec::new();
     }
     if curve.is_empty() && !has_curve(note, ExpressionKind::Pitch) {
+        if !layout.straight_bands {
+            return Vec::new();
+        }
         let rect = layout.note_rect(note);
         return vec![rect.left_center(), rect.right_center()];
     }
@@ -1084,11 +1133,6 @@ pub(super) fn handle_points(
             ui.ctx().data_mut(|d| d.remove::<u64>(Id::unique(LFO_DRAG_LET_GO)));
         }
     }
-    // A drag whose widget no frame made (its note left the selection, a lane was hidden) never
-    // hears the button let go: it ends with the button.
-    if state.expression_drag.is_some() && !ui.input(|i| i.pointer.primary_down()) {
-        state.expression_drag = None;
-    }
     busy || state.expression_drag.is_some() || state.mpe.menu.is_some() || state.mpe.lfo_drag.is_some()
 }
 
@@ -1157,7 +1201,7 @@ fn lanes(cx: &Cx<'_>, state: &mut PianoRollState, actions: &mut Vec<Action>) -> 
             *factor = 2f64.powf(f64::from((*start - pos.y) / (rect.height() * 0.5).max(8.0)));
         }
         if response.drag_stopped()
-            && let Some((scaled, _, factor)) = state.mpe.scale.take()
+            && let Some((scaled, _, factor)) = state.mpe.scale
             && scaled == kind
             && (factor - 1.0).abs() > 1e-3
             && let sounding = mpe_selected(cx.clip, state)
@@ -1209,7 +1253,7 @@ fn release_lane(
         *value = ((lane_value(rect, pos.y) * 127.0).round() / 127.0).max(1.0 / 127.0);
     }
     if response.drag_stopped()
-        && let Some((notes, value)) = state.mpe.release.take()
+        && let Some((notes, value)) = state.mpe.release.as_ref()
     {
         let mut params = cx.clip.address.clone();
         if let Some(map) = params.as_object_mut() {
@@ -1274,7 +1318,7 @@ fn draw_strokes(cx: &Cx<'_>, state: &mut PianoRollState, actions: &mut Vec<Actio
                 }
             }
             if response.drag_stopped()
-                && let Some(drag) = state.expression_drag.take_if(|d| d.of(id, kind))
+                && let Some(drag) = state.expression_drag.as_ref().filter(|d| d.of(id, kind))
             {
                 if drag.curve != drag.from {
                     actions.push(set_action(cx.clip, index, kind, &drag.curve));
@@ -1332,37 +1376,55 @@ fn handle_note(
         let active = state.expression_drag.as_ref().is_some_and(|d| {
             d.of(id, kind) && d.index == segment && matches!(d.mode, DragMode::Segment { .. } | DragMode::Curve { .. })
         });
-        if !active && !hover.is_some_and(|p| p.distance(middle) <= HANDLE * 1.5) {
+        // egui picks the widget from the previous pass. Register the diamond before the press
+        // and keep it through the first movement, even if that movement leaves the diamond.
+        let rect = Rect::from_center_size(middle, Vec2::splat(HANDLE * 4.0)).intersect(area);
+        if !active && !rect.is_positive() {
             continue;
         }
-        let rect = Rect::from_center_size(middle, Vec2::splat(HANDLE * 3.0));
         let response = cx.ui.interact(rect, Id::unique(("piano-mpe-bend", id, segment)), Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Bend curve"));
-        cx.ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-        *busy = true;
+        if response.hovered() || response.dragged() || active {
+            cx.ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            *busy = true;
+        }
         if line_gestures(cx, (index, id, note, kind, area), segment, &curve, &response, state, actions) {
             return true;
         }
     }
-    for segment in 0..if bent { 0 } else { curve.len().saturating_sub(1) } {
-        let (Some((_, a)), Some((_, b))) =
-            (at.iter().find(|(i, _)| *i == segment), at.iter().find(|(i, _)| *i == segment + 1))
-        else {
+    let drawn = with_lfo_drag(state, id, note.clone());
+    // A quick drag can leave the line before egui reports drag_started.
+    let target = cx.ui.input(|i| i.pointer.press_origin()).or(hover);
+    let held = state
+        .expression_drag
+        .as_ref()
+        .filter(|d| d.of(id, kind) && matches!(d.mode, DragMode::Segment { .. } | DragMode::Curve { .. }))
+        .map(|d| d.index);
+    // A wave is many samples: its line is worked out only with the pointer in the note's time.
+    let time = Rangef::new(cx.layout.x_of(note.time), cx.layout.x_of(note.time + note.duration)).expand(HANDLE);
+    let reached = held.is_some() || target.is_some_and(|p| area.contains(p) && time.contains(p.x));
+    let segments = if bent || !reached { &[][..] } else { at.as_slice() };
+    let lines = if segments.is_empty() { Vec::new() } else { pressed_lines(cx.layout, &drawn, (kind, area), &curve) };
+    for &[(segment, a), (next, b)] in segments.array_windows() {
+        if next != segment + 1 {
             continue;
-        };
-        let active = state.expression_drag.as_ref().is_some_and(|d| {
-            d.of(id, kind) && d.index == segment && matches!(d.mode, DragMode::Segment { .. } | DragMode::Curve { .. })
+        }
+        let active = held == Some(segment);
+        let pieces: Vec<[Pos2; 2]> = lines.iter().flat_map(|line| stretch(line, a, b)).collect();
+        let rect = pieces.iter().flatten().fold(Rect::from_two_pos(a, b), |mut rect, p| {
+            rect.extend_with(*p);
+            rect
         });
-        let near = hover.is_some_and(|p| {
-            area.contains(p)
-                && distance_to_segment(p, *a, *b) <= HANDLE
-                && p.distance(*a) > HANDLE
-                && p.distance(*b) > HANDLE
+        let rect = rect.expand(HANDLE).intersect(area);
+        let near = target.is_some_and(|p| {
+            rect.contains(p)
+                && p.distance(a) > HANDLE
+                && p.distance(b) > HANDLE
+                && pieces.iter().any(|[from, to]| distance_to_segment(p, *from, *to) <= HANDLE)
         });
         if !active && !near {
             continue;
         }
-        let rect = Rect::from_two_pos(*a, *b).expand(HANDLE);
         let response =
             cx.ui.interact(rect, Id::unique(("piano-mpe-line", kind.name(), id, segment)), Sense::click_and_drag());
         cx.ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
@@ -1373,23 +1435,31 @@ fn handle_note(
     }
     // The kept LFOs' bars, before the points: a point over a bar is the point's.
     if let Some(id) = id {
-        let drawn = with_lfo_drag(state, Some(id), note.clone());
         for (lfo, bar) in kept_bars(cx.layout, &drawn, kind, area) {
-            if lfo_bar(cx, (index, id, note, kind, area), (lfo, bar), state, actions, busy) {
+            let knob = knob_of(bar, &at);
+            if lfo_bar(cx, (index, id, note, kind, area), (lfo, bar, knob), state, actions, busy) {
                 return true;
             }
         }
     }
-    let active_point = state.expression_drag.as_ref().filter(|d| d.of(id, kind)).map(|d| d.index);
+    let active = state.expression_drag.as_ref().filter(|d| d.of(id, kind));
+    let active_point = active.map(PointDrag::shown_index);
+    // The point being dragged: its index when it was grabbed, which names its widget.
+    let grabbed = active.filter(|d| matches!(d.mode, DragMode::Points { .. })).map(|d| d.index);
     let selection = &state.mpe.selection;
     let chosen = |p: usize| selection.note == id && selection.kind == Some(kind) && selection.points.contains(&p);
     let shown = sparse(at, hover, |p| chosen(p) || active_point == Some(p));
-    for (point, pos) in shown.iter().copied() {
-        let dragged = state
-            .expression_drag
-            .as_ref()
-            .is_some_and(|d| d.of(id, kind) && d.index == point && matches!(d.mode, DragMode::Points { .. }));
-        if !area.contains(pos) && !dragged {
+    for (place, pos) in shown.iter().copied() {
+        // A drag can change the dragged point's index (a neighbor it passed goes, a hold point
+        // comes before it). Its widget keeps the index it was grabbed by, or egui would never
+        // report the button let go; the other points, whose indices could then be the same, have
+        // none until it is.
+        let point = match grabbed {
+            Some(grabbed) if active_point == Some(place) => grabbed,
+            Some(_) => continue,
+            None => place,
+        };
+        if !area.contains(pos) && grabbed.is_none() {
             continue;
         }
         let rect = point_rect(pos, &shown).intersect(area);
@@ -1404,6 +1474,25 @@ fn handle_note(
         }
     }
     false
+}
+
+/// The lines `curve` is pressed on while it is drawn as one: the line as it is painted, which a
+/// kept LFO swings off the curve, and the dashed middle of a pitch LFO's wave.
+fn pressed_lines(
+    layout: &Layout,
+    note: &Note,
+    (kind, area): (ExpressionKind, Rect),
+    curve: &[ExpressionPoint],
+) -> Vec<Vec<Pos2>> {
+    let middle = (kind == ExpressionKind::Pitch).then(|| center_line(layout, note, curve)).flatten();
+    std::iter::once(curve_line(layout, note, kind, area, curve)).chain(middle).collect()
+}
+
+/// The pieces of `line` between the points at `a` and `b`.
+fn stretch(line: &[Pos2], a: Pos2, b: Pos2) -> impl Iterator<Item = [Pos2; 2]> {
+    /// Less than a pixel: the same beat can round to another x.
+    const SLACK: f32 = 0.01;
+    line.array_windows().copied().filter(move |[from, to]| from.x >= a.x - SLACK && to.x <= b.x + SLACK)
 }
 
 /// Where a point handle at `pos` is pressed: a square [`HANDLE`] each way, but no further than
@@ -1427,7 +1516,7 @@ const MIN_KEPT: f64 = 1.0 / 64.0;
 fn lfo_bar(
     cx: &Cx<'_>,
     (_, id, note, kind, area): (usize, NoteId, &Note, ExpressionKind, Rect),
-    (lfo, bar): (usize, Rect),
+    (lfo, bar, knob): (usize, Rect, Pos2),
     state: &mut PianoRollState,
     actions: &mut Vec<Action>,
     busy: &mut bool,
@@ -1438,7 +1527,7 @@ fn lfo_bar(
         (LfoPart::Body, bar.expand2(Vec2::new(0.0, 3.0)), "LFO"),
         (LfoPart::Start, edge(bar.left()), "LFO start"),
         (LfoPart::End, edge(bar.right()), "LFO end"),
-        (LfoPart::Depth, Rect::from_center_size(bar.center(), Vec2::splat(10.0)), "LFO depth"),
+        (LfoPart::Depth, Rect::from_center_size(knob, Vec2::splat(2.0 * KNOB)), "LFO depth"),
     ];
     for (part, rect, label) in parts {
         let dragging = state.mpe.lfo_drag.as_ref().is_some_and(|d| d.note == id && d.index == lfo && d.part == part);
@@ -1638,7 +1727,7 @@ pub(super) fn settle_kept(clip: &PianoClip, state: &mut PianoRollState) {
     }
 }
 
-/// A line's click (a point on it), Shift drag (the segment moves), Alt drag (it curves) and Alt
+/// A line's click (a point on it), Shift drag (the segment moves), drag (it curves) and Alt
 /// double-click (it straightens). True when an edit was sent.
 fn line_gestures(
     cx: &Cx<'_>,
@@ -1727,7 +1816,7 @@ fn line_gestures(
         }
     }
     if response.drag_stopped()
-        && let Some(drag) = state.expression_drag.take_if(|d| d.of(id, kind) && d.index == segment)
+        && let Some(drag) = state.expression_drag.as_ref().filter(|d| d.of(id, kind) && d.index == segment)
     {
         if drag.curve != drag.from {
             actions.push(set_action(cx.clip, index, kind, &drag.curve));
@@ -1817,14 +1906,17 @@ fn point_gestures(
         let held = (group.len() == 1 && cx.snap)
             .then(|| with_hold(&drag.from, point, &drag.curve, (delta, note.duration, cx.grid.step)))
             .flatten();
-        let at = held.as_ref().map(|(_, at)| *at);
-        if let Some((curve, _)) = held {
-            drag.curve = curve;
-        }
+        let at = match held {
+            Some((curve, at)) => {
+                drag.curve = curve;
+                Some(at)
+            }
+            None => place_in(&drag.from, point, &drag.curve, (delta.beats, note.duration)),
+        };
         drag.mode = DragMode::Points { press, at };
     }
     if response.drag_stopped()
-        && let Some(drag) = state.expression_drag.take_if(|d| d.of(id, kind) && d.index == point)
+        && let Some(drag) = state.expression_drag.as_ref().filter(|d| d.of(id, kind) && d.index == point)
     {
         if drag.curve != drag.from {
             actions.push(set_action(cx.clip, index, kind, &drag.curve));

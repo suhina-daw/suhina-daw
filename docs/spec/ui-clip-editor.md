@@ -1391,8 +1391,10 @@ Add and Replace give each note points every 1/32 of a cycle (at most every 1/256
 curve's limit; values outside the target's range are held at its ends.
 
 **A kept LFO** (Keep) is drawn in its note's curve, and on a selected note, with MPE on, as a bar
-just above the curve over the stretch it covers (in a lane, at the lane's top), or just below it
-(at the lane's bottom) while its amount is negative, named `LFO`. Each Apply in Keep adds one;
+just above the wave and the curve's points over the stretch it covers (in a lane, at the lane's
+top), or just below them (at the lane's bottom) while its amount is negative, named `LFO`. Where
+a point is still on the bar's middle (a lane, a bar at the grid's edge), the knob is beside the
+point. Each Apply in Keep adds one;
 bars on one side whose stretches overlap stand in rows of their own, the later further out:
 
 - **A click on the bar** picks it and opens its own panel beside the note (right of it where there is room, else left of it),
@@ -1612,9 +1614,10 @@ same either way: the two are two ways of working on it.
   no more than 8 points at Medium (Thin and Full row in proportion), so a bend and its LFO stay
   readable on rows zoomed tall, in the
   note's own fill (selected, muted and faded as a note is), with its name at its start. The
-  row it starts in stays faint behind it, so the pitch the bend starts from is seen. A note
-  without a bend is a straight band of the same thickness along the middle of its row, its row
-  faint behind it, so every note is drawn alike while bends are drawn as bent notes. Zoomed so far
+  row it starts in stays faint behind it, so the pitch the bend starts from is seen. While
+  MPE is on, a note without a bend is a straight band of the same thickness along the middle of its
+  row, its row faint behind it, so the notes being shaped are drawn alike; with MPE off it fills its
+  row, as notes do. Zoomed so far
   out that a cycle of a kept LFO's wave would be narrower than 24 points (and than four bands),
   the wave is drawn that wide: as deep, with its fade in and out and its delay, only slower, so
   it reads as the wave it is seen as zoomed in (lanes too). Its speed is the LFO's own when it
@@ -1631,12 +1634,13 @@ same either way: the two are two ways of working on it.
   as in › Editing points, and a double-click on the band adds a point at the pitch under the
   pointer. A click on the band selects the note and adds nothing.
 - **Its bends:** each segment that rises or falls has a diamond handle in its middle
-  (`Bend curve`). Dragging it up or down curves the bend as a drag on a line does in Lines; Shift
-  and a drag moves the segment; a double-click makes it straight again.
+  (`Bend curve`). Press the diamond and drag up or down to curve the bend. The drag can leave
+  the diamond at once. Shift and a drag moves the segment. A double-click makes it straight again.
 
 ### Editing points
 
-Points are edited on the selected notes' curves; a press on another note selects it as usual.
+Points are edited on the selected notes' curves. A press on another note selects it as usual.
+When the button is released, the curve and its handles stay where the drag left them.
 Points follow the piano roll's grid (when it snaps) and, for pitch, whole semitones; a lane's
 values go in steps of 1 of 127. **Alt** frees both: a point goes exactly where the pointer is. A
 dense curve (an LFO's) shows its handles thinned out, at least 9 points apart, besides the first,
@@ -1651,14 +1655,17 @@ the last, the one under the pointer and the selected ones.
   own pitch, no pressure, the middle of slide), so the change starts from the note.
 - A **click on a point** removes that point alone, also when the points left are all at the
   neutral value; the curve goes with its last point.
-- **Dragging a point** moves it. Dragged past a neighbour, the neighbour goes. **Shift** keeps
+- **Dragging a point** moves it. Dragged past a neighbour, on either side, the neighbour goes; dragged
+  back before the button is released, the neighbour is there again. **Shift** keeps
   the drag to the axis it first moved along, and a vertical drag with Shift moves a tenth as far,
   for fine values. A point taken up or down off a flat stretch (the point before it has its value)
   gets a hold point a grid step before it at the value it had, so the bend is local and a grid step
   long, not a slope from the point before; **Alt** (points free of the grid) leaves the hold out. Of
   points close together a press takes the one nearest it, and a point on the grid's left edge
   is the point's, not the keys'.
-- **A drag on a line** curves the segment, as an automation segment's does: up bulges it toward
+- **A drag on a line** starts on the visible line, including an arc already shaped and the wave of
+  a kept LFO (and, for pitch, the dashed middle it swings around). It curves
+  the segment as an automation segment's does: up bulges it toward
   higher values, down toward lower ones. **Alt and a double-click on a line** makes it straight
   again. A flat segment does not curve.
 - **Shift and a drag on a line** moves the segment up or down: both its points by the same amount.

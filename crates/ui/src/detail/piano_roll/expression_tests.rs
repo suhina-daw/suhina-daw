@@ -241,6 +241,10 @@ fn a_note_without_a_bend_is_a_straight_band_while_bends_are_drawn_bent() {
     layout.bent = true;
     let rect = layout.note_rect(&note);
     assert_eq!(band_line(&layout, &note, &[]), vec![rect.left_center(), rect.right_center()]);
+    layout.straight_bands = false;
+    assert!(band_line(&layout, &note, &[]).is_empty(), "with MPE off it fills its row");
+    let bend = points(&[(0.0, 0.0), (1.0, 2.0)]);
+    assert!(!band_line(&layout, &note, &bend).is_empty(), "a bent one is still drawn bent");
 }
 
 #[test]
@@ -307,6 +311,42 @@ fn a_negative_lfos_bar_is_below_its_curve() {
     let bars = kept_bars(&layout, &two, ExpressionKind::Pitch, area);
     assert_eq!(bars.len(), 2);
     assert!(bars[1].1.bottom() < bars[0].1.top(), "{bars:?}");
+}
+
+#[test]
+fn a_kept_lfos_bar_is_clear_of_the_curves_points() {
+    let note = |amount: f64, top: f64| {
+        let mut note = Note::new(0.0, 2.0, 60, 0.8);
+        let expression = note.expression_mut();
+        expression.pitch = points(&[(0.0, 0.0), (1.0, top), (2.0, 0.0)]);
+        let lfo = Lfo {
+            wave: suhina_engine::model::LfoWave::Sine,
+            shape: 0.0,
+            period: 4.0 / 3.0,
+            shift: 0.0,
+            amount,
+            base: 0.0,
+            attack: 0.0,
+            decay: 0.0,
+            seed: 0,
+        };
+        expression.lfos = vec![NoteLfo::new(ExpressionKind::Pitch, (0.0, 2.0), lfo)];
+        note
+    };
+    let clip = crate::detail::piano_roll::tests::clip_with(vec![note(2.0, 3.0)]);
+    let layout = layout(&clip, &PianoRollState::default());
+    let area = Rect::from_center_size(Pos2::new(0.0, pitch_y(&layout, 60.0).unwrap()), Vec2::splat(1.0e5));
+    // At any height of the middle point, and on either side of the curve.
+    for step in 0..60 {
+        let (amount, top) = (if step % 2 == 0 { 2.0 } else { -2.0 }, f64::from(step) * 0.2);
+        let note = note(amount, top.copysign(amount));
+        let bar = kept_bars(&layout, &note, ExpressionKind::Pitch, area)[0].1;
+        let knob = Rect::from_center_size(bar.center(), Vec2::splat(10.0)).union(bar);
+        for (_, at) in handles(&layout, &note, ExpressionKind::Pitch, area, &note.expression().unwrap().pitch) {
+            let handle = Rect::from_center_size(at, Vec2::splat(HANDLE * 2.0));
+            assert!(!knob.intersects(handle), "{amount} {top}: {knob:?} over {handle:?}");
+        }
+    }
 }
 
 #[test]

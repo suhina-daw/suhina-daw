@@ -9,7 +9,7 @@ use super::*;
 /// to `target/ui-snapshots/piano-roll-*.png`, to look the toolbar, the note clipboard buttons and
 /// the quantise block over: the row layout, the quantise block open in it, and the stacked detail
 /// area with the block open. Needs a GPU adapter, so it runs only when asked:
-/// `cargo test -p suhina-ui --test window -- --ignored render_the_piano_roll`.
+/// `cargo test -p suhina-ui --test main -- --ignored render_the_piano_roll`.
 #[test]
 #[ignore = "needs a GPU adapter; run with --ignored"]
 fn render_the_piano_roll() {
@@ -25,11 +25,18 @@ fn render_the_piano_roll() {
     let mut app = App::new();
     app.set_browser_open(false);
     app.set_session(session, &[]);
-    let mut harness = window_with_step(app, 0.05);
+    let mut harness = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(SIZE)
+        .with_step_dt(0.05)
+        .with_max_steps(20)
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    theme::install(&harness.ctx);
+    harness.run();
     harness.get_by_label("Arrangement view").click();
     harness.run();
-    harness.get_by_label("Clip Beat B on Drums at bar 17").click();
-    harness.run();
+    open_clip(&mut harness, "Clip Beat B on Drums at bar 17");
     // A note selected, so no clipboard button is grayed out.
     let note = harness
         .query_all_by_label_contains("Note ")
@@ -63,7 +70,7 @@ fn render_the_piano_roll() {
     harness.state_mut().piano_roll_mut().set_quantize_open(true);
     harness.run();
     assert!(harness.state().piano_roll().quantize_open(), "the block is open");
-    assert!(harness.query_by_label("Quantise clip").is_some(), "and its controls are drawn");
+    assert!(harness.query_by_label("Quantise 1 note").is_some(), "and its controls are drawn");
     save(&mut harness, "piano-roll-quantise.png");
 
     let ctx = harness.ctx.clone();

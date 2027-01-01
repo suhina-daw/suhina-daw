@@ -21,6 +21,8 @@ pub(super) struct Layout {
     pub(super) rows: KeyRows,
     /// A note whose pitch bends is drawn, and pressed, along its curve (› MPE › Bent notes).
     pub(super) bent: bool,
+    /// MPE is on: a note without a bend is a band too, as thick as the bent ones.
+    pub(super) straight_bands: bool,
     /// How much of a row's height a bent note's band takes, 0 to 1.
     pub(super) bent_width: f32,
 }
