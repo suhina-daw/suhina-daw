@@ -2958,7 +2958,7 @@ impl LiveVolume {
     }
 
     /// Whether it stays the same through the block.
-    fn steady(&self) -> bool {
+    pub(crate) fn steady(&self) -> bool {
         self.from == self.to
     }
 }
