@@ -489,13 +489,14 @@ once for Linux and once for Windows. Each system builds the workspace tests once
 the doc tests (nextest skips them) and the native device export checks. The archive is made first,
 so it contains the ordinary plug-in host before Cargo builds the one with `device-exports`.
 The archive is an artifact of that run, kept for one day. Only the build job saves dependencies
-on the default branch. Each system starts its own partitions as soon as its build finishes.
+on the default branch. On Windows, a second job builds the 32-bit plug-in host alongside the native archive.
+Each system starts its own partitions once its artifacts are ready.
 
 Four runners per system unpack the archive in the checkout, where the paths to helper programs
 in the compiled tests point. `--partition slice:N/4` deals out every fourth test of each binary
 to a runner. The same partition runs its share of the engine tests again on four render threads
 (`SUHINA_RENDER_THREADS=4`, ADR 0038 › 16) from the unpacked binaries. The last Windows runner
-also builds the 32-bit host and drives it with the archived 64-bit bridge tests. Linux restores
+downloads the 32-bit host and drives it with the archived 64-bit bridge tests. Linux restores
 Cargo dependencies in a partition only when a theme difference calls for drawing the base.
 
 `check` runs clippy, the documentation and the vendored code's tests in parallel on Linux and

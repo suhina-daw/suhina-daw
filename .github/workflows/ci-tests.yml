@@ -53,8 +53,38 @@ jobs:
       - name: Native CLAP and VST3 artifacts through the sandbox host
         run: python scripts/device_exports.py test
 
+  # Build the x86 host alongside the native archive. Putting it after a partition
+  # makes the slowest Windows runner hold up all the other checks.
+  bridge:
+    if: inputs.os == 'windows-latest'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rust
+        with:
+          targets: i686-pc-windows-msvc
+      - name: Build the 32-bit plug-in host without Faust
+        shell: bash
+        run: |
+          deps=$(cargo tree --locked -p suhina-plugin-host --target i686-pc-windows-msvc --edges normal,build --prefix none)
+          if grep -q '^faust v' <<< "$deps"; then
+            echo "::error::The 32-bit plug-in bridge should not build the Faust compiler."
+            exit 1
+          fi
+          python scripts/bridge_host.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-bridge
+          path: target/debug/suhina-plugin-host-32.exe
+          if-no-files-found: error
+          retention-days: 1
+
   run:
-    needs: build
+    needs: [build, bridge]
+    # The bridge is skipped on Linux. Only run with a successful build of each required artifact.
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (inputs.os != 'windows-latest' || needs.bridge.result == 'success')
     name: partition ${{ matrix.partition }}/${{ strategy.job-total }}
     strategy:
       fail-fast: false
@@ -130,23 +160,21 @@ jobs:
           -E "package(suhina-engine)" --profile ci --partition "$PARTITION"
         env:
           SUHINA_RENDER_THREADS: "4"
-      # The 64-bit side driving the 32-bit host (crates/plugin-host/tests/bridge.rs): the test
-      # plug-ins of every format, audio, events and state across the two bitnesses.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: runner.os == 'Windows' && matrix.partition == strategy.job-total
+        with:
+          name: windows-bridge
+          path: target/debug
       - name: 32-bit plug-in host driven from the 64-bit side
         if: runner.os == 'Windows' && matrix.partition == strategy.job-total
+        env:
+          SUHINA_TEST_BRIDGE_HOST: ${{ github.workspace }}/target/debug/suhina-plugin-host-32.exe
         shell: bash
-        run: |
-          rustup target add i686-pc-windows-msvc
-          deps=$(cargo tree --locked -p suhina-plugin-host --target i686-pc-windows-msvc --edges normal,build --prefix none)
-          if grep -q '^faust v' <<< "$deps"; then
-            echo "::error::The 32-bit plug-in bridge should not build the Faust compiler."
-            exit 1
-          fi
-          host=$(python scripts/bridge_host.py | tail -n 1)
-          SUHINA_TEST_BRIDGE_HOST="$host" cargo nextest run \
-            --cargo-metadata target/nextest/cargo-metadata.json \
-            --binaries-metadata target/nextest/binaries-metadata.json \
-            -E 'package(=suhina-plugin-host) & binary(=bridge)' --profile ci
+        run: >-
+          cargo nextest run
+          --cargo-metadata target/nextest/cargo-metadata.json
+          --binaries-metadata target/nextest/binaries-metadata.json
+          -E 'package(=suhina-plugin-host) & binary(=bridge)' --profile ci
       # A change to how the built-in themes look is flagged for the reviewer, not failed: the
       # recordings are written on the default branch after the merge (docs-generated.yml), so a pull
       # request never edits them and two never conflict on them. Linux only: every system draws the
