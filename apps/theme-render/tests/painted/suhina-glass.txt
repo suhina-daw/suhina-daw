@@ -54,7 +54,7 @@ project-dialog suhina-glass 42e590ec49232663
 quantize-menu suhina-glass f257821ef72710e9
 quick-add suhina-glass fa2dfc70872d4c34
 sample-map suhina-glass 82d28a04ba4c66ee
-save-dialog suhina-glass c4ae7aadf5c75e8a
+save-dialog suhina-glass b088ca071da9c736
 settings suhina-glass 5afa9344b7bd566f
 settings-agents suhina-glass 589c8e34cdadf359
 settings-appearance suhina-glass 0d850a3865fc2806

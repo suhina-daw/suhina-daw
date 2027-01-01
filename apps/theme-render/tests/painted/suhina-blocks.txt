@@ -54,7 +54,7 @@ project-dialog suhina-blocks d075708ed8d2b78d
 quantize-menu suhina-blocks a5910324d34eef41
 quick-add suhina-blocks b2a264d0de21973b
 sample-map suhina-blocks 5c9686ff60af8ebd
-save-dialog suhina-blocks 15328e067c7e4b46
+save-dialog suhina-blocks ed8900fce5bde324
 settings suhina-blocks 60b1255a12e71b78
 settings-agents suhina-blocks b37f8a9c0fe28845
 settings-appearance suhina-blocks 250a8f59cc23c8f6

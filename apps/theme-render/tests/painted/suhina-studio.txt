@@ -54,7 +54,7 @@ project-dialog suhina-studio e33f21be326035f0
 quantize-menu suhina-studio f46b1dc7ed78d5c6
 quick-add suhina-studio f55459dfafa4fe13
 sample-map suhina-studio d16ebdf62c1b5b63
-save-dialog suhina-studio 9f056e78b1fed88d
+save-dialog suhina-studio 7cde055c0d20b2e3
 settings suhina-studio 10d213883ab96e03
 settings-agents suhina-studio 75d37f3f648f5f16
 settings-appearance suhina-studio 66752146fd78e4d4
