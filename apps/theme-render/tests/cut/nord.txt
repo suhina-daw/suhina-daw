@@ -1,8 +1,10 @@
 # The texts each built-in theme cuts off, drawn as on Linux on every system: `theme scene: how
 # "text"`, under the first scene that shows it. Written by
 # `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted` (tests/cut.rs).
-nord devices: clipped "-60"
+nord expanded-multiband: clipped "-60"
+nord devices: clipped "1.0 : 1"
 nord expanded-viola: clipped "180.00 ms"
+nord devices: clipped "200 ms"
 nord expanded-violin: clipped "200.00 ms"
 nord expanded-cello: clipped "220.00 ms"
 nord expanded-double-bass: clipped "230.00 ms"
@@ -12,6 +14,9 @@ nord expanded-subtractive: clipped "Filter Freq Mod 1"
 nord expanded-subtractive: clipped "Filter Freq Mod 2"
 nord devices: clipped "Output"
 nord expanded-subtractive: clipped "PB Range"
+nord devices: clipped "RMS"
+nord devices: clipped "Ratio"
+nord devices: clipped "Release"
 nord expanded-subtractive: clipped "Shape Mod Source"
 nord devices: clipped "Slope"
 nord expanded-subtractive: clipped "Square wave below Osc 1 and Osc 2."

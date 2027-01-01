@@ -4,7 +4,7 @@ read_when: device, built-in effect or instrument, effect, instrument, dsp, filte
 type: decision
 status: accepted
 built: yes
-last_verified: 2026-12-28
+last_verified: 2027-01-01
 covers:
   - crates/dsp/**
   - crates/device-api/**

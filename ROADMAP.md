@@ -650,6 +650,13 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
 
 - Drum Synth: a one-shot synthesized drum voice with Kick, Snare, Hi-hat, Clap, Tom and Cymbal voices, each with its own tuning, decay and tone controls, a shared Volume, a Hi-hat choke group that cuts other hi-hats on a drum kit's pads or a group's branches, and a compact panel with the selected voice's dials and its decay envelope as a curve ([spec](docs/spec/drum-synth.md)).
 
+- Bus compressor: a stereo-linked bus compressor with stepped Ratio, Attack and Release (Auto
+  as a fast and a slow release follower), Range, Makeup, soft clip, Dry/Wet, a side-chain key
+  with Gain, equal-power Dry/Wet, Listen and six-type EQ, and 2× oversampling; its compact face
+  and expanded strip follow the theme; the matching device in a Live Set comes in with its settings
+  (the external side-chain routing is not imported and gives a warning)
+  ([spec](docs/spec/bus-compressor.md)).
+
 ### M3 Commands and agents (in progress)
 - Every edit is a command with an id, typed parameters and one undo step; failed or invalid edits
   leave the project unchanged ([ADR 0002](docs/decisions/0002-commands.md)).

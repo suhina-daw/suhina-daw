@@ -1,8 +1,10 @@
 # The texts each built-in theme cuts off, drawn as on Linux on every system: `theme scene: how
 # "text"`, under the first scene that shows it. Written by
 # `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted` (tests/cut.rs).
-suhina-sheet devices: clipped "-60"
+suhina-sheet expanded-multiband: clipped "-60"
+suhina-sheet devices: clipped "1.0 : 1"
 suhina-sheet expanded-viola: clipped "180.00 ms"
+suhina-sheet devices: clipped "200 ms"
 suhina-sheet expanded-violin: clipped "200.00 ms"
 suhina-sheet expanded-cello: clipped "220.00 ms"
 suhina-sheet expanded-double-bass: clipped "230.00 ms"
@@ -12,6 +14,9 @@ suhina-sheet expanded-subtractive: clipped "Filter Freq Mod 1"
 suhina-sheet expanded-subtractive: clipped "Filter Freq Mod 2"
 suhina-sheet devices: clipped "Output"
 suhina-sheet expanded-subtractive: clipped "PB Range"
+suhina-sheet devices: clipped "RMS"
+suhina-sheet devices: clipped "Ratio"
+suhina-sheet devices: clipped "Release"
 suhina-sheet expanded-subtractive: clipped "Shape Mod Source"
 suhina-sheet devices: clipped "Slope"
 suhina-sheet expanded-subtractive: clipped "Square wave below Osc 1 and Osc 2."

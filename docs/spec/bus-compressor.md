@@ -3,7 +3,7 @@ description: The built-in Bus Compressor - its stepped dynamics, detector and st
 read_when: bus compressor, bus-compressor, glue compressor import, glue compressor, stepped ratio attack release, auto release, range limit, soft clip, peak clip, sidechain key, sidechain eq, listen, oversampling
 type: spec
 status: planned
-last_verified: 2026-12-29
+last_verified: 2027-01-01
 covers:
   - devices/bus-compressor/**
   - crates/als/src/devices.rs
