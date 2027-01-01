@@ -210,10 +210,13 @@ fn oscillator_source(prefix: &str) -> OscillatorMixSource {
     OscillatorMixSource {
         wave: format!("{prefix}_wave"),
         shape: (prefix == "osc1").then(|| format!("{prefix}_shape")),
+        pulse_width: None,
         gain: format!("{prefix}_gain"),
         enabled: Some(format!("{prefix}_on")),
         octave: Some(format!("{prefix}_oct")),
+        octave_offset: None,
         detune: (prefix == "osc2").then(|| "osc2_detune".into()),
+        detune_cents: None,
     }
 }
 

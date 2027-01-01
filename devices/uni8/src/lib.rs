@@ -317,10 +317,11 @@ impl Uni8 {
     fn at(sample_rate: f64) -> Self {
         let params = ParamBank::new(&PARAMS);
         let smooth = Smoothed::new(&params, sample_rate);
+        let voice_ramp = Smoother::ramp_frames(SMOOTH_SECONDS, sample_rate);
         let mut device = Self {
             params,
             sample_rate,
-            voices: std::array::from_fn(Voice::at),
+            voices: std::array::from_fn(|slot| Voice::at(slot, voice_ramp)),
             next_seq: 0,
             sustain: false,
             mono_stack: [MonoHeld::EMPTY; MONO_STACK],
@@ -732,7 +733,10 @@ impl Device for Uni8 {
     }
 
     fn reset(&mut self) {
-        self.voices = std::array::from_fn(Voice::at);
+        let sample_rate =
+            if self.sample_rate.is_finite() && self.sample_rate > 0.0 { self.sample_rate } else { DEFAULT_SAMPLE_RATE };
+        let voice_ramp = Smoother::ramp_frames(SMOOTH_SECONDS, sample_rate);
+        self.voices = std::array::from_fn(|slot| Voice::at(slot, voice_ramp));
         self.next_seq = 0;
         self.sustain = false;
         self.mono_stack = [MonoHeld::EMPTY; MONO_STACK];
@@ -746,9 +750,10 @@ impl Device for Uni8 {
     }
 
     fn set_param(&mut self, index: usize, value: f64) {
+        let previous = (index == p::LFO_SYNC || index == p::LFO_SYNCED_RATE).then(|| self.params.get(index));
         let old_mode = (index == p::VOICE_MODE).then(|| self.voice_mode());
         let Some(value) = self.params.set(index, value) else { return };
-        if index == p::LFO_SYNC || index == p::LFO_SYNCED_RATE {
+        if previous.is_some_and(|previous| previous != value) {
             self.lfo_resync = true;
         }
         if index == p::VOICE_MODE {

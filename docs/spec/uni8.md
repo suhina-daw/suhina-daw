@@ -97,7 +97,9 @@ Four expression controls route performance to the sound, all 0 to 100%:
 - **Aftertouch > Filter** (default 50%): up to +3 octaves of cutoff at full pressure and 100%.
 
 Channel pressure (aftertouch) is smoothed with the pitch bend; the expression sensitivity
-parameters and continuous patch controls are smoothed with a 6 ms ramp.
+parameters and continuous patch controls are smoothed with a 6 ms ramp. Velocity changes on an
+active voice retrigger or Mono legato retune ramp over 6 ms, while a fresh voice starts at its
+note's velocity.
 
 ## Voice modes and MIDI
 
@@ -127,12 +129,13 @@ and allocates nothing.
 ## Panel
 
 The panel is built in Rust with the device SDK (`devices/uni8/src/panel.rs`) as one 1080 by 168
-px row using Suhina theme tokens for its cards, headings, dividers and accent states. From left
-to right it has:
+px row using Suhina theme tokens for its flat sections, headings, separators and accent states.
+From left to right it has:
 
-- **OSC / MIX:** a live `OscillatorMixScope` display, lit waveform selectors for Osc 1, Osc 2
-  and Sub, then ten ringed dials (coarse, fine, pulse width and level for each oscillator, plus
-  sub and noise levels).
+- **OSC / MIX:** a live `OscillatorMixScope` display following both main oscillators' wave,
+  pulse width, coarse and fine tuning and level, the sub oscillator's wave and level an octave
+  down, and noise, then lit waveform selectors for Osc 1, Osc 2 and Sub, and ten ringed dials
+  (coarse, fine, pulse width and level for each oscillator, plus sub and noise levels).
 - **FILTER / FILTER ENV:** lit Low-pass, Band-pass and High-pass mode buttons, two filter dials
   (Cutoff and Resonance) and four filter-envelope dials; key tracking and envelope depth are in
   the routing table.

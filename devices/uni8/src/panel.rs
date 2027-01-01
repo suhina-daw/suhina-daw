@@ -4,7 +4,7 @@
 //! Uni8's compact panel (docs/spec/uni8.md): a single 1080 by 168 px studio row with a live
 //! oscillator-mix display at the left, oscillator, filter, LFO and amplitude-envelope sections, a
 //! Modulators / MIDI routing table with editable cells, and the voice controls at the right.
-//! Surfaces, headings and accent states use Suhina's theme tokens. The Unison Spread dial is dimmed
+//! Section separators, headings and accent states use Suhina's theme tokens. The Unison Spread dial is dimmed
 //! whenever Voice Mode is Poly or Mono, and the Legato switch whenever it is not Mono.
 
 use suhina_device_sdk::builtin::{COMPACT_HEIGHT, Layout};
@@ -19,7 +19,6 @@ use crate::params::OSC_WAVES;
 /// The compact panel's width.
 pub const COMPACT_WIDTH: f32 = 1080.0;
 
-const CARD: [u8; 4] = [3, 1, 3, 150];
 const BORDER: [u8; 4] = [3, 1, 4, 140];
 const ACCENT: [u8; 4] = [3, 1, 5, 255];
 const TEXT: [u8; 4] = [3, 1, 1, 230];
@@ -74,9 +73,8 @@ const MIDI_PAGE_ROWS: [ModRow<3>; 2] = [
     ),
 ];
 
-/// Card x and width of the compact panel's six sections, left to right.
-const CARDS: [(f32, f32); 6] =
-    [(2.0, 340.0), (346.0, 152.0), (502.0, 112.0), (618.0, 196.0), (818.0, 116.0), (938.0, 140.0)];
+/// X positions of the 1 px vertical separators between the panel's six flat sections.
+const SECTION_BREAKS: [f32; 5] = [344.0, 500.0, 616.0, 816.0, 936.0];
 /// The instrument's layout: the compact panel.
 pub fn layout() -> Layout {
     Layout { ui: Some(compact()), ..Layout::default() }
@@ -350,8 +348,8 @@ fn table_page<const N: usize>(
 
 fn chrome() -> Vec<Draw> {
     let mut out = Vec::new();
-    for (x, width) in CARDS {
-        out.push(Draw::Rect { rect: [x.into(), 2.0.into(), width.into(), 164.0.into()], color: CARD, radius: 4.0 });
+    for x in SECTION_BREAKS {
+        out.push(Draw::Line { from: [x.into(), 4.0.into()], to: [x.into(), 164.0.into()], color: BORDER, width: 1.0 });
     }
     // Section headings.
     out.push(text_at(6.0, 4.0, "OSC / MIX", 9.0, ACCENT, TextAlign::Left));
@@ -403,18 +401,35 @@ fn compact() -> DeviceUi {
                 OscillatorMixSource {
                     wave: "osc1_wave".into(),
                     shape: None,
+                    pulse_width: Some("osc1_pulse_width".into()),
                     gain: "osc1_level".into(),
                     enabled: None,
                     octave: None,
-                    detune: None,
+                    octave_offset: None,
+                    detune: Some("osc1_coarse".into()),
+                    detune_cents: Some("osc1_fine".into()),
                 },
                 OscillatorMixSource {
                     wave: "osc2_wave".into(),
                     shape: None,
+                    pulse_width: Some("osc2_pulse_width".into()),
                     gain: "osc2_level".into(),
                     enabled: None,
                     octave: None,
+                    octave_offset: None,
+                    detune: Some("osc2_coarse".into()),
+                    detune_cents: Some("osc2_fine".into()),
+                },
+                OscillatorMixSource {
+                    wave: "sub_wave".into(),
+                    shape: None,
+                    pulse_width: None,
+                    gain: "sub_level".into(),
+                    enabled: None,
+                    octave: None,
+                    octave_offset: Some(-1.0),
                     detune: None,
+                    detune_cents: None,
                 },
             ],
             noise: Some(NoiseMixSource { gain: "noise_level".into(), enabled: None }),

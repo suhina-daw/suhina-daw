@@ -904,10 +904,12 @@ impl DeviceUi {
                             for id in [
                                 Some(&source.wave),
                                 source.shape.as_ref(),
+                                source.pulse_width.as_ref(),
                                 Some(&source.gain),
                                 source.enabled.as_ref(),
                                 source.octave.as_ref(),
                                 source.detune.as_ref(),
+                                source.detune_cents.as_ref(),
                             ]
                             .into_iter()
                             .flatten()
@@ -927,20 +929,28 @@ impl DeviceUi {
                         };
                         let shape_ok =
                             |id: Option<&str>| id.is_none_or(|id| find(id).is_some_and(|p| p.min == 0. && p.max == 1.));
+                        let width_ok =
+                            |id: Option<&str>| id.is_none_or(|id| find(id).is_some_and(|p| p.min == 0. && p.max == 1.));
                         let gain_ok = |id: &str| find(id).is_some_and(|p| p.min < 0. && p.max > 0.);
                         let toggle_ok = |id: &str| find(id).is_some_and(|p| p.min == 0. && p.max == 1.);
                         let pitch_ok = |id: &str, limit: f64| {
                             find(id).is_some_and(|p| p.min >= -limit && p.max <= limit && p.min < p.max)
+                        };
+                        let offset_ok = |offset: Option<f64>| {
+                            offset.is_none_or(|offset| offset.is_finite() && (-6.0..=6.0).contains(&offset))
                         };
                         let sources_ok = !sources.is_empty()
                             && sources.len() <= 4
                             && sources.iter().all(|source| {
                                 wave_ok(&source.wave)
                                     && shape_ok(source.shape.as_deref())
+                                    && width_ok(source.pulse_width.as_deref())
                                     && gain_ok(&source.gain)
                                     && source.enabled.as_deref().is_none_or(toggle_ok)
                                     && source.octave.as_deref().is_none_or(|id| pitch_ok(id, 6.))
+                                    && offset_ok(source.octave_offset)
                                     && source.detune.as_deref().is_none_or(|id| pitch_ok(id, 24.))
+                                    && source.detune_cents.as_deref().is_none_or(|id| pitch_ok(id, 1200.))
                             });
                         let noise_ok = noise
                             .as_ref()

@@ -559,3 +559,99 @@ fn unison_spread_updates_held_unison_voices_smoothly() {
     let max_detune = device.voices.iter().map(|voice| voice.detune_cents.abs()).fold(0.0f64, f64::max);
     assert!((max_detune - 30.0).abs() < 1e-3, "the held stack reaches full detune: {max_detune}");
 }
+
+#[test]
+fn reapplying_unchanged_sync_settings_does_not_reset_synced_lfo_cycles() {
+    fn configure() -> Uni8 {
+        let mut device = Uni8::new();
+        clean(&mut device);
+        set(&mut device, "filter_cutoff", 1_000.0);
+        set(&mut device, "lfo_sync", 1.0);
+        set(&mut device, "lfo_wave", 4.0);
+        set(&mut device, "lfo_synced_rate", 3.0);
+        set(&mut device, "lfo_filter_amount", 1.0);
+        device.reset();
+        device.event(NoteEvent::On { key: 60, velocity: 0.8 });
+        device
+    }
+    fn render_playing(device: &mut Uni8, start_frame: usize, frames: usize) -> Vec<f32> {
+        let mut out = vec![0.0f32; frames * 2];
+        let mut done = 0;
+        while done < frames {
+            let block = (frames - done).min(512);
+            let beat = (start_frame + done) as f64 / SR * (120.0 / 60.0);
+            device
+                .process(&ProcessContext { tempo: 120.0, beat, playing: true }, &mut out[done * 2..(done + block) * 2]);
+            done += block;
+        }
+        out
+    }
+    let mut uninterrupted = configure();
+    let mut reapplied = configure();
+    let split = 31_200;
+    let total = 62_400;
+    let mut expected = render_playing(&mut uninterrupted, 0, split);
+    let mut actual = render_playing(&mut reapplied, 0, split);
+    set(&mut reapplied, "lfo_sync", 1.0);
+    set(&mut reapplied, "lfo_synced_rate", 3.0);
+    expected.extend(render_playing(&mut uninterrupted, split, total - split));
+    actual.extend(render_playing(&mut reapplied, split, total - split));
+    assert_eq!(actual, expected, "reapplying unchanged sync settings keeps the synced LFO cycles");
+}
+
+#[test]
+fn velocity_changes_on_reused_voices_ramp_instead_of_stepping() {
+    let peak = |samples: &[f32]| samples.iter().fold(0.0f32, |peak, value| peak.max(value.abs()));
+    let mut device = Uni8::new();
+    clean(&mut device);
+    set(&mut device, "voice_mode", 1.0);
+    set(&mut device, "legato", 0.0);
+    set(&mut device, "amp_env_attack", 0.001);
+    set(&mut device, "amp_env_decay", 0.01);
+    set(&mut device, "amp_env_sustain", 1.0);
+    set(&mut device, "amp_env_release", 0.5);
+    set(&mut device, "vel_to_amp", 1.0);
+    device.reset();
+    device.event(NoteEvent::On { key: 60, velocity: 1.0 });
+    render(&mut device, 2_000);
+    device.event(NoteEvent::Off { key: 60, velocity: 0.0 });
+    let tail = render(&mut device, 2_000);
+    let before = peak(&tail);
+    assert!(before > 0.05, "the release tail is sounding: {before}");
+    device.event(NoteEvent::On { key: 60, velocity: 0.01 });
+    let first = render(&mut device, 1);
+    let after = peak(&first);
+    assert!(
+        after > before * 0.2,
+        "a same-key retrigger ramps velocity instead of stepping 100x lower: before {before}, after {after}"
+    );
+    render(&mut device, 300);
+    let settled = render(&mut device, 512);
+    let settled_peak = peak(&settled);
+    assert!(
+        settled_peak < before * 0.05,
+        "the lower velocity applies after the ramp: before {before}, settled {settled_peak}"
+    );
+
+    let mut legato = Uni8::new();
+    clean(&mut legato);
+    set(&mut legato, "voice_mode", 1.0);
+    set(&mut legato, "legato", 1.0);
+    set(&mut legato, "amp_env_attack", 0.001);
+    set(&mut legato, "amp_env_decay", 0.01);
+    set(&mut legato, "amp_env_sustain", 1.0);
+    set(&mut legato, "vel_to_amp", 1.0);
+    legato.reset();
+    legato.event(NoteEvent::On { key: 60, velocity: 1.0 });
+    render(&mut legato, 2_000);
+    let held = render(&mut legato, 64);
+    let before = peak(&held);
+    assert!(before > 0.05, "the legato note is sounding: {before}");
+    legato.event(NoteEvent::On { key: 67, velocity: 0.01 });
+    let first = render(&mut legato, 1);
+    let after = peak(&first);
+    assert!(
+        after > before * 0.2,
+        "a legato retune ramps velocity instead of stepping 100x lower: before {before}, after {after}"
+    );
+}

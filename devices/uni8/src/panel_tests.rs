@@ -44,13 +44,45 @@ fn the_panel_has_a_live_oscillator_mix_scope() {
     assert!(matches!(
         &scope.widget,
         Some(Widget::OscillatorMixScope { sources, noise: Some(noise) })
-            if sources.len() == 2
+            if sources.len() == 3
                 && sources[0].wave == "osc1_wave"
                 && sources[1].wave == "osc2_wave"
+                && sources[2].wave == "sub_wave"
                 && sources[0].gain == "osc1_level"
                 && sources[1].gain == "osc2_level"
+                && sources[2].gain == "sub_level"
+                && sources[0].pulse_width.as_deref() == Some("osc1_pulse_width")
+                && sources[1].pulse_width.as_deref() == Some("osc2_pulse_width")
+                && sources[0].detune.as_deref() == Some("osc1_coarse")
+                && sources[0].detune_cents.as_deref() == Some("osc1_fine")
+                && sources[1].detune.as_deref() == Some("osc2_coarse")
+                && sources[1].detune_cents.as_deref() == Some("osc2_fine")
+                && sources[2].octave_offset == Some(-1.0)
                 && noise.gain == "noise_level"
     ));
+}
+
+#[test]
+fn the_panel_uses_flat_section_separators() {
+    let canvas = panel();
+    let chrome = canvas.controls.iter().find(|control| control.id == "chrome").expect("panel chrome");
+    let Some(Widget::Graphic { drawing }) = &chrome.widget else { panic!("panel chrome is a drawing") };
+    assert!(
+        !drawing.iter().any(|draw| matches!(draw, Draw::Rect { .. })),
+        "the panel draws flat sections and separators, not cards"
+    );
+    for x in [344.0f32, 500.0, 616.0, 816.0, 936.0] {
+        assert!(
+            drawing.iter().any(|draw| matches!(
+                draw,
+                Draw::Line { from, to, width, .. }
+                    if from[0].evaluate(&|_, _, _| 0.) == x
+                        && to[0].evaluate(&|_, _, _| 0.) == x
+                        && *width == 1.0
+            )),
+            "missing separator at {x}"
+        );
+    }
 }
 
 #[test]

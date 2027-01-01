@@ -5,6 +5,7 @@
 //! noise, a resonant state-variable filter, filter and amplitude ADSR envelopes and equal-power
 //! pan. All state is bounded and every operation is allocation-free.
 
+use suhina_dsp::Smoother;
 use suhina_dsp::envelope::{Adsr, AdsrStage};
 use suhina_dsp::oscillator::{Waveform, pulse, sample as osc_sample};
 use suhina_dsp::pan;
@@ -116,6 +117,7 @@ pub(crate) struct Voice {
     pub active: bool,
     pub key: u8,
     pub velocity: f32,
+    velocity_smooth: Smoother,
     pub down: bool,
     pub sustained: bool,
     pub seq: i64,
@@ -139,14 +141,15 @@ pub(crate) struct Voice {
 }
 
 impl Voice {
-    /// An inactive voice for `slot`.
-    pub fn at(slot: usize) -> Self {
+    /// An inactive voice for `slot`, with `velocity_ramp` frames for velocity changes on reuse.
+    pub fn at(slot: usize, velocity_ramp: u32) -> Self {
         let slot = (slot % UNISON_VOICES) as u8;
         let noise_seed = noise_seed_for_slot(slot);
         Self {
             active: false,
             key: 0,
             velocity: 0.0,
+            velocity_smooth: Smoother::new(0.0, velocity_ramp),
             down: false,
             sustained: false,
             seq: -1,
@@ -196,6 +199,7 @@ impl Voice {
         self.sustained = false;
         self.key = key;
         self.velocity = if velocity.is_finite() { velocity.clamp(0.0, 1.0) } else { 0.0 };
+        let velocity = self.velocity;
         self.seq = seq;
         self.pan = if pan.is_finite() { pan.clamp(-1.0, 1.0) } else { 0.0 };
         self.detune_cents = if detune_cents.is_finite() { detune_cents.clamp(-100.0, 100.0) } else { 0.0 };
@@ -220,6 +224,9 @@ impl Voice {
             self.noise_state = self.noise_seed;
             self.env_filter.reset();
             self.env_amp.reset();
+            self.velocity_smooth.reset(velocity);
+        } else {
+            self.velocity_smooth.set_target(velocity);
         }
         self.env_filter.gate_on();
         self.env_amp.gate_on();
@@ -229,6 +236,7 @@ impl Voice {
     pub fn retune(&mut self, key: u8, velocity: f32, glide_seconds: f64) {
         self.key = key;
         self.velocity = if velocity.is_finite() { velocity.clamp(0.0, 1.0) } else { 0.0 };
+        self.velocity_smooth.set_target(self.velocity);
         self.pitch_target = f64::from(key);
         let glides =
             glide_seconds.is_finite() && glide_seconds > 0.0 && (self.pitch_now - self.pitch_target).abs() > 1e-9;
@@ -281,7 +289,7 @@ impl Voice {
         let filter_env =
             self.env_filter.next(f.filter_env[0], f.filter_env[1], f.filter_env[2], f.filter_env[3], sample_rate);
         let amp_env = self.env_amp.next(f.amp_env[0], f.amp_env[1], f.amp_env[2], f.amp_env[3], sample_rate);
-        let velocity = f64::from(self.velocity.clamp(0.0, 1.0));
+        let velocity = f64::from(self.velocity_smooth.next_value()).clamp(0.0, 1.0);
         let pressure = if f.pressure.is_finite() { f.pressure.clamp(0.0, 1.0) } else { 0.0 };
         let lfo = if f.lfo_value.is_finite() { f.lfo_value.clamp(-1.0, 1.0) } else { 0.0 };
         let bend = if f.pitch_bend_semitones.is_finite() { f.pitch_bend_semitones } else { 0.0 };

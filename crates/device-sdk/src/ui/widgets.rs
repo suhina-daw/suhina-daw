@@ -238,9 +238,10 @@ pub enum Widget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resonance: Option<String>,
     },
-    /// Host-drawn live preview of a summed oscillator mix. Each source's wave, shape, level and
-    /// optional enabled, octave and detune follow existing parameters; the host draws two cycles
-    /// of the first source and clamps the sum to the scope's amplitude.
+    /// Host-drawn live preview of a summed oscillator mix. Each source's wave, shape or pulse
+    /// width, level and optional enabled, octave, fixed octave offset and detune controls follow
+    /// existing parameters; the host draws two cycles of the first source and clamps the sum to
+    /// the scope's amplitude.
     OscillatorMixScope {
         sources: Vec<OscillatorMixSource>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -398,6 +399,10 @@ pub struct OscillatorMixSource {
     /// Optional 0..1 Shape parameter; without one the drawn shape is zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<String>,
+    /// Optional 0..1 pulse-width parameter used directly as the duty cycle of a Pulse wave
+    /// instead of `shape`, clamped to 5%..95%; ignored by other waves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pulse_width: Option<String>,
     /// Level parameter in decibels.
     pub gain: String,
     /// Optional 0..1 toggle that mutes the source when off.
@@ -406,9 +411,15 @@ pub struct OscillatorMixSource {
     /// Optional integer octave parameter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub octave: Option<String>,
+    /// Optional fixed octave offset added to the source's pitch, in octaves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub octave_offset: Option<f64>,
     /// Optional detune parameter in semitones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detune: Option<String>,
+    /// Optional detune parameter in cents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detune_cents: Option<String>,
 }
 
 /// The white-noise source in a [`Widget::OscillatorMixScope`] preview.

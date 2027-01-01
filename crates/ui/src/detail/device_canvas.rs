@@ -1412,7 +1412,7 @@ fn oscillator_waveform(p: &GraphParameter) -> suhina_dsp::oscillator::Waveform {
             "saturated" => Waveform::Saturated,
             "saw" => Waveform::Saw,
             "pulse" => Waveform::Pulse,
-            "rectangle" => Waveform::Rectangle,
+            "square" | "rectangle" => Waveform::Rectangle,
             _ => return None,
         })
     });
@@ -1506,7 +1506,10 @@ fn oscillator_mix_preview(
     let pitch = |source: &OscillatorMixSource| {
         let octave = source.octave.as_deref().and_then(|id| scope_parameter(parameters, id)).map_or(0.0, live_value);
         let detune = source.detune.as_deref().and_then(|id| scope_parameter(parameters, id)).map_or(0.0, live_value);
-        octave + detune / 12.0
+        let cents =
+            source.detune_cents.as_deref().and_then(|id| scope_parameter(parameters, id)).map_or(0.0, live_value);
+        let offset = source.octave_offset.filter(|offset| offset.is_finite()).unwrap_or(0.0);
+        offset + octave + detune / 12.0 + cents / 1200.0
     };
     let reference = sources.first().map(pitch).unwrap_or(0.0);
     let active: Vec<_> = sources
@@ -1521,9 +1524,14 @@ fn oscillator_mix_preview(
                 .as_deref()
                 .and_then(|id| scope_parameter(parameters, id))
                 .map_or(0.0, |p| live_value(p).clamp(0.0, 1.0));
+            let pulse_width = source
+                .pulse_width
+                .as_deref()
+                .and_then(|id| scope_parameter(parameters, id))
+                .map(|p| live_value(p).clamp(0.05, 0.95));
             let gain = scope_parameter(parameters, &source.gain).map_or(0.0, |p| mix_gain(live_value(p)));
             let ratio = 2f64.powf(pitch(source) - reference);
-            Some((wave, shape, gain, ratio))
+            Some((wave, shape, pulse_width, gain, ratio))
         })
         .collect();
     let noise_gain = noise.filter(|noise| enabled(&noise.enabled)).and_then(|noise| {
@@ -1534,8 +1542,15 @@ fn oscillator_mix_preview(
         .map(|i| {
             let t = i as f64 / samples as f64;
             let mut sum = 0.0;
-            for &(waveform, shape, gain, ratio) in &active {
-                sum += gain * suhina_dsp::oscillator::sample(waveform, t * cycles * ratio, shape, 0.0);
+            for &(waveform, shape, pulse_width, gain, ratio) in &active {
+                let phase = t * cycles * ratio;
+                let value = match (waveform, pulse_width) {
+                    (suhina_dsp::oscillator::Waveform::Pulse, Some(width)) => {
+                        suhina_dsp::oscillator::pulse(phase, width, 0.0)
+                    }
+                    _ => suhina_dsp::oscillator::sample(waveform, phase, shape, 0.0),
+                };
+                sum += gain * value;
             }
             if let Some(gain) = noise_gain {
                 sum += gain * mix_noise_sample(i);
