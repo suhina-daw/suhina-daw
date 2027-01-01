@@ -1,6 +1,6 @@
 ---
 description: How the browser behaves: places, categories, search, the tree, previewing, dragging samples, MIDI files, devices, presets and plug-ins into the project, pins, recent items, tags, tag folders, collapsible and reorderable sections
-read_when: browser, quick add, quick-add palette, Ctrl+P, add by name, library, samples, drag from the browser, drop files, preview, audition, search, folders, pinned, recent, color tags, tag folders, tag ids, collapsible sections, section order, track.add, clip.addFiles, library commands, preview.play, MIDI file import, .mid, presets, .syx, .sd, new track, empty area
+read_when: browser, quick add, quick-add palette, Ctrl+P, add by name, library, samples, drag from the browser, drop files, preview, audition, search, folders, pinned, recent, color tags, tag folders, tag ids, collapsible sections, section order, track.add, clip.addFiles, library commands, preview.play, MIDI file import, .mid, presets, my presets, preset author, preset description, device.setPresetDetails, .syx, .sd, new track, empty area
 type: spec
 status: draft
 last_verified: 2026-12-31
@@ -40,6 +40,7 @@ project.
   file by its absolute path, a voice in a preset bank by `<path>#<n>` (1–32), a built-in effect or instrument
   by `device:<id>`, a plug-in by `plugin:<spec>` (the spec `plugin.list` gives), a preset that
   ships with Suhina by `stock:<device id>/<name>`.
+- **Collection:** a named list of presets ([presets](presets.md)), listed while Presets is chosen.
 - **Folder:** a folder the user added to the browser. Only added folders are listed; there are
   none at first.
 - **Place:** what the sidebar offers: Pinned, the Recent groups and the folders.
@@ -70,7 +71,7 @@ From top to bottom (sizes in components.md › Browser):
    Browser › Recent's kinds is Chips, All and Recent's kinds. The sidebar alone chooses what the
    list shows (#711): there is no second row of categories to contradict it.
 3. **Sidebar** (left part) and **results** (right part).
-4. **Preview strip** for the selected sample or MIDI file.
+4. **Preview strip** for the selected sample or MIDI file, or what the selected preset says about itself.
 5. **Footer:** the tags (dots that filter) and the count ("312 items", "3 selected").
 
 The panel is on the left of the main view, or on the right (Settings › Browser ›
@@ -218,12 +219,11 @@ desktop's file manager is asked through its `org.freedesktop.FileManager1` servi
 and where none answers its folder is opened with `xdg-open`); Refresh (a folder: lists it again
 from disk).
 
-A **user preset** row — one of the library's own `Presets/<device>/` files (`device.savePreset`'s
-or an Instrument preset's collected form), or a drum kit's `Presets/drum-kit/` preset, not a
-stock preset, a `.syx` bank or voice, or a preset in an added folder — also has **Delete**. The
-first click arms it and names the preset
-("Delete Home Squeeze?"), with **Keep** standing it down; leaving the menu cancels it. The second
-click moves the `.preset.suhina` file, and the sibling `<name>.assets/` folder a collected
+A **user preset** row — one of the library's own `Presets/<device>/User/` files (`device.savePreset`'s
+or an Instrument preset's collected form), or a drum kit's `Presets/drum-kit/User/` preset, not a
+stock preset, a `.syx` bank or voice, or a preset in an added folder — also has **Delete…**. This closes the menu and opens a dialog
+naming the preset. **Cancel**, Escape or closing the dialog leaves it in place.
+**Move to Trash** moves the `.preset.suhina` file, and the sibling `<name>.assets/` folder a collected
 Instrument preset keeps its source in, to the system's Trash (Recycle Bin on Windows, freedesktop
 Trash on Linux), removes the item's pin, recent entries and color tags from `browser.json`, and
 reads the Presets folder again so its row leaves every place without a restart. A project is not
@@ -249,6 +249,19 @@ Left closes an open one or goes up to the folder or heading the row is in.
 The preview strip shows the selected sample or MIDI file: a play button, the name, duration,
 tempo (BPM) and key when known, and a waveform (a sample) or a strip of the notes (a MIDI file),
 with the part played so far brighter and a playhead.
+
+With a preset selected (a stock preset, or a `.preset.suhina` file) the strip shows its name, who
+made it (the artist name when there is one, else the author), its description and its tags. A text
+cut by the panel's width is shown whole by pointing at it. **Edit**, there for the person's own
+presets only, opens a field for the author, the artist name, the description and the tags (with
+commas between them), and the strip grows to hold them. A text is saved as its field is left, by
+Enter, Tab or a click elsewhere, another item in the list included; Escape in the field puts back
+what the preset has. A text that is refused stays in its field, also when another item is
+selected and the fields are opened again later, and the status line says why. **Undo** takes back
+the last saved edit of the preset, one at a time, whatever was edited after it, until Suhina is
+closed or the preset deleted. **Done** closes the fields, unless a text in them was refused: that
+one is corrected, or put back with Escape, first. A search on screen is run again when the fields
+close, so the preset does not leave the list while it is being edited. Each edit runs `device.setPresetDetails`.
 
 - **Preview selected file** (Settings › Browser › Preview selected file, on by default): selecting a sample
   or MIDI file previews it. Off, previewing takes the play button or a click on the waveform.
@@ -454,7 +467,13 @@ A **preset** is its device with the preset's values: a DX7 voice is the FM synth
 voice (a bank adds its first voice; a voice row inside the bank adds that voice). A
 `.preset.suhina` file is the device it names. The ones that ship with Suhina are listed under their
 device twice: a built-in device with presets opens on them with its chevron, and *Stock presets* in
-All and Presets holds a heading per device (search finds them by name and tag). The device's own
+All and Presets holds a heading per device. The person's own, the ones in the library's
+`Presets/<device>/User/` folders, are listed the same way under the device and under a heading of
+their own, *My presets*, which is there once they have saved one. Search finds both by name, author,
+artist name, description and tag, and lists each once, also when the library's folder is one of the
+browser's folders. One of the person's own with the name and the sound of a stock preset is listed
+in its place. The copies in `Presets/<device>/Suhina/` are not listed
+([ADR 0036](../decisions/0036-library-and-shipped-content.md) › Amendment: the preset folders). The device's own
 row, dragged or double-clicked, adds it at its defaults, and a preset's row adds it with that
 preset. A device added from a preset takes the preset's name as its device name, which its header
 and menus show, and hovering its title says "Preset of <device>" (a plug-in preset file's name is
@@ -564,10 +583,9 @@ choice goes on that track's chain as any device added from the palette does.
 - **Keys:** Up and Down move the lit row, wrapping round; Enter adds the lit item and closes;
   a click on a row adds it and closes; Escape or a click outside closes without changing
   anything. Letting go of a modifier does not close it.
-- **Deleting a user preset:** right-clicking a user preset row offers **Delete**, asking
-  first the way the browser's row menu does: the first click arms it and names the preset,
-  **Keep** or leaving the menu cancels, and the second click moves the preset and its sibling
-  `.assets` folder to the system Trash as `device.deletePreset` does; the row leaves the list
+- **Deleting a user preset:** right-clicking a user preset row opens the same **Delete…**
+  action and confirmation dialog as the browser. Confirming moves the preset and its sibling
+  `.assets` folder to the system Trash as `device.deletePreset` does and the row leaves the list
   at once. Stock presets, `.syx` banks and voices, and presets in added folders have no Delete.
 - **What a choice runs**, each one command and one undo step, so agents and the CLI do the same:
   a device on the target track is `device.add` (built-in) or `device.addPlugin` (plug-in), and
@@ -739,7 +757,7 @@ the CLI can do the same.
 | `library.refresh` | `folder?` | reads a folder (or every folder) again |
 | `library.list` | `folder` | what is directly in a folder: sub-folders and files of the kinds above, with kind and size |
 | `library.search` | `text?`, `category?`, `place?`, `tags?`, `limit?` | matching items as in *Results* (`limit` at most 500); `place` takes a tag's place (`tag:<name>`, `tag:#<id>`, or the ids joined `tag:#<id>+#<id>` for a place of several, [#1254]), which lists the items carrying it or any of them of any kind no matter the folders, a tagged library folder among them as an item of kind `folder` (as `pinned` lists a pinned one, [#1254] review); `tags` narrows a listed place to its items carrying one of them, and filters the rest of the search ([#1250] review); a plug-in's item carries its `format` (`vst2`, `vst3`, `clap`) |
-| `library.info` | `item` | a file's kind, size, duration, sample rate, channels, tempo (and where it came from) and key; a Stems file's stems and mastering; a MIDI file's tracks with their notes; a preset's voices; a plug-in preset's `format` (`vst2`, `vst3`), `shape` (`program`, `bank`, `preset`), the `plugin` it was saved from (its id as `plugin.list` gives it) and a bank's `programs`; a built-in device's or plug-in's role (and a plug-in's vendor, format and version); the item's tags |
+| `library.info` | `item` | a file's kind, size, duration, sample rate, channels, tempo (and where it came from) and key; a Stems file's stems and mastering; a MIDI file's tracks with their notes; a preset's voices, `author`, `artist`, `description` and `preset_tags`; a plug-in preset's `format` (`vst2`, `vst3`), `shape` (`program`, `bank`, `preset`), the `plugin` it was saved from (its id as `plugin.list` gives it) and a bank's `programs`; a built-in device's or plug-in's role (and a plug-in's vendor, format and version); the item's tags |
 | `library.pinned` | | the pinned items |
 | `library.pin`, `library.unpin` | `item` | pins or unpins an item |
 | `library.recent` | `group?` | the recent items of one group or all |
@@ -758,7 +776,8 @@ the CLI can do the same.
 | `library.moveTo` | `items`, `folder` | moves files (at most 4096) into a folder that exists, named as `library.copyTo` names copies; their pins, recent places and tags go with them and the folders are read again; returns what was `moved` (from, to), what is `missing`, what was `kept` (in that folder already, or played by an open project) and what `failed`; not to an agent attached to the app (#943) |
 | `library.copyTo` | `items`, `folder` | copies files (at most 4096) into a folder that exists, under their own names or the first numbered one free (`Kick 2.wav`); never overwrites; returns what was `copied` (from, to), what is `missing` and what `failed` (#865) |
 | `library.findFiles` | `names`, `folder?` | finds files by name for missing files: in the folders' index and the active project's folder, or by walking `folder` ([missing files](missing-files.md)) |
-| `device.deletePreset` | `preset` | moves a user preset (a `.preset.suhina` file in the library's `Presets/<device>/` folder, as `library.search` gives it) and its sibling `<name>.assets/` folder to the system Trash; removes its pin, recent entries and tags and reads the Presets folder again; refuses stock presets, `.syx` banks and voices, other files, missing files, files outside `Presets/` and paths carrying `..`; not to an agent (#1870) |
+| `device.deletePreset` | `preset` | moves a user preset (a `.preset.suhina` file in the library's `Presets/<device>/User/` folder, as `library.search` gives it) and its sibling `<name>.assets/` folder to the system Trash; removes its pin, recent entries and tags and reads the Presets folder again; refuses stock presets and their copies in `Suhina/`, `.syx` banks and voices, other files, missing files, files outside `Presets/` and paths carrying `..`; not to an agent (#1870) |
+| `device.setPresetDetails` | `preset`, `author?`, `artist?`, `description?`, `tags?` | changes what a user preset says about itself, for a device's preset or a drum kit's ([ADR 0014](../decisions/0014-stock-presets.md) › Amendment: preset version 4): what is left out stays, an empty text or list takes it away, the sound is not touched; returns the details and, in `before`, the ones it had; refuses what `device.deletePreset` refuses and a text over its limit; not to an agent |
 
 **Project** (on the active project, one undo step each):
 

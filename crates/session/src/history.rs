@@ -14,16 +14,13 @@ pub(crate) struct DiskChange {
     pub(crate) path: PathBuf,
     /// The file's bytes before the edit; `None` when it did not exist.
     pub(crate) before: Option<Vec<u8>>,
-    /// The file's bytes after the edit.
-    pub(crate) after: Vec<u8>,
+    /// The file's bytes after the edit; `None` when the edit took it away.
+    pub(crate) after: Option<Vec<u8>>,
 }
 
 impl DiskChange {
     fn write(&self, after: bool) -> std::io::Result<()> {
-        if after {
-            return suhina_fs::write_atomic(&self.path, &self.after);
-        }
-        match &self.before {
+        match if after { &self.after } else { &self.before } {
             Some(bytes) => suhina_fs::write_atomic(&self.path, bytes),
             None => match std::fs::remove_file(&self.path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
@@ -57,7 +54,7 @@ fn current_matches(path: &std::path::Path, expected: Option<&[u8]>) -> Result<bo
 /// open project or tab changed that library file), and puts earlier writes back on failure.
 pub(crate) fn apply_disk_changes(changes: &[DiskChange], after: bool) -> Result<(), String> {
     for change in changes {
-        let expected = if after { change.before.as_deref() } else { Some(change.after.as_slice()) };
+        let expected = if after { change.before.as_deref() } else { change.after.as_deref() };
         if !current_matches(&change.path, expected)? {
             let action = if after { "redo" } else { "undo" };
             return Err(format!(

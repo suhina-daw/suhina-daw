@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use cmd::audio::audio;
 use cmd::mcp::mcp;
 use cmd::plugin::{plugin, plugins};
+use cmd::preset::preset;
 use cmd::theme::theme;
 
 use suhina_automation::{SuhinaMcp, Workspace, render_wavs, scene_as_arrangement};
@@ -25,6 +26,8 @@ usage: suhina-cli render (<project.als> | --demo) -o <out.wav> [--cue <cue.wav>]
        suhina-cli save (<project.als> | --demo) -o (<out.suhina> | <out.dawproject>)
        suhina-cli play (<project.als> | --demo) [--scene <n> | --launcher] [<fm>] [<output>]
        suhina-cli fm-synth voices <file.syx>
+       suhina-cli preset check [--no-file-limit] <file or folder>...
+       suhina-cli preset [--library <folder>] <command> ['<parameters as JSON>']
        suhina-cli theme (pack <theme-folder> [-o <out.theme.suhina>] | validate (<file.theme.suhina> | <folder>))
        suhina-cli commands [--markdown]
        suhina-cli mcp [--read-root <dir>] [--write-root <dir>] [--audio]
@@ -75,6 +78,16 @@ commands:
             plug-in a type of preset opens in (list gives the types and the choices), or without
             one the default again
   fm-synth  fm-synth voices: list the voices in a DX7 voice or bank file (.syx)
+  preset    preset check: check preset files by the rules for sharing one with others (known
+            fields, device and parameters, every value in range, no file of its own, plain
+            texts), and print a line for each fault: <file>: <field>: <reason>. A folder is
+            searched for .preset.suhina files. Exits with 0 when every file passes, 1 when one
+            fails and 2 when used wrong. At most 20 files pass at once, as in one submission,
+            unless --no-file-limit is given.
+            preset <command>: run a command of your presets and collections, such as
+            collection.list, collection.create, preset.export or preset.import, on your library
+            or the one in --library, and print its answer as JSON; suhina-cli commands lists
+            them with their parameters
   theme     theme pack: pack a theme's folder (its theme.css and files) into a theme package
             with a manifest of each file's SHA-256 sum, after checking it as an import does;
             the package is <folder name>.theme.suhina beside the folder unless -o names it;
@@ -201,6 +214,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("preset") => preset(args.get(1..).unwrap_or_default()),
         Some("--version" | "-V") => {
             println!("suhina-cli {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS

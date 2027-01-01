@@ -49,6 +49,8 @@ map_dot_size = 150
 map_label_size = 50
 map_window = on
 map_window_rect = 10, 20, 640, 480
+preset_window = on
+preset_window_rect = 30, 40, 420, 560
 audio_host = ASIO
 audio_device = Interface
 audio_sample_rate = 96000
@@ -106,6 +108,8 @@ fn a_settings_file_from_before_the_regrouping_loads_with_the_same_values() {
         map_label_size: 50,
         map_window: true,
         map_window_rect: Some([10, 20, 640, 480]),
+        preset_window: true,
+        preset_window_rect: Some([30, 40, 420, 560]),
         audio_host: "ASIO".into(),
         audio_device: "Interface".into(),
         audio_sample_rate: 96_000,
@@ -211,6 +215,8 @@ fn settings_survive_a_round_trip() {
         zoom: 130,
         map_window: true,
         map_window_rect: Some([-1600, 40, 900, 700]),
+        preset_window: true,
+        preset_window_rect: Some([-900, 60, 420, 560]),
         color_window_rect: Some([-1200, 90, 340, 315]),
         saved_colors: vec![suhina_engine::model::Rgb(37, 119, 231), suhina_engine::model::Rgb(230, 12, 90)],
         backup: suhina_session::backup::Interval::Minutes(240),

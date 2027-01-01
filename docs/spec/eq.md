@@ -704,8 +704,8 @@ Measurements in canvas px, `[x, y, w, h]`:
   Bass Room, Mid-Side Widening, Gentle Master Tilt, Telephone, De-Esser (a Dynamic bell at 6.5 kHz,
   Q 2, −8 dB over −30 dB, automatic times) and Resonance Tamer (a wide Soft Spectral bell at
   2.5 kHz, −6 dB, Detail 70 %, automatic times). Each names every parameter, the
-  bands it does not use out of use, and each has a golden render (`preset-<name>.f32` in
-  `devices/eq/tests/golden`).
+  bands it does not use out of use, and each of these eight has a golden render
+  (`preset-<name>.f32` in `devices/eq/tests/golden`), which a new preset does not need.
 
 ### Mouse and keys
 

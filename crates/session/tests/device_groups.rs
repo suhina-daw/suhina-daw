@@ -867,7 +867,7 @@ fn a_kit_preset_round_trips_returns_and_sends() {
     run(&mut session, "pad.setSend", json!({ "track": 1, "device": 0, "pad": 3, "return": 0, "amount": 0.6 })).unwrap();
     run(&mut session, "pad.setReturnMute", json!({ "track": 1, "device": 0, "return": 0, "mute": true })).unwrap();
     run(&mut session, "device.savePreset", json!({ "track": 1, "device": 0, "name": "Send Kit" })).unwrap();
-    let preset = dir.join("Presets/drum-kit/Send Kit.drum-kit.preset.suhina");
+    let preset = dir.join("Presets/drum-kit/User/Send Kit.drum-kit.preset.suhina");
     assert!(preset.is_file());
     let mut target = Session::new(project(true));
     target.set_library_base(dir.clone());
@@ -896,7 +896,7 @@ fn a_kit_preset_round_trips_midi_effects_and_layered_pads() {
     run(&mut session, "pad.setVelocityRange", json!({ "track": 1, "device": 0, "pad": 0, "low": 20, "high": 100 }))
         .unwrap();
     run(&mut session, "device.savePreset", json!({ "track": 1, "device": 0, "name": "Layer Kit" })).unwrap();
-    let preset = dir.join("Presets/drum-kit/Layer Kit.drum-kit.preset.suhina");
+    let preset = dir.join("Presets/drum-kit/User/Layer Kit.drum-kit.preset.suhina");
     let mut target = Session::new(project(true));
     target.set_library_base(dir.clone());
     run(&mut target, "device.add", json!({ "track": 1, "preset": preset })).unwrap();
@@ -941,7 +941,7 @@ fn pad_out_note_is_set_validated_and_survives_gestures_and_presets() {
     run(
         &mut target,
         "device.add",
-        json!({ "track": 1, "preset": dir.join("Presets/drum-kit/Note Kit.drum-kit.preset.suhina") }),
+        json!({ "track": 1, "preset": dir.join("Presets/drum-kit/User/Note Kit.drum-kit.preset.suhina") }),
     )
     .unwrap();
     assert_eq!(devices(&target)[0].as_group().unwrap().branches[40].out_note, Some(61));

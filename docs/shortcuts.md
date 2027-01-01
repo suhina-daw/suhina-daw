@@ -126,6 +126,7 @@ Arrangement or the Launcher (the clip and slot keys below, the Arrangement's too
 | Edit the selected audio clip's gain envelope on its waveform, or stop (`view.gainEnvelope`; [spec](spec/clip-panel.md#gain-envelope)): a click on the envelope line adds a point, a drag moves one | Alt+E |
 | Add an audio track, a MIDI track below the selected one (`track.addAudio`, `track.addMidi`) | Ctrl+T, Ctrl+Shift+T |
 | Open the sample map in a window of its own, or put it back (`view.sampleMapWindow`; [spec](spec/sample-map.md) › Where the map is shown) | Ctrl+Alt+M |
+| Open the presets in a window of their own, or put them back (`view.presetWindow`; [spec](spec/presets.md) › The preset view) | Ctrl+Alt+P |
 | Search in the browser (`browser.search`; shows it when hidden). In the search field: Up and Down move through the results, Enter adds the selection to the selected track, Escape clears the search and then leaves the field | Ctrl+F |
 | Open the quick-add palette (`view.quickAdd`; [spec](spec/browser.md#quick-add)): type part of a name, Up and Down move, Enter or a click adds the lit device to the selected track (or a new one) or the lit sample or MIDI file as a clip on that track (a new track when it cannot hold the file), Escape or a click outside closes | Ctrl+P |
 | Open or close Settings (`settings.open`) | Ctrl+, |

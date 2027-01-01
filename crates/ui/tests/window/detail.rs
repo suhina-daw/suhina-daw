@@ -180,6 +180,8 @@ fn a_devices_menu_saves_a_preset_under_the_typed_name() {
     session.set_library_base(dir.clone());
     let mut app = App::new();
     app.set_session(session, &[]);
+    // The author the person gave an earlier preset.
+    app.projects_mut().file_library_mut().set_preset_author("Aino").unwrap();
     let mut harness = window(app);
     harness.get_by_label("Track Drums").click();
     harness.run();
@@ -193,10 +195,11 @@ fn a_devices_menu_saves_a_preset_under_the_typed_name() {
     harness.run();
     harness.key_press(Key::Enter);
     harness.run();
-    let path = dir.join("Presets/utility/Home Squeeze.utility.preset.suhina");
+    let path = dir.join("Presets/utility/User/Home Squeeze.utility.preset.suhina");
     assert!(path.exists(), "the preset saved into the library, but the status bar says {:?}", harness.state().status());
     let read = suhina_device_registry::preset(&std::fs::read(&path).unwrap(), 1).unwrap();
     assert_eq!(read.name, "Home Squeeze");
+    assert_eq!(suhina_session::preset_file_details(&path).unwrap().author, "Aino", "a new preset gets the author");
     assert!(read.params.iter().any(|(id, value)| *id == "gain" && *value == -3.5), "{read:?}");
     assert!(
         matches!(harness.state().status(), Status::Hint(text) if text.contains("saved into the library's Presets folder")),
@@ -1620,7 +1623,8 @@ fn a_drum_kit_shows_a_pad_grid_and_a_click_picks_its_chain() {
     assert!(harness.query_by_label("Pad 16 D#-1").is_some());
     // The group's header answers a right-click with the device menu, its preset field included.
     let header = harness.get_by_label("Device Drum Kit").rect();
-    let at = egui::pos2(header.center().x, header.top() + 12.0);
+    // On its name: the preset's button is in the header's middle.
+    let at = egui::pos2(header.left() + 50.0, header.top() + 12.0);
     harness.hover_at(at);
     harness.step();
     for pressed in [true, false] {
@@ -1647,7 +1651,7 @@ fn a_drum_kit_shows_a_pad_grid_and_a_click_picks_its_chain() {
     harness.key_press(Key::Enter);
     harness.run();
     assert!(
-        dir.join("Presets/drum-kit/Kit A.drum-kit.preset.suhina").exists(),
+        dir.join("Presets/drum-kit/User/Kit A.drum-kit.preset.suhina").exists(),
         "the kit preset saved into the library, but the status bar says {:?}",
         harness.state().status()
     );

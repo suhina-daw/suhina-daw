@@ -35,6 +35,7 @@ mod marker;
 mod mixer;
 mod note;
 mod pad;
+mod preset;
 mod preview;
 mod project;
 mod range;
@@ -528,6 +529,8 @@ pub enum After {
     Nothing,
     /// It filled a clipboard, which every open project shares.
     Copies,
+    /// It wrote a preset into the library: what was read from the files there is read again.
+    PresetSaved,
     /// It saved the project: the tab takes the file's name, its backups need no offering, and the
     /// audio it plays is trusted from then on.
     Saves,
@@ -746,6 +749,7 @@ static NAMESPACES: &[&[CommandSpec]] = &[
     device::COMMANDS,
     instrument::COMMANDS,
     lfo::COMMANDS,
+    preset::COMMANDS,
     preview::COMMANDS,
     branch::COMMANDS,
     macros::COMMANDS,

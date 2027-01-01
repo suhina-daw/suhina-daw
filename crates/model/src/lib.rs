@@ -1147,6 +1147,23 @@ impl Device {
         self.extensions.0.retain(|e| !(e.format == "suhina" && e.key == Self::PRESET_OF));
     }
 
+    /// The extension key (format `"suhina"`) that keeps which preset the device holds, as
+    /// `suhina-session` writes it (docs/decisions/0046-preset-collections.md › 6).
+    pub const PRESET: &'static str = "preset";
+
+    /// What the device keeps about the preset it holds ([`Device::PRESET`]), as it was written.
+    pub fn preset_data(&self) -> Option<&[u8]> {
+        self.extensions.0.iter().find(|e| e.format == "suhina" && e.key == Self::PRESET).map(|e| e.data.as_slice())
+    }
+
+    /// Records which preset the device holds; no data forgets it.
+    pub fn set_preset_data(&mut self, data: Option<Vec<u8>>) {
+        self.extensions.0.retain(|e| !(e.format == "suhina" && e.key == Self::PRESET));
+        if let Some(data) = data {
+            self.extensions.0.push(Extension { format: "suhina".into(), key: Self::PRESET.into(), data });
+        }
+    }
+
     /// The extension key (format `"suhina"`, no data) of a plug-in switched from clip host to
     /// insert (`device.setAra` off, ADR 0033 › Amendment: several ARA plug-ins on a track): its
     /// state keeps its ARA edits for when it is switched on again, but they do not bind it.

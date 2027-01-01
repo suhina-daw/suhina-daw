@@ -76,9 +76,13 @@ pub(crate) struct Browser {
     /// when a replaced library could read as the same place and revisions ([#1254]
     /// review).
     pub(crate) library_generation: u64,
+    /// What the library's preset files say about themselves.
+    pub(crate) preset_details: crate::preset_folders::DetailsCache,
     /// The Trash a deleted user preset and its assets go to (`device.deletePreset`): the
     /// system's when `None`, or a stand-in in tests that touches no real Trash.
     pub(crate) preset_trash: Option<crate::library::PresetTrash>,
+    /// The changes to presets and collections `preset.undo` takes back.
+    pub(crate) preset_history: crate::collections::PresetHistory,
 }
 
 /// How many audio devices keep an input and a default track input of their own.
@@ -239,6 +243,12 @@ static PROJECT_COMMANDS: &[CommandSpec<Projects>] = &[
 /// The commands that run on the open projects rather than on one project.
 pub fn project_commands() -> &'static [CommandSpec<Projects>] {
     PROJECT_COMMANDS
+}
+
+/// The commands on the person's presets and collections, which need no project (`preset.export`,
+/// `collection.create` ...).
+pub fn library_preset_commands() -> impl Iterator<Item = &'static str> {
+    crate::collections::COMMANDS.iter().chain(crate::preset_export::COMMANDS).map(|command| command.id)
 }
 
 /// What saving `session`'s project keeps in the person's `library`: the audio and the devices'
@@ -1244,9 +1254,19 @@ impl Projects {
         }
     }
 
+    /// Every open project's session.
+    pub(crate) fn sessions_mut(&mut self) -> impl Iterator<Item = &mut Session> {
+        self.tabs.open.iter_mut().map(|open| &mut open.session)
+    }
+
     /// The browser's library.
     pub fn file_library_mut(&mut self) -> &mut suhina_library::Library {
         &mut self.browser.files
+    }
+
+    /// Who made the preset at `path` and what it is for, read from the file once until it changes.
+    pub fn preset_details(&mut self, path: &Path) -> &suhina_device_registry::PresetDetails {
+        self.browser.preset_details.of(path)
     }
 
     /// Moves `paths` to the Trash for `device.deletePreset`: the system's, or the one
@@ -1585,12 +1605,17 @@ impl Projects {
         {
             self.back_up_critical(target);
         }
+        if policy.is_some_and(|p| p.after == crate::After::PresetSaved) {
+            let author = self.browser.files.preset_author();
+            self.session_mut(project)?.preset_author = author;
+        }
         let result = self.session_mut(project)?.execute(id, params);
         let Ok(value) = &result else { return result };
         match policy.map_or(crate::After::Nothing, |p| p.after) {
             crate::After::Nothing => {}
             crate::After::Copies => self.share_clipboards(target),
             crate::After::Recent(recent) => crate::library::record_use(&mut self.browser.files, recent, params, value),
+            crate::After::PresetSaved => crate::library::preset_written(self, value, params),
             crate::After::Saves => self.after_save(target, value),
         }
         result
@@ -1654,6 +1679,8 @@ impl Projects {
         let sender = self.devices.midi.input.disconnect();
         if let Some(previous) = self.tabs.active.and_then(|a| self.get_mut(a)) {
             previous.run_mapped_notes(&mapped);
+            // A preset is tried in the project that is heard, and not left behind in another tab.
+            previous.drop_trial();
             if let Some(player) = previous.sync.player.as_mut()
                 && let Some(sender) = sender
             {
@@ -1696,6 +1723,8 @@ fn projects_commands() -> impl Iterator<Item = &'static CommandSpec<Projects>> {
         .iter()
         .chain(plugin_commands())
         .chain(crate::library_commands())
+        .chain(crate::collections::COMMANDS)
+        .chain(crate::preset_export::COMMANDS)
         .chain(crate::sound_map_commands())
         .chain(crate::audio_commands())
         .chain(crate::backup::backup_commands())

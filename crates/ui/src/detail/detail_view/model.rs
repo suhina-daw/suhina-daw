@@ -51,6 +51,8 @@ pub struct DeviceBox {
     pub name: String,
     /// The device's own name before a preset named it, for the header's hover text.
     pub preset_of: Option<String>,
+    /// The preset it holds, for the header's controls ([`Detail::give_presets`]).
+    pub preset: Option<suhina_session::HeldPreset>,
     /// What it is: a built-in effect or instrument, a plug-in format, or one Suhina cannot run.
     pub kind: String,
     /// What a theme selects its panel by, after `#device-`: a built-in device's id
@@ -833,7 +835,36 @@ pub enum Detail {
     NoClip,
 }
 
+impl DeviceBox {
+    /// Whether a preset can be saved from it: a built-in device or a drum kit.
+    pub fn saves_presets(&self) -> bool {
+        self.is_builtin || self.group.as_ref().is_some_and(|group| group.drum_kit)
+    }
+}
+
 impl Detail {
+    /// Fills in the preset each shown device holds; `held` answers for a device by its place on
+    /// the track.
+    pub fn give_presets(&mut self, held: &mut impl FnMut(TrackId, &DeviceAt) -> Option<suhina_session::HeldPreset>) {
+        fn give(
+            track: TrackId,
+            devices: &mut [DeviceBox],
+            held: &mut impl FnMut(TrackId, &DeviceAt) -> Option<suhina_session::HeldPreset>,
+        ) {
+            for device in devices {
+                if device.saves_presets() {
+                    device.preset = held(track, &device.at);
+                }
+                for branch in device.group.iter_mut().flat_map(|group| &mut group.branches) {
+                    give(track, &mut branch.devices, held);
+                }
+            }
+        }
+        if let Self::Devices(chain) | Self::Clip(_, chain) = self {
+            give(chain.track, &mut chain.devices, held);
+        }
+    }
+
     /// While the transport runs, the panels show what automation plays at `beat`: every enabled
     /// lane of a device's parameter sets the value its knob, slider and text show (#706).
     pub fn follow_automation(&mut self, project: &Project, beat: f64) {
@@ -1697,6 +1728,7 @@ pub(super) fn device_box(
         group: d.as_group().map(|g| group_box(g, d, path, id, plugins, configured)),
         name: device_display_name(d),
         preset_of: d.preset_of().map(str::to_owned),
+        preset: None,
         has_sample: d.sample_file().is_some(),
         theme_id: match &d.kind {
             DeviceKind::Builtin(id) => id.to_ascii_lowercase(),

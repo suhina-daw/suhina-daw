@@ -398,7 +398,8 @@ any other work.
   [device template](https://github.com/suhina-daw/suhina-daw/compare/next...next?template=device.md)
   (choose your branch on that page).
 - **Presets** for them go in `presets/<device id>/` under CC0 1.0
-  ([ADR 0014](docs/decisions/0014-stock-presets.md)); open the pull request with the
+  ([ADR 0014](docs/decisions/0014-stock-presets.md)): a preset is one file, and adding it changes
+  nothing else ([`presets/README.md`](presets/README.md)). Open the pull request with the
   [preset template](https://github.com/suhina-daw/suhina-daw/compare/next...next?template=preset.md).
   Presets need no clean-room review; their names don't name commercial products, and banks or
   files from commercial products are not accepted.

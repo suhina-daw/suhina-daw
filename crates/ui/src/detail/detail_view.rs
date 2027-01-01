@@ -36,6 +36,8 @@ pub(crate) use lfo_panel::{KeptPanel, kept_lfo_panel};
 mod midi_panel;
 mod model;
 mod parameters;
+mod preset_header;
+pub(crate) use self::preset_header::{AskName, ask_name};
 
 pub use self::clip_panel::{find_tempo_key, tempo_candidates_key};
 use self::clip_properties::*;
@@ -2009,7 +2011,11 @@ fn device_panel(
     };
     let name =
         Rect::from_min_max(Pos2::new(name_left, header.top()), Pos2::new(name_right.max(name_left), header.bottom()));
-    let renaming = crate::app::renaming_device(ui.ctx(), track, &device.at);
+    let (name, typing) = match preset_header::show(ui, painter, name, track, device, (bright, dim), actions) {
+        Some(name) => (name, false),
+        None => (name, true),
+    };
+    let renaming = typing || crate::app::renaming_device(ui.ctx(), track, &device.at);
     if !renaming {
         widgets::text_in(painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT), name_color);
     }

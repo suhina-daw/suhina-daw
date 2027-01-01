@@ -48,6 +48,14 @@ pub fn instrument_preset_references(path: &Path) -> Result<Vec<InstrumentPresetR
     Ok(references)
 }
 
+/// Whether the preset at `path` keeps its sample in a folder beside it.
+pub(crate) fn is_collected(path: &Path) -> bool {
+    suhina_fs::read_plain(path, suhina_device_registry::MAX_PRESET_BYTES)
+        .ok()
+        .and_then(|data| suhina_device_registry::preset(&data, 1).ok()?.instrument?.sample)
+        .is_some_and(|sample| sample.scope == PresetSourceScope::Preset)
+}
+
 /// Installs only verified audio; a path already decoded as different bytes is not replaced
 /// underneath other devices. An explicit new source should use another file or reopen.
 fn install_audio(
@@ -231,11 +239,15 @@ pub(crate) fn save(
     name: &str,
     values: &[(&str, f64)],
     collect: bool,
+    params: &Value,
 ) -> Result<Value, CommandError> {
     // Validate the name and declared controls before deriving any filesystem destination.
     suhina_device_registry::write_preset_file("instrument", name, None, values).map_err(CommandError::new)?;
     let base = session.library_base().ok_or("the library folder is not set")?;
-    let folder = base.join("Presets").join("instrument");
+    let file_name = format!("{name}.instrument.preset.suhina");
+    let details =
+        crate::preset_folders::details_to_save(base, "instrument", &file_name, &session.preset_author, params)?;
+    let folder = base.join("Presets").join("instrument").join(crate::preset_folders::USER_FOLDER);
     let ModelState { profile, model } = model_state(device, name)?;
     let reference = model.as_ref().map(|(reference, _)| reference.clone());
     let revision = device.params.iter().rev().find(|p| p.id == "model_revision").map_or(1.0, |p| p.value);
@@ -245,6 +257,7 @@ pub(crate) fn save(
     let SavedSource { sample, copy } = save_source(session, device, &folder, name, collect)?;
     let payload = InstrumentPreset { profile, sample, model: reference };
     let encoded = suhina_device_registry::write_instrument_preset(name, values, &payload).map_err(CommandError::new)?;
+    let encoded = crate::preset_folders::with_details(&encoded, &details).map_err(CommandError::new)?;
     if let Some((target, bytes)) = copy {
         // A collected source keeps its owner's name. Hash directories make reuse explicit.
         publish_asset(base, &target, &bytes, "the collected source")?;
@@ -252,9 +265,10 @@ pub(crate) fn save(
     if let Some((reference, bytes)) = &model {
         publish_asset(base, &folder.join(&reference.path), bytes, "the fitted model")?;
     }
-    let target = folder.join(format!("{name}.instrument.preset.suhina"));
+    let target = folder.join(file_name);
     checked_destination(base, &target)?;
     checked_destination(base, &suhina_fs::beside(&target))?;
+    crate::preset_folders::allow_replacing(&target);
     suhina_fs::write_atomic(&target, encoded).map_err(|e| e.to_string())?;
     Ok(json!({"preset":target.display().to_string(),"name":name,"collected":collect}))
 }

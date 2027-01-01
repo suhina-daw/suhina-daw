@@ -6,7 +6,7 @@ use crate::settings::Settings;
 
 /// Kept in `settings.json` but changed outside the Settings window: the browser, the map window
 /// and the plug-in manager's table as they were left.
-const NOT_IN_THE_WINDOW: [&str; 16] = [
+const NOT_IN_THE_WINDOW: [&str; 18] = [
     "saved_colors",
     "color_window_rect",
     // The piano roll toolbar's Highlight switches it.
@@ -17,6 +17,8 @@ const NOT_IN_THE_WINDOW: [&str; 16] = [
     "map_dot_size",
     "map_window",
     "map_window_rect",
+    "preset_window",
+    "preset_window_rect",
     "session_mixer_height",
     "session_strip_fader",
     // The I/O button over Main's strip sets them.

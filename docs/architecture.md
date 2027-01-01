@@ -87,6 +87,10 @@ The engine runs them in chains on tracks. It knows no device itself: it makes th
 registry's (`suhina_session::devices()`, #1147). The engine depends on `device-registry` only for
 its tests and laboratory examples.
 
+The `device-registry` build script embeds the stock presets from `presets/`
+([ADR 0014](decisions/0014-stock-presets.md)). The registry checks shared preset files and
+exports the same [preset rules](spec/preset-rules.md) for the website.
+
 The engine's optional `render-path-prototype` feature exposes a
 [single-chain laboratory](spec/render-path-prototype.md) for separating device rendering from
 play-time mixing. It is exercised by an example and deterministic tests; the desktop does not

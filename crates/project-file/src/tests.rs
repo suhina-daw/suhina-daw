@@ -1980,6 +1980,10 @@ fn every_feature() -> Project {
     project.channels[0].devices[0].save_parameter_map_config("Live", &["filter_freq".into(), "volume".into()]).unwrap();
     // Version 36: the name a device had before a preset named it.
     project.channels[0].devices[0].set_preset_of("FM Synth");
+    // Version 37: the preset a device holds.
+    project.channels[0].devices[0].set_preset_data(Some(
+        br#"{"name":"Warm","preset":"fm-synth/User/Warm.fm-synth.preset.suhina","sound":"00ff"}"#.to_vec(),
+    ));
     // Version 11: a clip's own swing (#1221).
     project.arrangement.lanes[0].clips[0].swing = ClipSwing { amount: 0.6, own: true };
     // Version 13: a note's velocity range (#1282).
@@ -2258,6 +2262,10 @@ fn a_file_of_every_version_reads() {
         if version < 36 {
             // The preset-origin marker came with version 36 (docs/spec/suhina-format.md).
             expected.channels[0].devices[0].clear_preset_of();
+        }
+        if version < 37 {
+            // The preset a device holds came with version 37.
+            expected.channels[0].devices[0].set_preset_data(None);
         }
         // Devices get their ids in document order when a file before version 6 is read.
         assert_eq!(from_json(&text).map(renumbered), Ok(renumbered(expected)), "version {version}");
@@ -2946,6 +2954,7 @@ fn a_project_without_curves_writes_what_version_24_wrote() {
     }
     project.channels[0].devices[0].clear_parameter_map();
     project.channels[0].devices[0].clear_preset_of();
+    project.channels[0].devices[0].set_preset_data(None);
     let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 24", 1);
     let v24 = std::fs::read_to_string(version_file(24)).unwrap().replace("\r\n", "\n");
     assert!(written == v24, "a project without curves writes something else than version 24 did");
@@ -3282,4 +3291,25 @@ fn a_missing_instrument_placeholder_is_refused_in_a_return() {
     channel.devices = vec![kit];
     let project = Project { channels: vec![channel], ..Project::default() };
     assert!(from_json(&to_json(&project)).is_err());
+}
+
+/// A kit preset says who made it as a device preset does; its kit is not touched (ADR 0014 ›
+/// Amendment: preset version 4).
+#[test]
+fn a_drum_kit_presets_details_are_set_without_touching_the_kit() {
+    let pads: Vec<Branch> = (0..128).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    let bytes = group_preset_json(&Device::drum_kit("Kit", pads), "My Kit").unwrap();
+    let details = suhina_device_registry::PresetDetails {
+        author: "Aino".into(),
+        artist: "Night Bus".into(),
+        description: "Dry and short".into(),
+        tags: vec!["dry".into()],
+    };
+    let told = set_group_preset_details(&bytes, &details).unwrap();
+    let root: serde_json::Value = serde_json::from_slice(&told).unwrap();
+    assert_eq!(suhina_device_registry::PresetDetails::read(&root), details);
+    assert_eq!(read_group_preset(&told), read_group_preset(&bytes));
+    let long = suhina_device_registry::PresetDetails { author: "a".repeat(65), ..details.clone() };
+    assert!(set_group_preset_details(&bytes, &long).is_err());
+    assert!(set_group_preset_details(br#"{ "format": "suhina-preset" }"#, &details).is_err());
 }

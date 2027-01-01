@@ -91,6 +91,7 @@ impl App {
                 }
             }
             "view.sampleMapWindow" => self.toggle_map_window(),
+            "view.presetWindow" => self.toggle_preset_window(),
             "view.zoomIn" => self.step_zoom(1),
             "view.waveformZoomIn" | "view.waveformZoomOut" => {
                 let steps = if action == "view.waveformZoomIn" { 1 } else { -1 };
@@ -1820,6 +1821,7 @@ pub(super) fn mapping_target(p: &serde_json::Value) -> String {
 pub(super) fn describe(action: &Action, track_name: &dyn Fn(&serde_json::Value) -> String) -> Option<String> {
     let p = &action.params;
     Some(match action.id {
+        "preset.keep" => "Kept the trial chain on the track".into(),
         "clip.launch" => format!("Launched scene {} on {}", shown_scene(&p["scene"]), track_name(&p["track"])),
         "scene.launch" => format!("Launched scene {}", shown_scene(&p["scene"])),
         "track.freeze" | "track.unfreeze" => {

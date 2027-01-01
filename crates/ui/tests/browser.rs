@@ -21,6 +21,9 @@ use suhina_ui::demo::demo_project;
 use suhina_ui::{App, Status, kit::theme};
 
 const SIZE: (f32, f32) = (1280.0, 800.0);
+/// For a test that opens a list of stock presets: the browser draws only the rows in view, and
+/// this shows every row however many presets ship.
+const TALL: (f32, f32) = (1280.0, 12_000.0);
 
 /// A file dropped on the window from the system in a test.
 #[derive(Debug)]
@@ -537,10 +540,11 @@ fn ctrl_f_searches_ctrl_b_hides_and_rows_never_take_the_keyboard() {
         harness.ctx.memory(|m| m.has_focus(egui::Id::unique("browser-search"))),
         "Ctrl+F puts the cursor in the search"
     );
-    // Typing goes to the field, and Down selects the first result.
-    harness.input_mut().events.push(egui::Event::Text("snare".into()));
+    // Typing goes to the field, and Down selects the first result: the sample alone, as no preset
+    // that ships holds a file's ending.
+    harness.input_mut().events.push(egui::Event::Text("snare.wav".into()));
     harness.run();
-    assert_eq!(harness.state().browser.search, "snare");
+    assert_eq!(harness.state().browser.search, "snare.wav");
     harness.key_press(Key::ArrowDown);
     harness.run();
     assert_eq!(harness.state().browser.selected().first().map(|s| s.name.as_str()), Some("Snare.wav"));
@@ -1065,6 +1069,35 @@ fn chain_insertion_obeys_midi_and_instrument_slots() {
     }
 }
 
+/// A tried instrument is heard before the track's effects and moves none of their places.
+#[test]
+fn a_drop_between_effects_lands_there_while_an_instrument_is_tried() {
+    let stock = suhina_device_registry::stock_presets().iter().find(|s| s.preset.device == "fm-synth").unwrap();
+    for stack in [false, true] {
+        for tries in [true, false] {
+            let (mut h, settings, folder) = insertion_window("trial-position", &["eq", "overdrive"], stack, false);
+            let bass = h.state().session().unwrap().project().tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+            if tries {
+                let params = json!({ "track": bass.0, "stock": stock.key });
+                h.state_mut().run(&suhina_ui::kit::widgets::Action::new("preset.try", params));
+                h.run();
+                assert_eq!(h.state().session().unwrap().devices_with_trial(bass).unwrap().len(), 3);
+            }
+            h.get_by_label(&row("Effects")).click();
+            h.run();
+            let from = h.get_by_label(&row("Utility")).rect().center();
+            let to = h.get_by_label("Bypass Overdrive").rect().center();
+            drag(&mut h, from, to);
+            assert_eq!(bass_chain(h.state()), ["EQ", "Utility", "Overdrive"]);
+            assert_eq!(h.state().session().unwrap().tried_preset().is_some(), tries);
+            h.state_mut().run(&suhina_ui::kit::widgets::Action::new("preset.endTry", json!({})));
+            assert_eq!(bass_chain(h.state()), ["EQ", "Utility", "Overdrive"]);
+            let _ = std::fs::remove_dir_all(settings);
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+}
+
 #[test]
 fn chain_insertion_shows_stack_move_and_undo() {
     let (mut h, settings, folder) = insertion_window("stack-move", &["overdrive", "utility"], true, false);
@@ -1132,7 +1165,7 @@ fn chain_insertion_in_mixer_and_append_on_header() {
 fn a_device_opens_on_its_presets_and_each_row_adds_what_it_names() {
     let (settings, folder) = (temp("device-presets-settings"), temp("device-presets"));
     pack(&folder);
-    let mut harness = window(&settings, &folder);
+    let mut harness = window_at_size(&settings, &folder, TALL, true);
     harness.get_by_label(&row("Stock presets")).click();
     harness.run();
     assert!(harness.query_by_label(&row("Warm FM Bass")).is_none(), "the presets lie under their device");
@@ -1212,8 +1245,8 @@ fn a_drum_kit_preset_lists_under_the_drum_kit() {
     let _ = std::fs::remove_dir_all(&library_base);
 }
 
-/// The library's own presets (`device.savePreset` wrote them) list beside the stock ones under
-/// their device, and a row of theirs adds its preset file onto a track (`docs/decisions/
+/// The library's own presets (`device.savePreset` wrote them) list under *My presets*, apart from
+/// the stock ones, and a row of theirs adds its preset file onto a track (`docs/decisions/
 /// 0036-library-and-shipped-content.md` › 5).
 #[test]
 fn the_librarys_presets_list_beside_the_stock_ones() {
@@ -1226,11 +1259,11 @@ fn the_librarys_presets_list_beside_the_stock_ones() {
     // The saved preset: one the device panel wrote, in the library's Presets folder, with the
     // file it names inside ([ADR 0036] › the starter pack's preset's file).
     let library_base = temp("user-presets-library");
-    let preset = library_base.join("Presets/fm-synth/Home Squeeze.fm-synth.preset.suhina");
+    let preset = library_base.join("Presets/fm-synth/User/Fixture Of This Test.fm-synth.preset.suhina");
     std::fs::create_dir_all(preset.parent().unwrap()).unwrap();
     std::fs::write(
         &preset,
-        r#"{ "format": "suhina-preset", "version": 1, "device": "fm-synth", "role": "instrument", "name": "Home Squeeze", "params": { "volume": -3.0 } }"#,
+        r#"{ "format": "suhina-preset", "version": 1, "device": "fm-synth", "role": "instrument", "name": "Fixture Of This Test", "author": "Aino", "artist": "Night Bus", "description": "For late nights", "tags": ["soft", "low end"], "params": { "volume": -3.0 } }"#,
     )
     .unwrap();
     app.set_library_base(library_base.clone());
@@ -1238,19 +1271,33 @@ fn the_librarys_presets_list_beside_the_stock_ones() {
     let mut harness = Harness::builder()
         .allow_missing_glyphs()
         .allow_missing_glyphs()
-        .with_size(SIZE)
+        .with_size(TALL)
         .with_step_dt(0.05)
         .with_max_steps(20)
         .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
     theme::install(&harness.ctx);
     harness.run();
-    // FM Synth under Stock presets carries both lists now: open the heading, then the device's.
+    // Each kind has a heading of its own, and the device's row under Instruments carries both.
     harness.get_by_label(&row("Stock presets")).click();
     harness.run();
     harness.get_by_label(&row("FM Synth")).click();
     harness.run();
     assert!(harness.query_by_label(&row("Warm FM Bass")).is_some(), "the stock ones");
-    assert!(harness.query_by_label(&row("Home Squeeze")).is_some(), "the user's own along them");
+    assert!(harness.query_by_label(&row("Fixture Of This Test")).is_none(), "the user's own are no stock presets");
+    harness.get_by_label(&row("Stock presets")).click();
+    harness.run();
+    harness.get_by_label(&row("My presets")).click();
+    harness.run();
+    harness.get_by_label(&row("FM Synth")).click();
+    harness.run();
+    assert!(harness.query_by_label(&row("Warm FM Bass")).is_none());
+    assert!(harness.query_by_label(&row("Fixture Of This Test")).is_some(), "the user's own under their heading");
+    // Selected, it says who made it, what it is for and its tags.
+    harness.get_by_label(&row("Fixture Of This Test")).click();
+    harness.run();
+    for said in ["Made: by Night Bus", "Description: For late nights", "Preset tags: soft, low end"] {
+        assert!(harness.query_by_label(said).is_some(), "{said}");
+    }
     // A user preset's row adds like any preset file's: onto Bass at the preset's values.
     let value_on_bass = |app: &App, id: &str| {
         app.session().and_then(|s| {
@@ -1261,7 +1308,7 @@ fn the_librarys_presets_list_beside_the_stock_ones() {
         })
     };
     let to = harness.get_by_label("Track Bass").rect().center();
-    let from = harness.get_by_label(&row("Home Squeeze")).rect().center();
+    let from = harness.get_by_label(&row("Fixture Of This Test")).rect().center();
     drag(&mut harness, from, to);
     // A user preset's row plans a plain device add with no samples, so it runs in the drop's
     // own frame: the value is there the moment the drag ends, with no deadline to race.
@@ -1278,59 +1325,278 @@ fn the_librarys_presets_list_beside_the_stock_ones() {
 fn a_user_presets_row_deletes_it_asking_first_and_stock_presets_have_no_delete() {
     let (settings, folder) = (temp("delete-preset-settings"), temp("delete-preset"));
     pack(&folder);
-    let mut harness = window(&settings, &folder);
+    let mut harness = window_at_size(&settings, &folder, TALL, true);
     let library_base = temp("delete-preset-library");
-    let folder_path = library_base.join("Presets/fm-synth");
+    let folder_path = library_base.join("Presets/fm-synth/User");
     std::fs::create_dir_all(&folder_path).unwrap();
-    let preset = folder_path.join("Home Squeeze.fm-synth.preset.suhina");
+    let preset = folder_path.join("Fixture Of This Test.fm-synth.preset.suhina");
     std::fs::write(
         &preset,
-        r#"{ "format": "suhina-preset", "version": 1, "device": "fm-synth", "role": "instrument", "name": "Home Squeeze", "params": { "volume": -3.0 } }"#,
+        r#"{ "format": "suhina-preset", "version": 1, "device": "fm-synth", "role": "instrument", "name": "Fixture Of This Test", "params": { "volume": -3.0 } }"#,
     )
     .unwrap();
     harness.state_mut().set_library_base(library_base.clone());
     harness.state_mut().projects_mut().test_set_preset_trash(fake_preset_trash);
     harness.run();
-    harness.get_by_label(&row("Stock presets")).click();
+    // The device's row under Instruments lists both kinds.
+    harness.get_by_label(&row("Instruments")).click();
     harness.run();
-    harness.get_by_label(&row("FM Synth")).click();
+    let chevron = chevron_of(&harness, &row("FM Synth"));
+    click_at(&mut harness, chevron);
     harness.run();
     assert!(harness.query_by_label(&row("Warm FM Bass")).is_some());
-    assert!(harness.query_by_label(&row("Home Squeeze")).is_some());
+    assert!(harness.query_by_label(&row("Fixture Of This Test")).is_some());
 
     // The stock preset's menu has no Delete.
     harness.get_by_label(&row("Warm FM Bass")).click_secondary();
     harness.run();
-    assert!(harness.query_by_label("Delete").is_none(), "stock presets have no Delete");
-    // The user preset's menu offers it; the first click arms it and names the preset.
-    harness.get_by_label(&row("Home Squeeze")).click_secondary();
+    assert!(harness.query_by_label("Delete…").is_none(), "stock presets have no Delete");
+    // The open menu may cover the rows under it, the user preset's among them.
+    click_at(&mut harness, Pos2::new(TALL.0 - 20.0, TALL.1 - 10.0));
     harness.run();
-    assert!(harness.query_by_label("Delete").is_some());
-    harness.get_by_label("Delete").click();
+    // The user preset's menu offers it; the dialog names the preset.
+    harness.get_by_label(&row("Fixture Of This Test")).click_secondary();
     harness.run();
-    assert!(harness.query_by_label_contains("Delete Home Squeeze?").is_some(), "the menu asks first");
+    assert!(harness.query_by_label("Delete…").is_some());
+    harness.get_by_label("Delete…").click();
+    harness.run();
+    assert!(
+        harness.query_by_label("Move the preset “Fixture Of This Test” to the Trash?").is_some(),
+        "the dialog asks first"
+    );
     assert!(preset.exists(), "the first click deletes nothing");
-    // Leaving the menu cancels the asking.
-    click_at(&mut harness, Pos2::new(SIZE.0 - 20.0, SIZE.1 - 10.0));
+    assert!(harness.query_by_label("Delete…").is_none(), "the menu closed");
+    harness.key_press(egui::Key::Escape);
     harness.run();
-    harness.get_by_label(&row("Home Squeeze")).click_secondary();
+    harness.get_by_label(&row("Fixture Of This Test")).click_secondary();
     harness.run();
-    assert!(harness.query_by_label_contains("Delete Home Squeeze?").is_none(), "leaving the menu cancelled");
-    harness.get_by_label("Delete").click();
+    assert!(
+        harness.query_by_label("Move the preset “Fixture Of This Test” to the Trash?").is_none(),
+        "Escape cancelled"
+    );
+    assert!(preset.exists());
+    harness.get_by_label("Delete…").click();
     harness.run();
-    harness.get_by_label_contains("Delete Home Squeeze?").click();
+    harness.get_by_label("Move to Trash").click();
     harness.run();
-    assert!(!preset.exists(), "the second click deletes the file");
-    assert!(harness.query_by_label(&row("Home Squeeze")).is_none(), "the row leaves the browser");
+    assert!(!preset.exists(), "confirming moves the file to the Trash");
+    assert!(harness.query_by_label(&row("Fixture Of This Test")).is_none(), "the row leaves the browser");
     assert!(harness.query_by_label(&row("Warm FM Bass")).is_some(), "the stock preset stays");
     assert!(
-        matches!(harness.state().status(), Status::Done(text) if text.contains("Home Squeeze")),
+        matches!(harness.state().status(), Status::Done(text) if text.contains("Fixture Of This Test")),
         "{:?}",
         harness.state().status()
     );
     let _ = std::fs::remove_dir_all(&settings);
     let _ = std::fs::remove_dir_all(&folder);
     let _ = std::fs::remove_dir_all(&library_base);
+}
+
+/// The texts of one of the person's own presets are edited in the strip at the bottom: saved as a
+/// field is left, put back with Escape before that and with Undo after it. A stock preset has no
+/// Edit.
+#[test]
+fn a_presets_details_are_edited_in_the_strip() {
+    let (settings, folder) = (temp("preset-edit-settings"), temp("preset-edit"));
+    pack(&folder);
+    let mut harness = window_at_size(&settings, &folder, TALL, true);
+    let library_base = temp("preset-edit-library");
+    let own = library_base.join("Presets/fm-synth/User");
+    std::fs::create_dir_all(&own).unwrap();
+    let write = |name: &str| {
+        let path = own.join(format!("{name}.fm-synth.preset.suhina"));
+        std::fs::write(&path, suhina_device_registry::write_preset_file("fm-synth", name, None, &[]).unwrap()).unwrap();
+        path
+    };
+    let (first, _) = (write("Aamu"), write("Ilta"));
+    let details = || suhina_session::preset_file_details(&first).unwrap();
+    harness.state_mut().set_library_base(library_base.clone());
+    harness.run();
+    harness.get_by_label(&row("Stock presets")).click();
+    harness.run();
+    harness.get_by_label(&row("FM Synth")).click();
+    harness.run();
+    harness.get_by_label(&row("Warm FM Bass")).click();
+    harness.run();
+    assert!(harness.query_by_label("Made: by Suhina").is_some());
+    assert!(harness.query_by_label("Edit preset details").is_none(), "a stock preset is read only");
+    harness.get_by_label(&row("Stock presets")).click();
+    harness.run();
+    harness.get_by_label(&row("My presets")).click();
+    harness.run();
+    harness.get_by_label(&row("FM Synth")).click();
+    harness.run();
+    harness.get_by_label(&row("Aamu")).click();
+    harness.run();
+    harness.get_by_label("Edit preset details").click();
+    harness.run();
+
+    // Saved with Enter, and as another field is clicked.
+    harness.get_by_label("Preset author").click();
+    harness.run();
+    harness.get_by_label("Preset author").type_text("Aino");
+    harness.run();
+    assert_eq!(details().author, "", "not before the field is left");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(details().author, "Aino");
+    harness.get_by_label("Preset tags").click();
+    harness.run();
+    harness.get_by_label("Preset tags").type_text("soft, , low end");
+    harness.run();
+    harness.get_by_label("Preset description").click();
+    harness.run();
+    assert_eq!(details().tags, ["soft", "low end"]);
+
+    // Escape puts back what the preset has.
+    harness.get_by_label("Preset description").type_text("Never mind");
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert_eq!(details().description, "");
+
+    // A tag over its limit is refused with a reason and stays in the field.
+    harness.get_by_label("Preset tags").click();
+    harness.run();
+    harness.get_by_label("Preset tags").type_text(&"x".repeat(40));
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(matches!(harness.state().status(), Status::Error(e) if e.contains("32")), "{:?}", harness.state().status());
+    assert_eq!(details().tags, ["soft", "low end"]);
+
+    // Undo takes back one edit at a time.
+    harness.get_by_label("Undo preset details").click();
+    harness.run();
+    assert_eq!((details().author.as_str(), details().tags.len()), ("Aino", 0));
+    harness.get_by_label("Undo preset details").click();
+    harness.run();
+    assert_eq!(details(), Default::default());
+    assert!(harness.query_by_label("Undo preset details").is_none(), "nothing left to take back");
+
+    // Selecting another preset saves the text still in its field.
+    harness.get_by_label("Preset description").click();
+    harness.run();
+    harness.get_by_label("Preset description").type_text("For mornings");
+    harness.run();
+    harness.get_by_label(&row("Ilta")).click();
+    harness.run();
+    assert_eq!(details().description, "For mornings");
+    assert!(harness.query_by_label("Preset author").is_none(), "the fields close");
+    let _ = std::fs::remove_dir_all(&settings);
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::remove_dir_all(&library_base);
+}
+
+/// A refused text waits in its field when another preset is selected and holds the fields open at
+/// Done; each preset's edits are taken back on their own; a search is run again as the fields close.
+#[test]
+fn a_presets_edits_are_its_own_and_a_refused_text_is_kept() {
+    let (settings, folder) = (temp("preset-edits-settings"), temp("preset-edits"));
+    pack(&folder);
+    let mut harness = window_at_size(&settings, &folder, TALL, true);
+    let library_base = temp("preset-edits-library");
+    let own = library_base.join("Presets").join("fm-synth").join("User");
+    std::fs::create_dir_all(&own).unwrap();
+    let write = |name: &str| {
+        let path = own.join(format!("{name}.fm-synth.preset.suhina"));
+        std::fs::write(&path, suhina_device_registry::write_preset_file("fm-synth", name, None, &[]).unwrap()).unwrap();
+        path
+    };
+    let (aamu, ilta) = (write("Aamu"), write("Ilta"));
+    let details = |path: &std::path::Path| suhina_session::preset_file_details(path).unwrap();
+    harness.state_mut().set_library_base(library_base.clone());
+    harness.state_mut().projects_mut().test_set_preset_trash(fake_preset_trash);
+    harness.run();
+    let click = |harness: &mut Harness<'_, App>, label: &str| {
+        harness.get_by_label(label).click();
+        harness.run();
+    };
+    let write_in = |harness: &mut Harness<'_, App>, label: &str, text: &str| {
+        harness.get_by_label(label).click();
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run();
+        harness.get_by_label(label).type_text(text);
+        harness.run();
+    };
+    click(&mut harness, &row("My presets"));
+    click(&mut harness, &row("FM Synth"));
+
+    // Refused, left, and still there to shorten.
+    let long = "x".repeat(33);
+    click(&mut harness, &row("Aamu"));
+    click(&mut harness, "Edit preset details");
+    write_in(&mut harness, "Preset tags", &long);
+    click(&mut harness, &row("Ilta"));
+    click(&mut harness, "Edit preset details");
+    assert_ne!(harness.get_by_label("Preset tags").value().unwrap_or_default(), long, "it is Aamu's text");
+    click(&mut harness, &row("Aamu"));
+    click(&mut harness, "Edit preset details");
+    click(&mut harness, "Close preset details");
+    assert!(harness.query_by_label("Preset tags").is_some(), "Done keeps the fields open on it");
+    assert!(matches!(harness.state().status(), Status::Error(_)), "and says why again");
+    assert!(details(&aamu).tags.is_empty() && details(&ilta).tags.is_empty());
+    harness.get_by_label("Preset tags").click();
+    harness.run();
+    harness.key_press(egui::Key::End);
+    harness.key_press(egui::Key::Backspace);
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(details(&aamu).tags, ["x".repeat(32)]);
+    click(&mut harness, "Undo preset details");
+    assert!(details(&aamu).tags.is_empty());
+    assert!(harness.query_by_label("Undo preset details").is_none(), "it was saved once");
+
+    // Aamu's edit is taken back though Ilta was edited after it.
+    write_in(&mut harness, "Preset author", "Aino");
+    click(&mut harness, &row("Ilta"));
+    click(&mut harness, "Edit preset details");
+    write_in(&mut harness, "Preset author", "Liisa");
+    click(&mut harness, &row("Aamu"));
+    click(&mut harness, "Edit preset details");
+    click(&mut harness, "Undo preset details");
+    assert_eq!((details(&aamu).author.as_str(), details(&ilta).author.as_str()), ("", "Liisa"));
+    click(&mut harness, &row("Ilta"));
+    click(&mut harness, "Edit preset details");
+    click(&mut harness, "Undo preset details");
+    assert_eq!(details(&ilta).author, "");
+
+    // In a search the preset stays listed while it is edited, and is found anew after Done.
+    click(&mut harness, &row("Aamu"));
+    click(&mut harness, "Edit preset details");
+    write_in(&mut harness, "Preset tags", "aurorafixture");
+    click(&mut harness, "Close preset details");
+    harness.state_mut().browser.search = "aurorafixture".into();
+    harness.run();
+    click(&mut harness, &row("Aamu"));
+    click(&mut harness, "Edit preset details");
+    write_in(&mut harness, "Preset tags", "duskfixture");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(details(&aamu).tags, ["duskfixture"]);
+    assert!(harness.query_by_label(&row("Aamu")).is_some(), "not while its fields are open");
+    click(&mut harness, "Close preset details");
+    assert!(harness.query_by_label(&row("Aamu")).is_none(), "the old tag finds it no more");
+    harness.state_mut().browser.search = "duskfixture".into();
+    harness.run();
+    assert!(harness.query_by_label(&row("Aamu")).is_some());
+
+    // Deleted and made again under its name, it is another preset: there is nothing to undo.
+    harness.get_by_label(&row("Aamu")).click_secondary();
+    harness.run();
+    click(&mut harness, "Delete…");
+    click(&mut harness, "Move to Trash");
+    assert!(!aamu.exists());
+    write("Aamu");
+    harness.state_mut().browser.search = "aamu".into();
+    harness.run();
+    click(&mut harness, &row("Aamu"));
+    click(&mut harness, "Edit preset details");
+    assert!(harness.query_by_label("Undo preset details").is_none());
+    for folder in [settings, folder, library_base] {
+        let _ = std::fs::remove_dir_all(folder);
+    }
 }
 
 /// A return's and a group's rows in the Arrangement take devices as a track's do, on the header

@@ -7,6 +7,8 @@
 //! never waits for the disk. `browser_view` draws it.
 
 pub mod browser_view;
+mod preset_strip;
+pub(crate) mod preset_view;
 pub mod sample_map;
 mod sample_map_crowd;
 pub mod sample_map_panel;
@@ -150,13 +152,7 @@ fn user_presets(library: Option<&Path>) -> HashMap<&'static str, Vec<(PathBuf, S
 
 /// Adds a row per stock preset of the device `id`, inside the node `parent`: a preset is listed under
 /// its device and among the presets, and each row has a node of its own.
-fn stock_rows_of(
-    id: &str,
-    parent: &str,
-    depth: usize,
-    user: &HashMap<&str, Vec<(PathBuf, String)>>,
-    rows: &mut Vec<Row>,
-) {
+fn stock_rows_of(id: &str, parent: &str, depth: usize, rows: &mut Vec<Row>) {
     for stock in stock_of(id) {
         let item = BrowserItem {
             key: format!("stock:{}", stock.key),
@@ -167,7 +163,17 @@ fn stock_rows_of(
         let node = child_node(parent, &item.key);
         rows.push(Row { item, depth, opens: false, open: false, context: None, columns: None, node: Some(node) });
     }
-    // The user's own presets of the same device, beside the stock ones.
+}
+
+/// Adds a row per preset of the person's own for the device `id`, as [`stock_rows_of`] does for the
+/// stock ones.
+fn user_rows_of(
+    id: &str,
+    parent: &str,
+    depth: usize,
+    user: &HashMap<&str, Vec<(PathBuf, String)>>,
+    rows: &mut Vec<Row>,
+) {
     for (path, name) in user.get(id).into_iter().flatten() {
         let item =
             BrowserItem { key: path.display().to_string(), name: name.clone(), kind: ItemKind::Preset, plugin: false };
@@ -378,6 +384,10 @@ pub struct BrowserState {
     /// `Presets/<device id>/` (docs/decisions/0036-library-and-shipped-content.md › 5) and the
     /// browser lists them beside the stock ones.
     library: Option<PathBuf>,
+    /// The collections among the presets, and an export's faults ([`preset_view`]).
+    pub(crate) presets: preset_view::PresetRows,
+    /// The key of a row to select and scroll to once it is listed.
+    pub(crate) reveal: Option<String>,
     /// Open nodes: folders by path, headings and vendors by name.
     pub open: HashSet<String>,
     pub selected: Vec<BrowserItem>,
@@ -390,12 +400,12 @@ pub struct BrowserState {
     /// The tag whose Remove is armed in the tag's right-click menus: the second click removes
     /// it.
     pub(crate) tag_remove_confirm: Option<String>,
-    /// The user preset whose Delete is armed in its row's right-click menu: the second click
-    /// moves it to the Trash, and leaving the menu cancels.
-    pub(crate) preset_delete_confirm: Option<String>,
-    /// The row menu open in the last results frame, so a menu opened afresh starts unarmed
-    /// even if its row was not drawn when the previous one closed.
-    pub(crate) open_row_menu: Option<egui::Id>,
+    /// The preset named by the confirmation dialog in this window.
+    pub(crate) preset_delete_confirm: Option<crate::app::project_dialog::DeletePreset>,
+    /// The preset whose texts are open for editing in the strip at the bottom.
+    preset_edit: Option<preset_strip::Edit>,
+    /// Presets whose fields closed on a text that was refused.
+    preset_refused: Vec<preset_strip::Edit>,
     /// How many items carry each tag, counted when the library's tags last changed (the
     /// sidebar's rows share the cache).
     pub(crate) tag_counts: Arc<HashMap<u32, usize>>,
@@ -523,13 +533,16 @@ impl Default for BrowserState {
             category: Category::All,
             place: None,
             library: None,
+            presets: Default::default(),
+            reveal: None,
             open: HashSet::new(),
             selected: Vec::new(),
             anchor: None,
             tag_filter: Vec::new(),
             tag_remove_confirm: None,
             preset_delete_confirm: None,
-            open_row_menu: None,
+            preset_edit: None,
+            preset_refused: Vec::new(),
             tag_counts: Arc::new(HashMap::new()),
             tag_counts_revision: None,
             plugin_sort: (0, false),
@@ -632,7 +645,6 @@ impl BrowserState {
     pub fn set_library(&mut self, base: Option<PathBuf>) {
         self.library = base;
         self.preset_delete_confirm = None;
-        self.open_row_menu = None;
         self.rows_key = None;
     }
 
@@ -645,6 +657,11 @@ impl BrowserState {
         }
         let Item::File(path) = item.item()? else { return None };
         suhina_session::user_preset(self.library.as_deref()?, &path).ok()
+    }
+
+    /// The preset file `key` was deleted: what the strip kept for it goes too.
+    pub(crate) fn preset_deleted(&mut self, key: &str) {
+        preset_strip::forget(self, key);
     }
 
     /// The rows build again after a user's own preset saved into the library.
@@ -713,7 +730,6 @@ impl BrowserState {
         self.drop_section = None;
         self.tag_remove_confirm = None;
         self.preset_delete_confirm = None;
-        self.open_row_menu = None;
         self.reveal_tag_row = None;
         self.tag_epoch = self.tag_epoch.wrapping_add(1);
         self.relist();
@@ -790,7 +806,13 @@ impl BrowserState {
             plugins_view.name(),
             self.plugin_sort
         );
-        let key = format!("{scope}\u{1}{revision}\u{1}{tag_revision}\u{1}{}", self.generation);
+        // A preset does not leave the list while its texts are being edited: closing them reads
+        // the list again.
+        if self.preset_edit.is_none() {
+            self.presets.listed_at = projects.preset_revision();
+        }
+        let presets = self.presets.listed_at;
+        let key = format!("{scope}\u{1}{revision}\u{1}{tag_revision}\u{1}{}\u{1}{presets}", self.generation);
         if self.rows_key.as_deref() == Some(key.as_str()) {
             self.take_search_answer(false);
             return Ok(());
@@ -909,8 +931,25 @@ impl BrowserState {
                     self.device_rows("group:effects", "Effects", Role::Effect, &user, &mut rows);
                     self.device_rows("group:midi-effects", "MIDI Effects", Role::MidiEffect, &user, &mut rows);
                 }
+                if category == Category::Presets {
+                    self.collection_rows(projects, &mut rows);
+                }
                 if matches!(category, Category::All | Category::Presets) {
-                    self.stock_rows(&user, &mut rows);
+                    self.preset_rows(
+                        "group:my-presets",
+                        "My presets",
+                        &|id| user.get(id).is_some_and(|presets| !presets.is_empty()),
+                        &|id, node, rows| user_rows_of(id, node, 2, &user, rows),
+                        &mut rows,
+                    );
+                    self.imported_rows(&mut rows);
+                    self.preset_rows(
+                        "group:stock-presets",
+                        "Stock presets",
+                        &|id| stock_of(id).next().is_some(),
+                        &|id, node, rows| stock_rows_of(id, node, 2, rows),
+                        &mut rows,
+                    );
                 }
                 // The Plug-ins category lists the instruments or the effects as one list; the
                 // other categories keep the plug-ins in the tree under their vendors.
@@ -982,7 +1021,7 @@ impl BrowserState {
             let parent = item.key.clone();
             rows.push(Row { item, depth: 1, opens: has_presets, open, context: None, columns: None, node: None });
             if open {
-                stock_rows_of("drum-kit", &parent, 2, user, rows);
+                user_rows_of("drum-kit", &parent, 2, user, rows);
             }
         }
         for info in suhina_device_registry::DEVICES.iter().filter(|info| info.role == role) {
@@ -994,45 +1033,51 @@ impl BrowserState {
             let parent = item.key.clone();
             rows.push(Row { item, depth: 1, opens: has_presets, open, context: None, columns: None, node: None });
             if open {
-                stock_rows_of(&info.id, &parent, 2, user, rows);
+                stock_rows_of(&info.id, &parent, 2, rows);
+                user_rows_of(&info.id, &parent, 2, user, rows);
             }
         }
     }
 
-    /// Adds the heading for the presets that ship with Suhina and, when it is open, a heading per
-    /// device that has any and, under an open one, a row per preset.
-    fn stock_rows(&self, user: &HashMap<&str, Vec<(PathBuf, String)>>, rows: &mut Vec<Row>) {
-        const NODE: &str = "group:stock-presets";
-        let open = self.open.contains(NODE);
-        rows.push(Row {
-            item: heading(NODE, "Stock presets"),
-            depth: 0,
+    /// Adds the heading `name` for one kind of presets (the person's own, or the ones that ship with
+    /// Suhina) and, when it is open, a heading per device that `has` any and, under an open one, the
+    /// rows `list` adds. With no presets there is no heading.
+    fn preset_rows(
+        &self,
+        node: &str,
+        name: &str,
+        has: &dyn Fn(&str) -> bool,
+        list: &dyn Fn(&str, &str, &mut Vec<Row>),
+        rows: &mut Vec<Row>,
+    ) {
+        // A drum kit is a device group, not a registry entry, and has presets all the same.
+        let devices: Vec<(&str, &str)> = std::iter::once(("drum-kit", "Drum Kit"))
+            .chain(suhina_device_registry::DEVICES.iter().map(|info| (&*info.id, &*info.name)))
+            .filter(|(id, _)| has(id))
+            .collect();
+        if devices.is_empty() {
+            return;
+        }
+        let headed = |node: &str, name: &str, depth: usize, open: bool| Row {
+            item: heading(node, name),
+            depth,
             opens: true,
             open,
             context: None,
             columns: None,
             node: None,
-        });
+        };
+        let open = self.open.contains(node);
+        rows.push(headed(node, name, 0, open));
         if !open {
             return;
         }
-        for info in suhina_device_registry::DEVICES
-            .iter()
-            .filter(|info| stock_of(&info.id).next().is_some() || user.get(&*info.id).is_some_and(|v| !v.is_empty()))
-        {
-            let node = child_node(NODE, &info.id);
+        for (id, name) in devices {
+            let node = child_node(node, id);
             let open = self.open.contains(&node);
-            rows.push(Row {
-                item: heading(&node, &info.name),
-                depth: 1,
-                opens: true,
-                open,
-                context: None,
-                columns: None,
-                node: None,
-            });
+            rows.push(headed(&node, name, 1, open));
             if open {
-                stock_rows_of(&info.id, &node, 2, user, rows);
+                list(id, &node, rows);
             }
         }
     }

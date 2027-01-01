@@ -466,6 +466,72 @@ fn draw_replace(
     None
 }
 
+/// The menu has closed. Keep its exact file even if the list changes under the dialog.
+#[derive(Debug, Clone)]
+pub(crate) struct DeletePreset {
+    pub key: String,
+    pub name: String,
+}
+
+enum TrashChoice {
+    Cancel,
+    Move,
+}
+
+impl CloseChoice for TrashChoice {
+    fn close() -> Self {
+        Self::Cancel
+    }
+}
+
+/// Only a click on Move to Trash returns the file to delete.
+pub(crate) fn confirm_preset_delete(ctx: &egui::Context, pending: &mut Option<DeletePreset>) -> Option<String> {
+    let preset = pending.as_ref()?;
+    let area = ctx.content_rect();
+    let style = dialog::enter("delete-preset");
+    let prompt = crate::kit::floating::area(ctx, Id::unique("delete-preset"), crate::kit::floating::Kind::Own)
+        .order(egui::Order::Foreground)
+        .fixed_pos(area.min);
+    ctx.memory_mut(|m| m.set_modal_layer(prompt.layer()));
+    let answer = prompt
+        .show(ctx, |ui| {
+            let mut styled = style.ui(ui);
+            let ui = &mut *styled;
+            ui.set_min_size(area.size());
+            let question = format!("Move the preset “{}” to the Trash?", preset.name);
+            let width = SAVE_WIDTH.min((area.width() - 40.0).max(1.0));
+            let ink = caption_ink();
+            let text = ui.painter().layout(question.clone(), theme::ui_font(theme::TEXT_SMALL), ink, width);
+            let size = Vec2::new(width, text.size().y + 2.0 * PAD + dialog::BUTTON_HEIGHT);
+            let mut closed = None;
+            let content = panel(ui, &style, area, size, "Delete preset", &mut closed);
+            let painter = ui.painter_at(content);
+            ui.interact(
+                Rect::from_min_size(content.min, text.size()),
+                Id::unique("delete-preset-question"),
+                Sense::hover(),
+            )
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &question));
+            widgets::paint_text(&painter, content.min, text, ink);
+            let choices = [
+                dialog::Action::new("Cancel", "Cancel"),
+                dialog::Action::new("Move to Trash", "Move to Trash").wide(112.0),
+            ];
+            if ui.input(|input| input.key_pressed(Key::Escape)) {
+                return Some(TrashChoice::Cancel);
+            }
+            match dialog::actions(ui, &painter, content, &choices) {
+                Some(0) => Some(TrashChoice::Cancel),
+                Some(1) => Some(TrashChoice::Move),
+                _ => closed,
+            }
+        })
+        .inner?;
+    let file = pending.take()?;
+    ctx.request_repaint();
+    matches!(answer, TrashChoice::Move).then_some(file.key)
+}
+
 /// What the user answered when asked about a project's unsaved changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnsavedChoice {

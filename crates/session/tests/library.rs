@@ -42,6 +42,12 @@ fn names(result: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// How many times a search lists the item `key`.
+fn times(p: &mut Projects, search: Value, key: &str) -> usize {
+    let found = run(p, "library.search", search).unwrap();
+    found["items"].as_array().unwrap().iter().filter(|item| item["item"] == key).count()
+}
+
 /// A preset the user saved into the library's Presets folder finds a search like the stock
 /// ones do, so search and quick-add find what the browser's tree lists ([ADR 0036] › 5).
 #[test]
@@ -49,21 +55,28 @@ fn a_saved_preset_finds_a_search() {
     let settings = temp("preset-search-settings");
     let mut p = projects(&settings);
     p.set_library_base(settings.clone());
-    let device = settings.join("Presets").join("utility");
+    let device = settings.join("Presets").join("utility").join("User");
     std::fs::create_dir_all(&device).unwrap();
+    let saved = device.join("Home Squeeze.utility.preset.suhina");
     std::fs::write(
-        device.join("Home Squeeze.utility.preset.suhina"),
+        &saved,
         r#"{ "format": "suhina-preset", "version": 1, "device": "utility", "role": "effect", "name": "Home Squeeze", "params": {} }"#,
     )
     .unwrap();
+    // By the whole file, never by a part of its name: a preset that ships may be called anything.
+    let lists = |found: &Value, file: &Path| {
+        let items = found["items"].as_array().unwrap();
+        items.iter().any(|item| item["item"].as_str().is_some_and(|item| Path::new(item) == file))
+    };
     let found = run(&mut p, "library.search", json!({ "text": "squeeze", "category": "presets" })).unwrap();
-    assert!(names(&found).iter().any(|n| n == "Home Squeeze"), "the saved preset finds a search: {:?}", names(&found));
+    assert!(lists(&found, &saved), "the saved preset finds a search: {found}");
     // An unknown device's folder lists nothing: only a device this version knows.
     let stray = settings.join("Presets").join("not-a-device");
     std::fs::create_dir_all(&stray).unwrap();
-    std::fs::write(stray.join("Ghost.not-a-device.preset.suhina"), b"{}").unwrap();
+    let ghost = stray.join("Ghost.not-a-device.preset.suhina");
+    std::fs::write(&ghost, b"{}").unwrap();
     let found = run(&mut p, "library.search", json!({ "text": "ghost", "category": "presets" })).unwrap();
-    assert_eq!(names(&found), Vec::<String>::new(), "an unknown device's preset lists nowhere");
+    assert!(!lists(&found, &ghost), "an unknown device's preset lists nowhere: {found}");
 }
 
 /// A Trash for tests: the files leave the library, and no real Trash is touched.
@@ -100,7 +113,9 @@ fn a_user_preset_is_deleted_with_its_browser_records() {
     run(&mut p, "library.tag", json!({ "item": key, "tag": "Fav", "on": true })).unwrap();
     p.file_library_mut().record(Group::Presets, &key).unwrap();
     let found = run(&mut p, "library.search", json!({ "text": "Home Squeeze", "category": "presets" })).unwrap();
-    assert!(names(&found).iter().any(|n| n == "Home Squeeze"), "the added folder's index lists it: {found}");
+    // The file itself, not its name: a preset that ships may have the same one.
+    let lists = |found: &Value| found["items"].as_array().unwrap().iter().any(|item| item["item"] == key);
+    assert!(lists(&found), "the added folder's index lists it: {found}");
     let before = p.get(p.active().unwrap()).unwrap().project().clone();
 
     let all = run(&mut p, "command.list", json!({})).unwrap();
@@ -129,7 +144,7 @@ fn a_user_preset_is_deleted_with_its_browser_records() {
     assert!(reopened.item_tags(&key).is_empty());
     // Search no longer lists it.
     let found = run(&mut p, "library.search", json!({ "text": "Home Squeeze", "category": "presets" })).unwrap();
-    assert!(!names(&found).iter().any(|n| n == "Home Squeeze"), "{found}");
+    assert!(!lists(&found), "{found}");
     let _ = std::fs::remove_dir_all(&settings);
 }
 
@@ -141,7 +156,7 @@ fn a_collected_instrument_preset_takes_its_assets_folder_to_the_trash() {
     let mut p = projects(&settings);
     p.set_library_base(settings.clone());
     p.test_set_preset_trash(fake_trash);
-    let folder = settings.join("Presets").join("instrument");
+    let folder = settings.join("Presets").join("instrument").join("User");
     let assets = folder.join("Bell.assets");
     std::fs::create_dir_all(assets.join("sha")).unwrap();
     std::fs::write(assets.join("sha").join("bell.wav"), b"bell").unwrap();
@@ -168,7 +183,7 @@ fn a_drum_kit_preset_lists_and_deletes_as_a_user_preset() {
     let mut p = projects(&settings);
     p.set_library_base(settings.clone());
     p.test_set_preset_trash(fake_trash);
-    let folder = settings.join("Presets").join("drum-kit");
+    let folder = settings.join("Presets").join("drum-kit").join("User");
     let assets = folder.join("Kit A.assets");
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(assets.join("kick.wav"), b"kick").unwrap();
@@ -201,7 +216,7 @@ fn a_failing_trash_leaves_the_preset_and_its_records_alone() {
     let settings = temp("delete-preset-trash-fails-settings");
     let mut p = projects(&settings);
     p.set_library_base(settings.clone());
-    let folder = settings.join("Presets").join("instrument");
+    let folder = settings.join("Presets").join("instrument").join("User");
     let assets = folder.join("Kept.assets");
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(assets.join("source.wav"), b"source").unwrap();
@@ -236,11 +251,11 @@ fn deleting_a_preset_refuses_everything_outside_the_librarys_own_presets() {
 
     let error = run(&mut p, "device.deletePreset", json!({ "preset": "stock:fm-synth/warm-fm-bass" })).unwrap_err();
     assert!(error.contains("stock presets"), "{error}");
-    let utility = settings.join("Presets").join("utility");
+    let utility = settings.join("Presets").join("utility").join("User");
     std::fs::create_dir_all(&utility).unwrap();
     let good = utility.join("Good.utility.preset.suhina");
     std::fs::write(&good, "{}").unwrap();
-    let fm = settings.join("Presets").join("fm-synth");
+    let fm = settings.join("Presets").join("fm-synth").join("User");
     std::fs::create_dir_all(&fm).unwrap();
     let bank = fm.join("Bank.syx");
     std::fs::write(&bank, b"syx").unwrap();
@@ -263,7 +278,7 @@ fn deleting_a_preset_refuses_everything_outside_the_librarys_own_presets() {
     let traversal = utility.join("..").join("utility").join("Good.utility.preset.suhina");
 
     for bad in [
-        settings.join("Presets").join("utility").join("Notes.txt").display().to_string(),
+        settings.join("Presets").join("utility").join("User").join("Notes.txt").display().to_string(),
         bank.display().to_string(),
         format!("{}#1", bank.display()),
         non_preset.display().to_string(),
@@ -438,9 +453,12 @@ fn search_finds_stock_presets_by_name_and_tag() {
     let mut p = projects(&settings);
     let presets = run(&mut p, "library.search", json!({ "category": "presets" })).unwrap();
     assert!(names(&presets).iter().any(|name| name == "Warm FM Bass"), "{presets}");
-    let by_tag = run(&mut p, "library.search", json!({ "category": "presets", "text": "trance" })).unwrap();
-    assert_eq!(names(&by_tag), ["Wide Trance Pad"]);
-    assert_eq!(by_tag["items"][0]["item"], "stock:fm-synth/wide-trance-pad");
+    // By its tag "punchy", which its name does not hold; other presets may share the tag.
+    let by_tag = run(&mut p, "library.search", json!({ "category": "presets", "text": "punchy" })).unwrap();
+    // By its item, not its name: a preset of another device may have the same name.
+    let lists = |item: &str| by_tag["items"].as_array().unwrap().iter().any(|found| found["item"] == item);
+    assert!(lists("stock:fm-synth/warm-fm-bass"), "{by_tag}");
+    assert!(!lists("stock:fm-synth/drawbar-organ"), "{by_tag}");
     let info = run(&mut p, "library.info", json!({ "item": "stock:fm-synth/wide-trance-pad" })).unwrap();
     assert_eq!((info["kind"].as_str(), info["device"].as_str()), (Some("preset"), Some("fm-synth")));
     assert!(run(&mut p, "library.info", json!({ "item": "stock:fm-synth/nothing" })).is_err());
@@ -1286,4 +1304,247 @@ fn a_folder_kept_for_presets_keeps_its_audio_files_out_of_the_samples() {
     assert_eq!(run(&mut p, "library.folders", json!({})).unwrap()["folders"].as_array().map(Vec::len), Some(1));
     let _ = std::fs::remove_dir_all(&settings);
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Who made a preset, its artist name, description and tags: `device.savePreset` writes them, a
+/// save without them keeps them, search finds the preset by each and `library.info` gives them.
+#[test]
+fn a_presets_details_are_saved_kept_found_and_edited() {
+    let settings = temp("preset-details");
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    run(&mut p, "device.add", json!({ "track": 3, "id": "utility" })).unwrap();
+    let save = |p: &mut Projects, more: Value| {
+        let mut params = json!({ "track": 3, "device": 0, "name": "Hush", "replace": true });
+        params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        run(p, "device.savePreset", params)
+    };
+    let told =
+        json!({ "author": "Aino", "artist": "Night Bus", "description": "For a dry vocal", "tags": ["soft", "voice"] });
+    let saved = save(&mut p, told).unwrap();
+    let key = saved["preset"].as_str().unwrap().to_string();
+    assert_eq!(PathBuf::from(&key), settings.join("Presets/utility/User/Hush.utility.preset.suhina"));
+    let finds = |p: &mut Projects, text: &str| times(p, json!({ "text": text, "category": "presets" }), &key);
+    for text in ["aino", "night bus", "dry vocal", "voice", "utility soft"] {
+        assert_eq!(finds(&mut p, text), 1, "{text}");
+    }
+    assert_eq!(finds(&mut p, "User"), 0, "the folder's name is not the preset's");
+
+    // Another sound under the same name: the texts stay, and only the one given changes.
+    run(&mut p, "device.setParam", json!({ "track": 3, "device": 0, "param": "gain", "value": -9.0 })).unwrap();
+    save(&mut p, json!({})).unwrap();
+    let info = run(&mut p, "library.info", json!({ "item": key })).unwrap();
+    assert_eq!(
+        (&info["author"], &info["artist"], &info["description"], &info["preset_tags"]),
+        (&json!("Aino"), &json!("Night Bus"), &json!("For a dry vocal"), &json!(["soft", "voice"]))
+    );
+    assert_eq!(info["tags"], json!([]), "the color tags are another thing");
+    let gain = |key: &str| {
+        let read = suhina_device_registry::preset(&std::fs::read(key).unwrap(), 1).unwrap();
+        read.params.iter().find(|(id, _)| *id == "gain").unwrap().1
+    };
+    assert_eq!(gain(&key), -9.0, "the new sound was saved");
+    save(&mut p, json!({ "artist": "" })).unwrap();
+    let info = run(&mut p, "library.info", json!({ "item": key })).unwrap();
+    assert_eq!((&info["author"], &info["artist"]), (&json!("Aino"), &json!("")));
+
+    // Edited in place; what is left out stays, and `before` puts it back.
+    let edited =
+        run(&mut p, "device.setPresetDetails", json!({ "preset": key, "description": "Late nights" })).unwrap();
+    assert_eq!((&edited["description"], &edited["author"]), (&json!("Late nights"), &json!("Aino")));
+    assert_eq!(edited["before"]["description"], "For a dry vocal");
+    assert_eq!(gain(&key), -9.0, "the sound is not touched");
+    assert_eq!((finds(&mut p, "late nights"), finds(&mut p, "dry vocal")), (1, 0));
+    let mut back = edited["before"].clone();
+    back["preset"] = json!(key);
+    run(&mut p, "device.setPresetDetails", back).unwrap();
+    assert_eq!(finds(&mut p, "dry vocal"), 1);
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
+#[test]
+fn bad_preset_details_are_refused_and_change_nothing() {
+    let settings = temp("preset-details-bad");
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    run(&mut p, "device.add", json!({ "track": 3, "id": "utility" })).unwrap();
+    let saved =
+        run(&mut p, "device.savePreset", json!({ "track": 3, "device": 0, "name": "Hush", "author": "Aino" })).unwrap();
+    let key = saved["preset"].as_str().unwrap().to_string();
+    let before = std::fs::read(&key).unwrap();
+    for bad in [
+        json!({}),
+        json!({ "author": 3 }),
+        json!({ "author": "a".repeat(65) }),
+        json!({ "artist": "a".repeat(65) }),
+        json!({ "description": "a".repeat(501) }),
+        json!({ "tags": "soft" }),
+        json!({ "tags": [1] }),
+        json!({ "tags": ["a".repeat(33)] }),
+        json!({ "tags": ["1", "2", "3", "4", "5", "6", "7", "8", "9"] }),
+    ] {
+        let mut edit = bad.clone();
+        edit["preset"] = json!(key);
+        assert!(run(&mut p, "device.setPresetDetails", edit).is_err(), "{bad}");
+        if bad != json!({}) {
+            let mut save = bad.clone();
+            save["track"] = json!(3);
+            save["device"] = json!(0);
+            save["name"] = json!("Hush");
+            assert!(run(&mut p, "device.savePreset", save).is_err(), "{bad}");
+        }
+        assert_eq!(std::fs::read(&key).unwrap(), before, "{bad}");
+    }
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
+/// The presets that came with Suhina are read only, by their key and as the copy in the library,
+/// and that copy is not listed beside the one from the app, also when the library's folder is one
+/// of the browser's.
+#[test]
+fn a_shipped_presets_copy_is_read_only_and_listed_once() {
+    let settings = temp("preset-shipped");
+    let library = settings.join("Suhina");
+    let mut p = projects(&settings);
+    p.set_library_base(library.clone());
+    p.test_set_preset_trash(fake_trash);
+    assert!(suhina_session::unpack_stock_presets(&library) > 0);
+    run(&mut p, "device.add", json!({ "track": 3, "id": "utility" })).unwrap();
+    let saved = run(&mut p, "device.savePreset", json!({ "track": 3, "device": 0, "name": "Telephone" })).unwrap();
+    run(&mut p, "library.addFolder", json!({ "folder": library.display().to_string() })).unwrap();
+    let copy = library.join("Presets").join("eq").join("Suhina").join("Telephone.eq.preset.suhina");
+    // By their items: a preset of another device may have the name too.
+    let search = json!({ "text": "telephone", "category": "presets" });
+    assert_eq!(times(&mut p, search.clone(), "stock:eq/telephone"), 1);
+    assert_eq!(times(&mut p, search.clone(), saved["preset"].as_str().unwrap()), 1);
+    assert_eq!(times(&mut p, search, &copy.display().to_string()), 0);
+    for key in [copy.display().to_string(), "stock:eq/telephone".to_string()] {
+        assert!(run(&mut p, "device.setPresetDetails", json!({ "preset": key, "author": "me" })).is_err(), "{key}");
+        assert!(run(&mut p, "device.deletePreset", json!({ "preset": key })).is_err(), "{key}");
+    }
+    assert!(copy.exists());
+    // It is a preset file like any other to add.
+    run(&mut p, "device.add", json!({ "track": 3, "preset": copy.display().to_string() })).unwrap();
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
+/// A preset that came with Suhina, changed and saved under its own name, becomes the person's own in
+/// User; the shipped one and its copy stay as they were.
+#[test]
+fn a_shipped_preset_saved_again_goes_to_user() {
+    let settings = temp("preset-shipped-saved");
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    suhina_session::unpack_stock_presets(&settings);
+    let copy = settings.join("Presets/eq/Suhina/Telephone.eq.preset.suhina");
+    let before = std::fs::read(&copy).unwrap();
+    run(&mut p, "device.add", json!({ "track": 3, "stock": "eq/telephone" })).unwrap();
+    let saved = run(&mut p, "device.savePreset", json!({ "track": 3, "device": 0, "name": "Telephone" })).unwrap();
+    let own = settings.join("Presets/eq/User/Telephone.eq.preset.suhina");
+    // As paths: Windows writes this one with both slashes.
+    assert_eq!(Path::new(saved["preset"].as_str().unwrap()), own);
+    assert!(own.exists());
+    assert_eq!(std::fs::read(&copy).unwrap(), before);
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
+/// A stock preset the person has as their own too, with the same name and sound, is found once,
+/// as theirs, whatever the two say about themselves. Another sound, or a search only the stock one
+/// answers, shows the stock one.
+#[test]
+fn a_search_lists_the_persons_own_in_the_place_of_the_same_stock_preset() {
+    let settings = temp("preset-twin");
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    run(&mut p, "device.add", json!({ "track": 3, "stock": "eq/telephone" })).unwrap();
+    let save =
+        json!({ "track": 3, "device": 0, "name": "Telephone", "author": "Aino", "tags": ["mine"], "replace": true });
+    let own = run(&mut p, "device.savePreset", save.clone()).unwrap()["preset"].as_str().unwrap().to_string();
+    let found = |p: &mut Projects, text: &str| -> Vec<String> {
+        let found = run(p, "library.search", json!({ "text": text, "category": "presets" })).unwrap();
+        let mut items: Vec<String> =
+            found["items"].as_array().unwrap().iter().map(|i| i["item"].as_str().unwrap().to_string()).collect();
+        items.retain(|item| item == "stock:eq/telephone" || item.ends_with("Telephone.eq.preset.suhina"));
+        items.sort();
+        items
+    };
+    assert_eq!(found(&mut p, "telephone"), std::slice::from_ref(&own));
+    assert_eq!(found(&mut p, "telephone suhina"), ["stock:eq/telephone"], "only the stock one is Suhina's");
+    run(&mut p, "device.setParam", json!({ "track": 3, "device": 0, "param": "a1Frequency", "value": 777.0 })).unwrap();
+    run(&mut p, "device.savePreset", save).unwrap();
+    assert_eq!(found(&mut p, "telephone"), [own, "stock:eq/telephone".to_string()], "another sound is another preset");
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
+/// The author given once is in the next new preset, across a restart; a preset saved again keeps
+/// its own, and an author taken away is not filled in any more.
+#[test]
+fn a_new_preset_gets_the_author_last_given() {
+    let settings = temp("preset-author");
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    run(&mut p, "device.add", json!({ "track": 3, "id": "utility" })).unwrap();
+    let save = |p: &mut Projects, name: &str| {
+        run(p, "device.savePreset", json!({ "track": 3, "device": 0, "name": name, "replace": true })).unwrap()["preset"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let author =
+        |p: &mut Projects, key: &str| run(p, "library.info", json!({ "item": key })).unwrap()["author"].clone();
+    let first = save(&mut p, "First");
+    assert_eq!(author(&mut p, &first), "", "nothing is made up");
+    run(&mut p, "device.setPresetDetails", json!({ "preset": first, "author": "Aino" })).unwrap();
+    let second = save(&mut p, "Second");
+    assert_eq!(author(&mut p, &second), "Aino");
+
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    run(&mut p, "device.add", json!({ "track": 3, "id": "utility" })).unwrap();
+    let third = save(&mut p, "Third");
+    assert_eq!(author(&mut p, &third), "Aino", "kept in browser.json");
+    run(&mut p, "device.setPresetDetails", json!({ "preset": third, "author": "" })).unwrap();
+    save(&mut p, "Second");
+    assert_eq!(author(&mut p, &second), "Aino", "saved again, it keeps its own");
+    let fourth = save(&mut p, "Fourth");
+    assert_eq!(author(&mut p, &fourth), "");
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
+/// The lists of the sidebar (pinned, recent, a color tag) find a preset by what it says about
+/// itself, as the search of everything does, and keep their order.
+#[test]
+fn a_search_in_a_list_finds_a_preset_by_its_details() {
+    let settings = temp("preset-details-listed");
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    run(&mut p, "device.add", json!({ "track": 3, "id": "utility" })).unwrap();
+    let mut save = |name: &str, artist: &str| {
+        let params = json!({ "track": 3, "device": 0, "name": name, "artist": artist });
+        run(&mut p, "device.savePreset", params).unwrap()["preset"].as_str().unwrap().to_string()
+    };
+    let (own, other) = (save("Aamu", "Kivi"), save("Ilta", "Someone"));
+    let stock = suhina_device_registry::stock_presets()
+        .iter()
+        .find(|s| s.details.tags.iter().any(|tag| !s.preset.name.to_lowercase().contains(tag)))
+        .unwrap();
+    let tag = stock.details.tags.iter().find(|tag| !stock.preset.name.to_lowercase().contains(*tag)).unwrap();
+    let stock = format!("stock:{}", stock.key);
+    let keys = [other.clone(), own.clone(), stock.clone()];
+    run(&mut p, "library.setTag", json!({ "name": "Fav", "color": "#336699" })).unwrap();
+    for key in &keys {
+        run(&mut p, "library.pin", json!({ "item": key })).unwrap();
+        run(&mut p, "library.tag", json!({ "item": key, "tag": "Fav", "on": true })).unwrap();
+        p.file_library_mut().record(Group::Presets, key).unwrap();
+    }
+    for place in ["pinned", "recent:presets", "tag:Fav"] {
+        let search = |text: &str| json!({ "text": text, "place": place, "category": "presets" });
+        assert_eq!(times(&mut p, search("kivi"), &own), 1, "{place}");
+        assert_eq!(times(&mut p, search("kivi"), &other), 0, "{place}");
+        assert_eq!(times(&mut p, search(tag), &stock), 1, "{place}: {tag}");
+    }
+    let pinned = run(&mut p, "library.search", json!({ "place": "pinned", "category": "presets" })).unwrap();
+    let listed: Vec<&str> = pinned["items"].as_array().unwrap().iter().map(|i| i["item"].as_str().unwrap()).collect();
+    assert_eq!(listed, keys, "with nothing searched for, the pins' own order");
+    let _ = std::fs::remove_dir_all(&settings);
 }

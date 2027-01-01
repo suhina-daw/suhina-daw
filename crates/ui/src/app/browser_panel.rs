@@ -78,6 +78,11 @@ impl App {
         if done {
             self.settings_changed = true;
         }
+        // Where a window of its own can only be drawn inside this one (as in tests), the preset
+        // view's stands in for the browser: the same list twice in one window has the same ids.
+        if self.preset_views.window && ui.ctx().embed_viewports() {
+            return;
+        }
         let search_key = self.keymap.label("browser.search").unwrap_or_default();
         let selected_track = self.selected_track();
         let revision = self.revision;
@@ -86,6 +91,7 @@ impl App {
         // while the map window has it ([#1254] review). Otherwise the hits test the pointer
         // as ever.
         self.browser.drag_pointer = if self.map_window.drag.is_some() { self.drag_pointer(ui.ctx()) } else { None };
+        let presets = self.preset_tools(false);
         let mut map_settings = self.settings.clone();
         let map_panel = &mut self.sample_map;
         let mut draw_map = |ui: &mut Ui, rect: Rect, state: &mut BrowserState, projects: &mut Projects| {
@@ -106,6 +112,7 @@ impl App {
                     selected_track,
                     search_key,
                     other_results: Some(&mut draw_map),
+                    presets,
                 };
                 browser_view::show(ui, inside, &mut self.browser, cx)
             })
@@ -128,6 +135,7 @@ impl App {
         if let Some(status) = out.status {
             self.status = status;
         }
+        self.preset_asks(out.presets, false);
         if out.pick_folder {
             self.ask_pick(PickField::BrowserFolder);
         }
@@ -298,81 +306,25 @@ impl App {
             self.close_map_window();
             return;
         }
-        let opened_at = *self.map_window.opened_at.get_or_insert(self.settings.map_window_rect);
-        let mut builder =
-            egui::ViewportBuilder::default().with_title("Sample map - Suhina").with_min_inner_size([320.0, 240.0]);
-        builder = match opened_at {
-            Some([x, y, w, h]) => builder.with_position([x as f32, y as f32]).with_inner_size([w as f32, h as f32]),
-            None => builder.with_inner_size(MAP_WINDOW_SIZE),
-        };
-        let (main_focused, main_minimised) = ctx.input_for(egui::ViewportId::ROOT, |i| {
-            (i.viewport().focused.unwrap_or(false), i.viewport().minimized.unwrap_or(false))
-        });
-        builder = builder.with_window_level(map_window_level(main_focused, self.map_window.focused));
         let own_frame = self.own_window_frame();
-        builder = crate::kit::own_window::builder(builder, own_frame);
         let revision = self.revision;
         let had_drag = self.browser.drag.is_some();
         let owns_drag = self.map_window.drag.is_some() || !had_drag;
         let mut settings = self.settings.clone();
-        let (panel, browser, projects, keymap) =
-            (&mut self.sample_map, &mut self.browser, &mut self.projects, &self.keymap);
-        let id = egui::ViewportId::from_hash_of("sample-map-window");
-        let frame = ctx.show_viewport_immediate(id, builder, |ui, class| {
-            let embedded = class == egui::ViewportClass::EmbeddedWindow;
-            // Embedded (a toolkit without windows of its own, as in tests) the map gets a fixed size.
-            // In a window of its own, the map is under the system's title bar, on the window's
-            // base: `window`'s background, as under the main window.
-            let rect = if embedded {
-                let rect = Rect::from_min_size(ui.available_rect_before_wrap().min, MAP_WINDOW_SIZE.into());
-                ui.painter().rect_filled(
-                    rect,
-                    0.0,
-                    crate::kit::style_class::surface_or(crate::kit::element::app_fill("window")),
-                );
-                rect
-            } else {
-                crate::kit::own_window::base(ui, own_frame).under_title_bar()
-            };
-            ui.allocate_rect(rect, egui::Sense::hover());
+        let spec = ToolWindow {
+            id: "sample-map-window",
+            title: "Sample map - Suhina",
+            size: MAP_WINDOW_SIZE,
+            least: [320.0, 240.0],
+            saved: self.settings.map_window_rect,
+            own_frame,
+        };
+        let (panel, browser, projects) = (&mut self.sample_map, &mut self.browser, &mut self.projects);
+        let frame = self.map_window.show(ctx, &spec, &self.keymap, |ui, rect, embedded| {
             let changed = panel.show(ui, rect, browser, projects, &mut settings, revision);
-            // The window has its own keyboard: its keys run the same actions as the main window's,
-            // unless a field in it is being typed in. Embedded, the main window reads them.
             let manual = !embedded && owns_drag && drops::manual_handoff(ui, browser.drag.as_deref());
-            let keys = if embedded || ui.ctx().egui_wants_keyboard_input() {
-                Vec::new()
-            } else {
-                ui.input_mut(|i| keymap.pressed(i, |id| !crate::settings::keymap::piano_roll_only(id)))
-            };
-            ui.input(|i| MapWindowFrame {
-                changed,
-                keys,
-                embedded,
-                close: i.viewport().close_requested(),
-                place: match (i.viewport().outer_rect, i.viewport().inner_rect) {
-                    (Some(outer), Some(inner)) => Some([
-                        outer.min.x.round() as i32,
-                        outer.min.y.round() as i32,
-                        inner.width().round() as i32,
-                        inner.height().round() as i32,
-                    ]),
-                    _ => None,
-                },
-                drag: RemoteDrag::read(i, manual),
-                time: i.time,
-                focused: i.viewport().focused.unwrap_or(false),
-            })
+            (changed, manual)
         });
-        self.map_window.focused = frame.focused;
-        if frame.place.is_some() {
-            self.map_window.place = frame.place;
-        }
-        if !frame.embedded
-            && let Some(minimise) = follow_main_minimised(main_minimised, self.map_window.minimised_with_main)
-        {
-            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Minimized(minimise));
-            self.map_window.minimised_with_main = minimise;
-        }
         if frame.changed || settings != self.settings {
             self.settings = settings;
             self.settings_changed = true;
@@ -402,18 +354,9 @@ impl App {
         if !frame.embedded && self.browser.drag.is_some() && owns_drag {
             self.map_window.drag = Some(frame.drag);
         }
-        // Where the window is, saved once it has stayed put for a moment.
-        if let Some(place) = frame.place.filter(|p| self.settings.map_window_rect != Some(*p)) {
-            match self.map_window.moved {
-                Some((p, since)) if p == place && frame.time - since >= MAP_WINDOW_SETTLE => {
-                    self.settings.map_window_rect = Some(place);
-                    self.settings_changed = true;
-                    self.map_window.moved = None;
-                }
-                Some((p, _)) if p == place => {}
-                _ => self.map_window.moved = Some((place, frame.time)),
-            }
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(MAP_WINDOW_SETTLE));
+        if let Some(place) = self.map_window.settled(ctx, &frame, self.settings.map_window_rect) {
+            self.settings.map_window_rect = Some(place);
+            self.settings_changed = true;
         }
     }
 
@@ -549,6 +492,119 @@ pub(super) struct MapWindow {
     pub(super) minimised_with_main: bool,
     /// Where it is on the desktop (`left, top, width, height`), as its last frame said.
     pub(super) place: Option<[i32; 4]>,
+}
+
+/// What a window of Suhina's own beside the main one is made of: the sample map's, the presets'.
+pub(super) struct ToolWindow {
+    pub(super) id: &'static str,
+    pub(super) title: &'static str,
+    /// Its size when nothing says where it was, in points, and the least it takes.
+    pub(super) size: [f32; 2],
+    pub(super) least: [f32; 2],
+    /// Where the settings say it was.
+    pub(super) saved: Option<[i32; 4]>,
+    pub(super) own_frame: crate::kit::own_window::Frame,
+}
+
+impl MapWindow {
+    /// Draws the window with what `draw` puts in it: above the main window while Suhina is in use,
+    /// minimised and restored with it, its keys the main window's. `draw` gets the room, and whether
+    /// the window is embedded in the main one (a toolkit without windows of its own, as in tests),
+    /// and says whether a setting changed and whether the pointer leaves with a drag.
+    pub(super) fn show(
+        &mut self,
+        ctx: &egui::Context,
+        window: &ToolWindow,
+        keymap: &crate::settings::keymap::Keymap,
+        mut draw: impl FnMut(&mut Ui, Rect, bool) -> (bool, bool),
+    ) -> MapWindowFrame {
+        let opened_at = *self.opened_at.get_or_insert(window.saved);
+        let mut builder = egui::ViewportBuilder::default().with_title(window.title).with_min_inner_size(window.least);
+        builder = match opened_at {
+            Some([x, y, w, h]) => builder.with_position([x as f32, y as f32]).with_inner_size([w as f32, h as f32]),
+            None => builder.with_inner_size(window.size),
+        };
+        let (main_focused, main_minimised) = ctx.input_for(egui::ViewportId::ROOT, |i| {
+            (i.viewport().focused.unwrap_or(false), i.viewport().minimized.unwrap_or(false))
+        });
+        builder = builder.with_window_level(map_window_level(main_focused, self.focused));
+        builder = crate::kit::own_window::builder(builder, window.own_frame);
+        let id = egui::ViewportId::from_hash_of(window.id);
+        let frame = ctx.show_viewport_immediate(id, builder, |ui, class| {
+            let embedded = class == egui::ViewportClass::EmbeddedWindow;
+            // Embedded it gets a fixed size. In a window of its own, it is under the system's title
+            // bar, on the window's base: `window`'s background, as under the main window.
+            let rect = if embedded {
+                let rect = Rect::from_min_size(ui.available_rect_before_wrap().min, window.size.into());
+                ui.painter().rect_filled(
+                    rect,
+                    0.0,
+                    crate::kit::style_class::surface_or(crate::kit::element::app_fill("window")),
+                );
+                rect
+            } else {
+                crate::kit::own_window::base(ui, window.own_frame).under_title_bar()
+            };
+            ui.allocate_rect(rect, egui::Sense::hover());
+            let (changed, manual) = draw(ui, rect, embedded);
+            // The window has its own keyboard: its keys run the same actions as the main window's,
+            // unless a field in it is being typed in. Embedded, the main window reads them.
+            let keys = if embedded || ui.ctx().egui_wants_keyboard_input() {
+                Vec::new()
+            } else {
+                ui.input_mut(|i| keymap.pressed(i, |id| !crate::settings::keymap::piano_roll_only(id)))
+            };
+            ui.input(|i| MapWindowFrame {
+                changed,
+                keys,
+                embedded,
+                close: i.viewport().close_requested(),
+                place: match (i.viewport().outer_rect, i.viewport().inner_rect) {
+                    (Some(outer), Some(inner)) => Some([
+                        outer.min.x.round() as i32,
+                        outer.min.y.round() as i32,
+                        inner.width().round() as i32,
+                        inner.height().round() as i32,
+                    ]),
+                    _ => None,
+                },
+                drag: RemoteDrag::read(i, manual),
+                time: i.time,
+                focused: i.viewport().focused.unwrap_or(false),
+            })
+        });
+        self.focused = frame.focused;
+        if frame.place.is_some() {
+            self.place = frame.place;
+        }
+        if !frame.embedded
+            && let Some(minimise) = follow_main_minimised(main_minimised, self.minimised_with_main)
+        {
+            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Minimized(minimise));
+            self.minimised_with_main = minimise;
+        }
+        frame
+    }
+
+    /// Where the window is, once it has stayed put for a moment somewhere other than `saved`.
+    pub(super) fn settled(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &MapWindowFrame,
+        saved: Option<[i32; 4]>,
+    ) -> Option<[i32; 4]> {
+        let place = frame.place.filter(|place| saved != Some(*place))?;
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(MAP_WINDOW_SETTLE));
+        match self.moved {
+            Some((moved, since)) if moved == place && frame.time - since >= MAP_WINDOW_SETTLE => {
+                self.moved = None;
+                return Some(place);
+            }
+            Some((moved, _)) if moved == place => {}
+            _ => self.moved = Some((place, frame.time)),
+        }
+        None
+    }
 }
 
 /// The sample files among dragged items: what a drag out of the window hands the system.

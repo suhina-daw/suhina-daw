@@ -29,6 +29,8 @@ impl App {
         use menus::{Entry, Item, Menu};
         let has_project = self.session().is_some();
         let (can_undo, can_redo) = self.session().map_or((false, false), |s| (s.can_undo(), s.can_redo()));
+        let (undo, redo) = self.projects.preset_steps();
+        let (can_undo, can_redo) = (can_undo || undo.is_some(), can_redo || redo.is_some());
         let several = self.projects.len() >= 2;
         let keys = |action: &str| self.keymap.label(action).unwrap_or_default();
         let item = |id: &str, label: &str| Item::new(id, label).keys(keys(id));
@@ -61,6 +63,9 @@ impl App {
                 .into(),
             item("file.saveTemplate", "Save as template…").enabled(has_project).into(),
             Item::new("menu.export", "Export…").enabled(has_project).into(),
+            Item::new("menu.importPresets", "Import presets…")
+                .hint("Add a preset or a collection someone gave you to the library, in a folder of its own")
+                .into(),
             Entry::Separator,
             Item::new("menu.quit", "Quit").into(),
         ];
@@ -79,6 +84,8 @@ impl App {
                 if self.sample_map.view.window { "Dock sample map" } else { "Sample map in a window" },
             )
             .into(),
+            item("view.presetWindow", if self.preset_views.window { "Dock presets" } else { "Presets in a window" })
+                .into(),
             item("view.sampleMap", if self.sample_map.view.large { "Hide sample map" } else { "Sample map" }).into(),
             Item::new(
                 "menu.missingFiles",
@@ -143,6 +150,7 @@ impl App {
             "menu.addFaust" if has_project => self.ask_faust_device(None),
             "file.saveTemplate" if has_project => self.save_template(),
             "menu.export" if has_project => self.open_export(),
+            "menu.importPresets" => self.ask_pick(PickField::PresetImport),
             "menu.quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             "edit.undo" => actions.push(Action::new("edit.undo", json!({}))),
             "edit.redo" => actions.push(Action::new("edit.redo", json!({}))),
@@ -161,6 +169,7 @@ impl App {
                 }
             }
             "view.sampleMapWindow" => self.toggle_map_window(),
+            "view.presetWindow" => self.toggle_preset_window(),
             "view.sampleMap" => {
                 if self.close_settings() {
                     self.toggle_large_map();

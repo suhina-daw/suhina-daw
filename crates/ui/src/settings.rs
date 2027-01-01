@@ -545,6 +545,10 @@ pub struct Settings {
     /// whole desktop, so a second screen counts.
     pub map_window: bool,
     pub map_window_rect: Option<[i32; 4]>,
+    /// The preset view in a window of its own (`docs/spec/presets.md`), and where it is, as the
+    /// sample map's.
+    pub preset_window: bool,
+    pub preset_window_rect: Option<[i32; 4]>,
     /// The colors saved in the picker, in the order shown, none twice, and the floating picker's
     /// placement.
     pub saved_colors: Vec<suhina_engine::model::Rgb>,
@@ -679,6 +683,8 @@ impl Default for Settings {
             map_label_size: MAP_LABEL_SIZE,
             map_window: false,
             map_window_rect: None,
+            preset_window: false,
+            preset_window_rect: None,
             saved_colors: Vec::new(),
             color_window_rect: None,
             plugin_manager_columns: Vec::new(),

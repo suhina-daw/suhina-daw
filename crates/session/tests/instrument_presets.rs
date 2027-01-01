@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used)] // deterministic test helpers
 
 use super::temp_dir::TempDir;
+use crate::support::sound_of;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use suhina_engine::{AudioPool, Renderer};
@@ -51,9 +52,10 @@ fn loaded(library: &Path, sample: Option<&Path>) -> Session {
 
 fn save(session: &mut Session, collect: bool) -> PathBuf {
     let before = session.project().clone();
-    let result =
-        session.execute("device.savePreset", &json!({"track":1,"device":0,"name":"Bell","collect":collect})).unwrap();
-    assert_eq!(session.project(), &before, "saving changes the library only");
+    let result = session
+        .execute("device.savePreset", &json!({"track":1,"device":0,"name":"Bell","collect":collect,"replace":true}))
+        .unwrap();
+    assert_eq!(sound_of(session.project()), sound_of(&before), "saving leaves the sound as it is");
     PathBuf::from(result["preset"].as_str().unwrap())
 }
 
@@ -160,7 +162,7 @@ fn changed_sources_and_unknown_models_leave_previous_preset_and_project_whole() 
     let saved = std::fs::read(&preset).unwrap();
     let before = author.project().clone();
     suhina_test_support::write_wav(&source_path, 48000, 1, suhina_test_support::WavFormat::Int16, &[0.1; 9600]);
-    assert!(author.execute("device.savePreset", &json!({"track":1,"device":0,"name":"Bell"})).is_err());
+    assert!(author.execute("device.savePreset", &json!({"track":1,"device":0,"name":"Bell","replace":true})).is_err());
     assert_eq!(author.project(), &before);
     assert_eq!(std::fs::read(&preset).unwrap(), saved);
     let mut receiver = session();
@@ -203,7 +205,7 @@ fn outside_sources_require_collection_and_conflicting_assets_do_not_replace_a_sa
     let mut author = loaded(&library, Some(&sample));
     assert!(
         author
-            .execute("device.savePreset", &json!({"track":1,"device":0,"name":"Bell"}))
+            .execute("device.savePreset", &json!({"track":1,"device":0,"name":"Bell","replace":true}))
             .unwrap_err()
             .to_string()
             .contains("outside the library")
@@ -213,7 +215,11 @@ fn outside_sources_require_collection_and_conflicting_assets_do_not_replace_a_sa
     let state = suhina_device_registry::preset(&encoded, 1).unwrap().instrument.unwrap();
     let target = preset.parent().unwrap().join(state.sample.unwrap().path);
     std::fs::write(&target, b"conflicting bytes").unwrap();
-    assert!(author.execute("device.savePreset", &json!({"track":1,"device":0,"name":"Bell","collect":true})).is_err());
+    assert!(
+        author
+            .execute("device.savePreset", &json!({"track":1,"device":0,"name":"Bell","collect":true,"replace":true}))
+            .is_err()
+    );
     assert_eq!(std::fs::read(&preset).unwrap(), encoded);
     assert_eq!(std::fs::read(target).unwrap(), b"conflicting bytes");
 }
@@ -324,4 +330,86 @@ fn a_fitted_model_set_is_saved_beside_the_preset_and_moves_with_it() {
     std::fs::remove_file(&file).unwrap();
     assert!(refused.execute("track.add", &json!({"preset":preset})).is_err());
     assert_eq!(refused.project(), &empty);
+}
+
+/// A project whose Instrument came from a collected preset names the preset's source. Once the
+/// preset has moved into the User folder, the project still opens with its sound (ADR 0036 ›
+/// Amendment: the preset folders Suhina and User).
+#[test]
+fn a_project_finds_a_collected_source_after_its_preset_moved_to_user() {
+    let root = TempDir::new("instrument-moved-preset");
+    let original = root.join("original.wav");
+    source(&original);
+    let library = root.join("library");
+    let saved = save(&mut loaded(&library, Some(&original)), true);
+    // As it lay before the User folder.
+    let user = saved.parent().unwrap().to_path_buf();
+    let device = user.parent().unwrap().to_path_buf();
+    let old = device.join(saved.file_name().unwrap());
+    std::fs::rename(&saved, &old).unwrap();
+    std::fs::rename(user.join("Bell.assets"), device.join("Bell.assets")).unwrap();
+    let mut receiver = session();
+    receiver.set_library_base(library.clone());
+    receiver.execute("device.add", &json!({"track":1,"preset":old})).unwrap();
+    let expected = render(receiver.project(), receiver.audio());
+    let folder = root.join("song");
+    std::fs::create_dir_all(&folder).unwrap();
+    let song = folder.join("song.suhina");
+    suhina_project_file::write_file(&song, receiver.project()).unwrap();
+
+    suhina_session::move_old_presets(&library, &mut suhina_library::Library::new(None));
+    assert!(saved.exists() && !old.exists() && !device.join("Bell.assets").exists());
+    let reopened = suhina_project_file::read_file(&song).unwrap();
+    let trusted = suhina_media::Trusted { local: true, ..Default::default() };
+    let decoded = suhina_media::decode_project_audio_found(&reopened, &folder, &trusted);
+    assert!(decoded.warnings.is_empty(), "{:?}", decoded.warnings);
+    assert_eq!(render(&reopened, &decoded.pool), expected);
+}
+
+/// A second preset that names the first one's collected source by its place in the library finds it
+/// after the first has moved into User, and still refuses another file there.
+#[test]
+fn a_preset_that_shares_a_moved_presets_source_still_plays() {
+    let root = TempDir::new("instrument-shared-source");
+    let original = root.join("original.wav");
+    source(&original);
+    let library = root.join("library");
+    let device = library.join("Presets").join("instrument");
+    let bell = save(&mut loaded(&library, Some(&original)), true);
+    // As they lay before the User folder: Bell with its assets, and Echo naming them.
+    let old_bell = device.join(bell.file_name().unwrap());
+    std::fs::rename(&bell, &old_bell).unwrap();
+    std::fs::rename(device.join("User").join("Bell.assets"), device.join("Bell.assets")).unwrap();
+    let mut author = session();
+    author.set_library_base(library.clone());
+    author.execute("device.add", &json!({"track":1,"preset":old_bell})).unwrap();
+    let expected = render(author.project(), author.audio());
+    assert!(expected.iter().any(|v| v.abs() > 0.001));
+    let echo = author.execute("device.savePreset", &json!({"track":1,"device":0,"name":"Echo"})).unwrap();
+    let echo = PathBuf::from(echo["preset"].as_str().unwrap());
+    assert!(std::fs::read_to_string(&echo).unwrap().contains("Presets/instrument/Bell.assets/"));
+
+    suhina_session::move_old_presets(&library, &mut suhina_library::Library::new(None));
+    assert!(!device.join("Bell.assets").exists());
+    let add = |preset: &Path| {
+        let mut receiver = session();
+        receiver.set_library_base(library.clone());
+        let added = receiver.execute("device.add", &json!({"track":1,"preset":preset}));
+        (added, receiver)
+    };
+    for preset in [&bell, &echo] {
+        let (added, receiver) = add(preset);
+        assert!(added.unwrap()["file_missing"].is_null(), "{}", preset.display());
+        assert_eq!(render(receiver.project(), receiver.audio()), expected, "{}", preset.display());
+    }
+    let assets = device.join("User").join("Bell.assets");
+    let digest = std::fs::read_dir(&assets).unwrap().next().unwrap().unwrap().path();
+    suhina_test_support::write_wav(
+        &digest.join("original.wav"),
+        48000,
+        1,
+        suhina_test_support::WavFormat::Int16,
+        &[0.1; 9600],
+    );
+    assert!(add(&echo).0.is_err(), "a file with other bytes is not the source");
 }

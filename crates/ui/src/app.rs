@@ -33,6 +33,7 @@ pub mod name_clash_dialog;
 mod pad_controller;
 mod plugin_configure_dialog;
 mod plugin_host;
+mod preset_views;
 pub mod project_dialog;
 mod quick_add;
 mod running_copies;
@@ -515,6 +516,7 @@ struct SaveWorker {
 
 pub struct App {
     color_window: color_window::ColorWindow,
+    preset_views: preset_views::PresetViews,
     background: background::Background,
     /// When the level meters last showed something new (`ui.input` time).
     meters_moved_at: f64,
@@ -979,6 +981,7 @@ impl App {
         Self {
             projects,
             color_window: Default::default(),
+            preset_views: Default::default(),
             background: background::Background::default(),
             shown_project: None,
             stashes: HashMap::new(),
@@ -1988,6 +1991,7 @@ impl App {
         if settings.map_window {
             self.sample_map.set_window(true, &mut self.browser);
         }
+        self.preset_views.window = settings.preset_window;
         self.settings = settings;
         ctx.request_repaint();
     }
@@ -2458,9 +2462,11 @@ impl App {
             | PickField::InstrumentFitFolder
             | PickField::PluginFolder
             | PickField::BackgroundImage
-            | PickField::ThemePackage => None,
+            | PickField::ThemePackage
+            | PickField::PresetFile
+            | PickField::PresetImport => None,
         };
-        self.pick_request = Some(PickRequest { field, start });
+        self.pick_request = Some(PickRequest { field, start, name: None });
     }
 
     /// A dialog for the app to show with the system's file or folder picker; what is chosen comes
@@ -2503,6 +2509,14 @@ impl App {
             PickField::NamModelsFolder => self.settings.nam_models_folder = text,
             PickField::ThemePackage => {
                 self.themes.import(path);
+                return;
+            }
+            PickField::PresetFile => {
+                self.export_presets_to(path);
+                return;
+            }
+            PickField::PresetImport => {
+                self.import_presets(&path);
                 return;
             }
             PickField::MissingFile => {
@@ -3582,8 +3596,20 @@ impl App {
         // An undo or redo can change or take away the clip a carry holds: the carry was made
         // of what was there before, so it lets go.
         if matches!(action.id, "edit.undo" | "edit.redo") {
+            // The newest change may be one to the presets, which no project's history holds.
+            if self.undo_presets(action.id == "edit.undo") {
+                return;
+            }
             self.carry = None;
             self.color_history_changed();
+        }
+        // A preset's name in use is asked about in the device's header.
+        if action.id == "device.savePreset" && self.ask_to_replace_preset(action) {
+            return;
+        }
+        // A device that is only tried is not one the project can have selected.
+        if action.id == "device.select" && self.only_tried(&action.params) {
+            return;
         }
         // Fit folder… asks for the folder first; the pick runs instrument.fitFolder.
         if action.id == "ui.instrumentFitFolder" {
@@ -3655,6 +3681,17 @@ impl App {
                 self.projects.active() != Some(job.project) || self.projects.get(job.project).is_none()
             }) {
                 self.cancel_ara_render();
+            }
+            return;
+        }
+        // Saving a preset changes the library, not the project: the projects run it, since they hold
+        // the author a new preset gets and what was read from the preset files. It is said in the
+        // status bar (docs/decisions/0036-library-and-shipped-content.md › 5).
+        if matches!(action.id, "device.savePreset" | "device.updatePreset") {
+            suhina_plugins::trace!("action {} {}", action.id, action.params);
+            match self.projects.execute(action.id, &action.params) {
+                Ok(result) => self.preset_saved(action.id, &result),
+                Err(e) => self.status = Status::Error(e.message().to_owned()),
             }
             return;
         }
@@ -3785,13 +3822,6 @@ impl App {
                         }
                     }
                     self.select_tracks(tracks);
-                }
-                // A saved preset is said in the status bar, where the library writes land
-                // (`device.savePreset`, docs/decisions/0036-library-and-shipped-content.md › 5).
-                if action.id == "device.savePreset" {
-                    self.browser.refresh();
-                    let name = result["name"].as_str().unwrap_or_default();
-                    self.status = Status::Hint(format!("Preset {name} saved into the library's Presets folder"));
                 }
                 // A new track is selected and scrolled into view (#918).
                 if action.id == "track.add" {
@@ -4255,6 +4285,8 @@ impl App {
         self.apply_zoom(ui.ctx());
         self.frame_trace.mark("keys");
         self.sample_map_window(ui.ctx(), &mut actions);
+        self.preset_window(ui.ctx(), &mut actions);
+        self.follow_presets();
         self.frame_trace.mark("sample map window");
         let scale = if self.settings.waveform_db {
             crate::kit::waveform::Scale::Db

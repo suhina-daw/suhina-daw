@@ -15,7 +15,8 @@ use suhina_engine::model::TrackId;
 use suhina_library::{FolderContent, FolderState, Group, Item, SectionKind};
 use suhina_session::{Category, Projects};
 
-use crate::browser::{BrowserState, Place, Row, duration_text};
+use crate::browser::preset_view::{self, PresetAsk, PresetTools};
+use crate::browser::{BrowserState, Place, Row, duration_text, preset_strip};
 use crate::interaction::drop::{BrowserItem, ItemKind};
 use crate::interaction::status::Status;
 use crate::kit::element::{
@@ -141,6 +142,8 @@ pub struct BrowserOut {
     /// Show in Explorer (Finder, the file manager) in a row's menu: this file or folder, shown in
     /// the system's file manager.
     pub reveal: Option<PathBuf>,
+    /// What the preset view asks for.
+    pub presets: Vec<PresetAsk>,
 }
 
 /// Draws the results area another way: the area, the browser's state and the projects.
@@ -157,6 +160,8 @@ pub struct Context<'a> {
     /// Draws the results area another way while [`BrowserState::mode`] is not the list (a
     /// view of the files laid out by how they sound, for one).
     pub other_results: Option<&'a mut OtherResults<'a>>,
+    /// What the preset view's bar offers.
+    pub presets: PresetTools,
 }
 
 /// The browser's words, by how much they stand out, each read once where a part of the browser is
@@ -207,6 +212,7 @@ fn icon_kind(kind: ItemKind) -> &'static str {
         ItemKind::Sample => "sample",
         ItemKind::Instrument => "instrument",
         ItemKind::Preset => "preset",
+        ItemKind::Collection => "collection",
         ItemKind::Effect => "effect",
         ItemKind::AudioEffect => "audio-effect",
         ItemKind::Folder => "folder",
@@ -258,6 +264,14 @@ fn icon(painter: &egui::Painter, rect: Rect, kind: ItemKind, color: Color32) {
                 painter.line_segment([c + Vec2::new(dx - 1.5, y), c + Vec2::new(dx + 1.5, y)], stroke);
             }
         }
+        // Two sheets, one behind the other.
+        ItemKind::Collection => {
+            let front = Rect::from_center_size(c + Vec2::new(-1.0, 1.0), Vec2::new(8.0, 7.0));
+            painter.rect_stroke(front, 0.0, stroke, egui::StrokeKind::Inside);
+            let back = front.translate(Vec2::new(2.0, -2.0));
+            painter.line_segment([back.left_top(), back.right_top()], stroke);
+            painter.line_segment([back.right_top(), back.right_bottom()], stroke);
+        }
         ItemKind::Project => {
             let page = Rect::from_center_size(c, Vec2::new(8.0, 10.0));
             painter.rect_stroke(page, 0.0, stroke, egui::StrokeKind::Inside);
@@ -274,12 +288,12 @@ fn tag_color(text: &str) -> Color32 {
 }
 
 /// Runs a library or preview command for the browser; an error goes to the status bar.
-fn run(projects: &mut Projects, id: &str, params: serde_json::Value, out: &mut BrowserOut) -> bool {
+pub(super) fn run(projects: &mut Projects, id: &str, params: serde_json::Value, out: &mut BrowserOut) -> bool {
     run_reply(projects, id, params, out).is_some()
 }
 
 /// [`run`], with the command's reply when it ran.
-fn run_reply(
+pub(super) fn run_reply(
     projects: &mut Projects,
     id: &str,
     params: serde_json::Value,
@@ -322,7 +336,7 @@ pub fn show(ui: &mut Ui, area: Rect, state: &mut BrowserState, cx: Context<'_>) 
     let ui = &mut *styled_ui;
 
     let mut out = BrowserOut::default();
-    let Context { projects, settings, selected_track, search_key, other_results } = cx;
+    let Context { projects, settings, selected_track, search_key, other_results, presets } = cx;
     ui.allocate_rect(area, Sense::hover());
     let painter = ui.painter_at(area);
     // The panel's own background, over the window's (#1233); the browser is laid out in its
@@ -413,23 +427,49 @@ pub fn show(ui: &mut Ui, area: Rect, state: &mut BrowserState, cx: Context<'_>) 
     y += FILTER + 6.0;
     painter.hline(area.x_range(), y - 0.5, theme::hairline(rule()));
 
-    let bottom = area.bottom() - FOOTER - PREVIEW;
-    let sidebar = Rect::from_min_max(Pos2::new(area.left(), y), Pos2::new(area.left() + SIDEBAR, bottom));
+    // The preset view's own bar (docs/spec/presets.md). In a window of its own the view is the
+    // list and what is under it, with no sidebar or footer: there is one place to show.
+    let preset_view = preset_view::shown(state);
+    if preset_view {
+        let bar = Rect::from_min_size(Pos2::new(area.left(), y), Vec2::new(area.width(), preset_view::BAR));
+        preset_view::bar(ui, &painter, bar, state, projects, &presets, &mut out);
+        y = bar.bottom() + 1.0;
+        if presets.trying > 0 {
+            let trial = bar.translate(Vec2::new(0.0, preset_view::BAR + 1.0));
+            preset_view::trial_bar(ui, &painter, trial, &mut out);
+            y = trial.bottom() + 1.0;
+        }
+        painter.hline(area.x_range(), y - 0.5, theme::hairline(rule()));
+    }
+    let alone = preset_view && presets.window;
+    let footer_height = if alone { 0.0 } else { FOOTER };
+    let preview = preset_strip::height(state);
+    let preview = if preset_view { preset_view::strip_height(state, preview) } else { preview };
+    // A list is left over a tall form in a low window.
+    let preview = preview.min((area.bottom() - y - footer_height) * 0.6).max(0.0);
+    let bottom = area.bottom() - footer_height - preview;
+    let sidebar_width = if alone { -1.0 } else { SIDEBAR };
+    let sidebar = Rect::from_min_max(Pos2::new(area.left(), y), Pos2::new(area.left() + sidebar_width, bottom));
     let results = Rect::from_min_max(Pos2::new(sidebar.right() + 1.0, y), Pos2::new(area.right(), bottom));
-    painter.vline(sidebar.right() + 0.5, sidebar.y_range(), theme::hairline(rule()));
-    sidebar_view(ui, sidebar, state, projects, settings.view.recent_chips, &mut out);
+    if !alone {
+        painter.vline(sidebar.right() + 0.5, sidebar.y_range(), theme::hairline(rule()));
+        sidebar_view(ui, sidebar, state, projects, settings.view.recent_chips, &mut out);
+    }
 
     if let Err(e) = suhina_plugins::trace::timed("browser rows", || state.refresh_rows(projects)) {
         out.status = Some(Status::Error(e));
     }
+    state.show_revealed(results.height(), ROW);
     match (state.mode, other_results) {
         (crate::browser::ResultsMode::Other, Some(draw)) => draw(ui, results, state, projects),
         _ => results_view(ui, results, state, projects, settings, selected_track, &mut out),
     }
-    let strip = Rect::from_min_max(Pos2::new(area.left(), bottom), Pos2::new(area.right(), bottom + PREVIEW));
+    let strip = Rect::from_min_max(Pos2::new(area.left(), bottom), Pos2::new(area.right(), bottom + preview));
     preview_strip(ui, strip, state, projects, settings, selected_track, &mut out);
-    let footer = Rect::from_min_max(Pos2::new(area.left(), strip.bottom()), area.max);
-    footer_view(ui, footer, state, projects, &mut out);
+    if !alone {
+        let footer = Rect::from_min_max(Pos2::new(area.left(), strip.bottom()), area.max);
+        footer_view(ui, footer, state, projects, &mut out);
+    }
 
     // A selection that changed previews with auto-play.
     if std::mem::take(&mut state.selection_changed) {
@@ -471,6 +511,14 @@ pub fn show(ui: &mut Ui, area: Rect, state: &mut BrowserState, cx: Context<'_>) 
     // A search on its own thread answers without an input to wake the window.
     if state.searching() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+    }
+    if let Some(key) = crate::app::project_dialog::confirm_preset_delete(ui.ctx(), &mut state.preset_delete_confirm)
+        && let Some(reply) = run_reply(projects, "device.deletePreset", json!({ "preset": key }), &mut out)
+    {
+        let name = reply["name"].as_str().unwrap_or(&key);
+        out.status = Some(Status::Done(format!("Moved preset {name} to the Trash")));
+        state.preset_deleted(&key);
+        state.relist();
     }
     out
 }
@@ -582,6 +630,9 @@ fn search_field(ui: &mut Ui, rect: Rect, state: &mut BrowserState, key: &str, ou
 /// its preview), right opens a folder or goes into an open one, left closes one or goes up to
 /// the folder it is in. Taken before the window's shortcuts see them.
 pub fn list_keys(ui: &Ui, state: &mut BrowserState) {
+    if state.preset_delete_confirm.is_some() {
+        return;
+    }
     if !state.list_focused || state.search_focused {
         return;
     }
@@ -621,7 +672,12 @@ fn move_selection(state: &mut BrowserState, step: isize) {
     if rows.is_empty() {
         return;
     }
-    let current = state.selected.last().and_then(|s| rows.iter().position(|r| r.item.key == s.key));
+    // The row that was picked: a preset is listed among its collections' too.
+    let current = state.selected.last().and_then(|s| {
+        rows.iter()
+            .position(|r| r.item.key == s.key && Some(r.node()) == state.anchor.as_deref())
+            .or_else(|| rows.iter().position(|r| r.item.key == s.key))
+    });
     let next = match current {
         Some(i) => i.saturating_add_signed(step).min(rows.len() - 1),
         None => 0,
@@ -1107,16 +1163,13 @@ fn results_view(
     }
     let painter = ui.painter_at(area);
     let rows: Vec<Row> = state.rows().to_vec();
-    let previous_menu = state.open_row_menu.take();
     // The drop targets are this frame's own, cleared before an empty list returns: a target
     // an outside change emptied the list under would otherwise still take the drop
     // ([#1254] review).
     state.drop_folder = None;
     state.drop_item = None;
+    state.presets.drop = None;
     if rows.is_empty() {
-        if previous_menu.is_some() {
-            state.preset_delete_confirm = None;
-        }
         let folders = projects.file_library_mut().folders().len();
         let tags = matches!(&state.place, Some(Place::Tag(_)));
         // A place's own empty answer needs the search text or a filter out of the way first:
@@ -1160,10 +1213,11 @@ fn results_view(
     let mut double: Option<usize> = None;
     let mut drag: Option<usize> = None;
     let mut play: Option<usize> = None;
-    let mut open_menu: Option<Id> = None;
     // Samples dragged over a folder row go into that folder when dropped (#943).
     let dragging_samples = state.drag.as_ref().is_some_and(|items| items.iter().any(|i| i.kind == ItemKind::Sample));
     let pointer = ui.input(|i| i.pointer.latest_pos());
+    let trying = preset_view::shown(state)
+        && projects.active().and_then(|id| projects.get(id)).and_then(|s| s.tried_preset()).is_some();
     for index in first..(first + visible).min(rows.len()) {
         let Some(row) = rows.get(index) else { continue };
         let top = area.top() + index as f32 * ROW - state.scroll;
@@ -1172,7 +1226,15 @@ fn results_view(
         if shown.height() <= 0.0 {
             continue;
         }
-        let response = ui.interact(shown, row_id(row.node(), index), Sense::click_and_drag());
+        let append = (trying && row.item.kind == ItemKind::Preset && !state.presets.is_missing(row.node()))
+            .then(|| row.item.item())
+            .flatten()
+            .filter(|item| projects.active().and_then(|id| projects.get(id)).is_some_and(|s| s.trial_effect(item)));
+        let mut hit = shown;
+        if append.is_some() {
+            hit.max.x -= ROW;
+        }
+        let response = ui.interact(hit, row_id(row.node(), index), Sense::click_and_drag());
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Browser {}", row.item.name)));
         let selected = state.selected.iter().any(|s| s.key == row.item.key);
@@ -1182,6 +1244,14 @@ fn results_view(
             && row.item.path().is_some_and(|p| p.is_dir());
         if drop_here {
             state.drop_folder = row.item.path();
+        }
+        // Presets dragged over a collection go into it when dropped (docs/spec/presets.md).
+        let gather_here = row.item.kind == ItemKind::Collection
+            && (state.presets.carried
+                || state.drag.as_ref().is_some_and(|items| items.iter().any(|item| item.kind == ItemKind::Preset)))
+            && pointer.is_some_and(|p| shown.contains(p));
+        if gather_here {
+            state.presets.drop = preset_view::collection_path(&row.item);
         }
         // A tag carried from the Tags section highlights the item it is dropped on to tag it:
         // anything but a heading, a folder as a whole among them, as a row's Tag menu does
@@ -1196,7 +1266,8 @@ fn results_view(
         // `browser-row`, with `:hover`, `:active` and `[selected]`, `[kind="drop"]` while a drop
         // lands on it; its `color` is the name's.
         let row_style = BROWSER_ROW_ELEMENT.response(&response).attr(Selected, selected);
-        let row_style = if drop_here || tag_here { row_style.attribute("kind", "drop") } else { row_style }.enter();
+        let row_style =
+            if drop_here || tag_here || gather_here { row_style.attribute("kind", "drop") } else { row_style }.enter();
         paint_faded_row(&painter, &row_style, shown, widgets::hover(ui, &response));
         let mut x = rect.left() + 4.0 + row.depth as f32 * INDENT;
         let lead = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(10.0, ROW));
@@ -1233,6 +1304,7 @@ fn results_view(
         }
         // On the right: a sample's length, a device's kind, where a search found it. The
         // plug-ins' list says what each row is in its columns instead.
+        let missing = state.presets.is_missing(row.node());
         let meta = match row.item.kind {
             _ if row.columns.is_some() => None,
             ItemKind::Sample | ItemKind::Midi => {
@@ -1242,12 +1314,28 @@ fn results_view(
             ItemKind::Effect if row.item.plugin => Some("plug-in".into()),
             ItemKind::AudioEffect => Some("AudioEffect".into()),
             ItemKind::MidiEffect => Some("MIDI effect".into()),
+            ItemKind::Preset if missing => Some("missing".into()),
             _ => None,
         }
         .unwrap_or_default();
+        if let Some(item) = append {
+            let at = Rect::from_min_max(Pos2::new(hit.right(), shown.top()), shown.max);
+            let add = widgets::button_area(
+                ui,
+                at,
+                row_id(row.node(), index).with("try-next"),
+                format!("Add {} to the trial chain", row.item.name),
+            )
+            .on_hover_text("Try this preset after the last effect");
+            let ink = if add.hovered() { tier.primary } else { tier.secondary };
+            widgets::text_in(&painter, at, Align2::CENTER_CENTER, "+", font.clone(), ink);
+            if add.clicked() {
+                out.presets.push(PresetAsk::Append(item));
+            }
+        }
         let name_right = match row.columns {
             Some(_) => column_span(area, 0).map_or(rect.right() - PAD, |(_, right)| right),
-            None => rect.right() - PAD,
+            None => hit.right() - PAD,
         };
         let meta_width = if meta.is_empty() {
             0.0
@@ -1258,6 +1346,7 @@ fn results_view(
         let item_tags = projects.file_library_mut().item_tags(&row.item.key);
         let dots = item_tags.len() as f32 * DOT_HIT;
         let color = row_style.color_or(if selected { tier.primary } else { tier.value });
+        let color = if missing { tier.hint } else { color };
         let galley = widgets::fitted(&painter, &row.item.name, font.clone(), color, (name_space - dots).max(0.0));
         let name_pos = Pos2::new(x, rect.center().y - galley.size().y / 2.0);
         let name_end = name_pos.x + galley.size().x;
@@ -1312,23 +1401,18 @@ fn results_view(
         // (Instruments, Effects, Plug-ins) is no item and has no menu: a right-click on it
         // opened an empty one.
         if item.kind != ItemKind::Heading {
-            let menu_id = response.id.with("menu");
-            let popup = egui::Popup::context_menu(&response)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| {
-                    row_menu(ui, &item, &tags, state, projects, out, previous_menu == Some(menu_id));
-                });
-            if popup.is_some() {
-                open_menu = Some(menu_id);
-            }
+            egui::Popup::context_menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(
+                |ui| {
+                    if preset_view::shown(state) {
+                        preset_view::menu(ui, &item, row.node(), state, projects, out);
+                    }
+                    if item.kind != ItemKind::Collection {
+                        row_menu(ui, &item, &tags, state, projects, out);
+                    }
+                },
+            );
         }
     }
-    // Leaving the menu cancels an armed Delete, even when its row left the visible list and
-    // was not drawn this frame.
-    if previous_menu.is_some() && open_menu.is_none() {
-        state.preset_delete_confirm = None;
-    }
-    state.open_row_menu = open_menu;
     // A row is selected (and previews) when the button goes down, not when it comes up, so a
     // preview starts at once. A row already in a selection of several waits for the release, so
     // pressing it to drag them all keeps the selection.
@@ -1368,9 +1452,9 @@ fn results_view(
         // leaves it open. A device that opens on its presets is added, as any device is.
         let on_chevron = row.opens
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| p.x < chevron_zone(area.left(), row.depth));
-        if on_chevron && row.item.kind != ItemKind::Preset {
+        if on_chevron && !matches!(row.item.kind, ItemKind::Preset | ItemKind::Collection) {
             // Its first click toggled it, and adding it as well would be a second action.
-        } else if row.opens && !on_chevron && row.item.kind == ItemKind::Preset {
+        } else if row.opens && !on_chevron && matches!(row.item.kind, ItemKind::Preset | ItemKind::Collection) {
             state.toggle(row.node());
         } else if row.item.kind == ItemKind::Project {
             out.open_project = row.item.path();
@@ -1382,7 +1466,7 @@ fn results_view(
                 state.category = Category::All;
                 state.scroll = 0.0;
             }
-        } else if row.item.kind != ItemKind::Heading && row.item.kind != ItemKind::Folder {
+        } else if !matches!(row.item.kind, ItemKind::Heading | ItemKind::Folder | ItemKind::Collection) {
             out.add = vec![row.item.clone()];
         }
     }
@@ -1417,7 +1501,8 @@ fn results_view(
         };
         // A folder is carried too: a tag row it is dropped on tags the folder as a whole; the
         // project and the file manager take only the files ([#1254] review).
-        let items: Vec<BrowserItem> = items.into_iter().filter(|i| i.kind != ItemKind::Heading).collect();
+        let items: Vec<BrowserItem> =
+            items.into_iter().filter(|i| !matches!(i.kind, ItemKind::Heading | ItemKind::Collection)).collect();
         if !items.is_empty() {
             // The preview goes on while dragging (a press held still also starts a drag); it
             // stops when the items are dropped into the project.
@@ -2624,13 +2709,9 @@ fn row_menu(
     state: &mut BrowserState,
     projects: &mut Projects,
     out: &mut BrowserOut,
-    opened_before: bool,
 ) {
     if item.kind == ItemKind::Heading {
         return;
-    }
-    if !opened_before {
-        state.preset_delete_confirm = None;
     }
     let epoch = state.tag_epoch;
     // The row's own item, or every selected one when the row is among them: Pin, Unpin and Tag
@@ -2728,25 +2809,12 @@ fn row_menu(
     }
     // A user preset the library owns goes to the Trash, asking first (`device.deletePreset`,
     // [#1870]). Stock presets, banks and files in other folders get no Delete.
-    if let Some(preset) = state.user_preset(item) {
-        let confirming = state.preset_delete_confirm.as_deref() == Some(item.key.as_str());
-        let label = if confirming { format!("Delete {}?", preset.name) } else { "Delete".to_string() };
-        if crate::kit::menu::entry(ui, &label, None, true).clicked() {
-            if !confirming {
-                state.preset_delete_confirm = Some(item.key.clone());
-            } else {
-                state.preset_delete_confirm = None;
-                if let Some(reply) = run_reply(projects, "device.deletePreset", json!({ "preset": item.key }), out) {
-                    let name = reply["name"].as_str().unwrap_or(&preset.name);
-                    out.status = Some(Status::Done(format!("Moved preset {name} to the Trash")));
-                    state.relist();
-                    ui.close();
-                }
-            }
-        }
-        if confirming && crate::kit::menu::entry(ui, "Keep", None, true).clicked() {
-            state.preset_delete_confirm = None;
-        }
+    if let Some(preset) = state.user_preset(item)
+        && crate::kit::menu::entry(ui, "Delete…", None, true).clicked()
+    {
+        state.preset_delete_confirm =
+            Some(crate::app::project_dialog::DeletePreset { key: item.key.clone(), name: preset.name });
+        ui.close();
     }
     if item.kind == ItemKind::Folder && crate::kit::menu::entry(ui, "Refresh", None, true).clicked() {
         state.relist();
@@ -3028,6 +3096,18 @@ fn preview_strip(
         painter.rect_filled(area, 0.0, crate::browser::browser_fill("window"));
     }
     painter.hline(area.x_range(), area.top() + 0.5, theme::hairline(rule()));
+    let area = if preset_view::shown(state) {
+        match preset_view::strip(ui, area, state, projects, out) {
+            Some(left) => left,
+            None => return,
+        }
+    } else {
+        preset_view::save_left(ui, state, projects, out);
+        area
+    };
+    if preset_strip::show(ui, area, state, projects, out) {
+        return;
+    }
     // The Auto switch at the top right: a selected sample plays by itself while it is lit
     // (Settings › Browser › the same setting).
     let auto = Rect::from_min_size(Pos2::new(area.right() - PAD - 40.0, area.top() + 4.0), Vec2::new(40.0, 16.0));

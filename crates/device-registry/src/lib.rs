@@ -18,10 +18,17 @@ use suhina_device_sdk::builtin::{self, Layout, Panel};
 use suhina_device_sdk::ui::{UiExpression, UiValue, Widget};
 
 mod instrument_preset;
+mod preset_check;
+mod preset_details;
 pub use instrument_preset::{
     InstrumentPreset, MAX_PRESET_MODEL_BYTES, MAX_PRESET_SAMPLE_BYTES, PRESET_MODEL_FILE, PresetModel, PresetSample,
     PresetSourceScope, portable_relative_path,
 };
+pub use preset_check::{
+    MAX_SHARED_PRESET_BYTES, MAX_SHARED_PRESETS, PresetFault, check_shared_preset, preset_rules, preset_text_fault,
+    printable, with_default_author,
+};
+pub use preset_details::{MAX_PRESET_DESCRIPTION, MAX_PRESET_NAME, MAX_PRESET_TAG, MAX_PRESET_TAGS, PresetDetails};
 pub use suhina_dsp::modal::profile::ModalProfile;
 
 /// One built-in device: everything the rest of Suhina asks the registry about it, in one row
@@ -1175,10 +1182,37 @@ fn make_cab(data: &AssetData, rate: f64) -> Option<Box<dyn Device>> {
 pub const MAX_PRESET_BYTES: usize = 64 * 1024;
 
 /// The file names Windows reserves for its devices, which a preset file's name may not be:
-/// the stem before any dots, any case ([ADR 0014] › 5, the review).
-const RESERVED_FILE_NAMES: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2",
-    "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+/// the stem before any dots, any case ([ADR 0014] › 5, the review). A port's number counts as a
+/// superscript 1 to 3 too.
+const RESERVED_FILE_NAMES: [&str; 28] = [
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
+    "COM\u{b9}",
+    "COM\u{b2}",
+    "COM\u{b3}",
+    "LPT\u{b9}",
+    "LPT\u{b2}",
+    "LPT\u{b3}",
 ];
 
 /// A device's values from a preset file (`docs/spec/browser.md` › Built-in effects and instruments, presets
@@ -1203,90 +1237,39 @@ pub struct Preset {
 /// A preset that ships with Suhina (ADR 0014): a file of `presets/` built into the executable.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StockPreset {
-    /// What names it in a browser item, `stock:<key>`, and in `device.add`: `<device id>/<name>`. It
-    /// stays when the shown name changes, as pins and recent items keep it.
+    /// What names it in a browser item, `stock:<key>`, and in `device.add`: `<device id>/<name>`, the
+    /// name from its file's. Pins and recent items keep it, so a preset that has shipped keeps its
+    /// file's name.
     pub key: &'static str,
-    pub tags: Vec<String>,
+    /// Who made it and what it is for.
+    pub details: PresetDetails,
     pub preset: Preset,
 }
 
-/// Every stock preset's key and file.
-const STOCK_FILES: &[(&str, &str)] = &[
-    ("eq/vocal-clean-up", include_str!("../../../presets/eq/Vocal Clean-Up.eq.preset.suhina")),
-    ("eq/kick-punch", include_str!("../../../presets/eq/Kick Punch.eq.preset.suhina")),
-    ("eq/bass-room", include_str!("../../../presets/eq/Bass Room.eq.preset.suhina")),
-    ("eq/mid-side-widening", include_str!("../../../presets/eq/Mid-Side Widening.eq.preset.suhina")),
-    ("eq/gentle-master-tilt", include_str!("../../../presets/eq/Gentle Master Tilt.eq.preset.suhina")),
-    ("eq/de-esser", include_str!("../../../presets/eq/De-Esser.eq.preset.suhina")),
-    ("eq/resonance-tamer", include_str!("../../../presets/eq/Resonance Tamer.eq.preset.suhina")),
-    ("eq/telephone", include_str!("../../../presets/eq/Telephone.eq.preset.suhina")),
-    ("fm-synth/warm-fm-bass", include_str!("../../../presets/fm-synth/Warm FM Bass.fm-synth.preset.suhina")),
-    ("fm-synth/drawbar-organ", include_str!("../../../presets/fm-synth/Drawbar Organ.fm-synth.preset.suhina")),
-    ("fm-synth/struck-fm-keys", include_str!("../../../presets/fm-synth/Struck FM Keys.fm-synth.preset.suhina")),
-    ("fm-synth/wide-trance-pad", include_str!("../../../presets/fm-synth/Wide Trance Pad.fm-synth.preset.suhina")),
-    ("fm-synth/slow-warm-pad", include_str!("../../../presets/fm-synth/Slow Warm Pad.fm-synth.preset.suhina")),
-    ("subtractive/warm-poly-pad", include_str!("../../../presets/subtractive/Warm Poly Pad.subtractive.preset.suhina")),
-    ("subtractive/round-bass", include_str!("../../../presets/subtractive/Round Bass.subtractive.preset.suhina")),
-    ("subtractive/glass-keys", include_str!("../../../presets/subtractive/Glass Keys.subtractive.preset.suhina")),
-    (
-        "subtractive/wide-unison-lead",
-        include_str!("../../../presets/subtractive/Wide Unison Lead.subtractive.preset.suhina"),
-    ),
-    (
-        "subtractive/crisp-stereo-pluck",
-        include_str!("../../../presets/subtractive/Crisp Stereo Pluck.subtractive.preset.suhina"),
-    ),
-    (
-        "nam-amp-modeler/bright-clean",
-        include_str!("../../../presets/nam-amp-modeler/Bright Clean.nam-amp-modeler.preset.suhina"),
-    ),
-    (
-        "nam-amp-modeler/tight-high-gain",
-        include_str!("../../../presets/nam-amp-modeler/Tight High Gain.nam-amp-modeler.preset.suhina"),
-    ),
-    (
-        "nam-amp-modeler/warm-crunch",
-        include_str!("../../../presets/nam-amp-modeler/Warm Crunch.nam-amp-modeler.preset.suhina"),
-    ),
-    (
-        "nam-amp-modeler/dark-lead",
-        include_str!("../../../presets/nam-amp-modeler/Dark Lead.nam-amp-modeler.preset.suhina"),
-    ),
-    (
-        "nam-amp-modeler/clean-boost",
-        include_str!("../../../presets/nam-amp-modeler/Clean Boost.nam-amp-modeler.preset.suhina"),
-    ),
-    (
-        "nam-cab-loader/rumble-cut",
-        include_str!("../../../presets/nam-cab-loader/Rumble Cut.nam-cab-loader.preset.suhina"),
-    ),
-    (
-        "nam-cab-loader/dark-cabinet",
-        include_str!("../../../presets/nam-cab-loader/Dark Cabinet.nam-cab-loader.preset.suhina"),
-    ),
-    (
-        "nam-cab-loader/bright-cabinet",
-        include_str!("../../../presets/nam-cab-loader/Bright Cabinet.nam-cab-loader.preset.suhina"),
-    ),
-    ("nam-cab-loader/mid-dip", include_str!("../../../presets/nam-cab-loader/Mid Dip.nam-cab-loader.preset.suhina")),
-    (
-        "nam-cab-loader/second-cab",
-        include_str!("../../../presets/nam-cab-loader/Second Cab.nam-cab-loader.preset.suhina"),
-    ),
-];
+/// Every stock preset's key, file and text, by key: the files of `presets/`, which `build.rs`
+/// finds.
+static STOCK: &[(&str, &str, &str)] = &include!(concat!(env!("OUT_DIR"), "/stock_presets.rs"));
 
-/// The stock presets, read once. A file that does not read is left out; a test keeps there being none.
+/// The stock presets, by key, read once. A file that does not read is left out; a test keeps there
+/// being none.
 pub fn stock_presets() -> &'static [StockPreset] {
-    static STOCK: OnceLock<Vec<StockPreset>> = OnceLock::new();
-    STOCK.get_or_init(|| {
-        STOCK_FILES
+    static READ: OnceLock<Vec<StockPreset>> = OnceLock::new();
+    READ.get_or_init(|| {
+        STOCK
             .iter()
-            .filter_map(|&(key, text)| {
-                let (preset, tags) = read_preset_file(text.as_bytes()).ok()?;
-                Some(StockPreset { key, tags, preset })
+            .filter_map(|&(key, _, text)| {
+                let (preset, details) = read_preset_file(text.as_bytes()).ok()?;
+                Some(StockPreset { key, details, preset })
             })
             .collect()
     })
+}
+
+/// Every stock preset's file as it ships: its device, its file's name and its bytes.
+pub fn stock_preset_files() -> impl Iterator<Item = (&'static str, &'static str, &'static [u8])> {
+    STOCK
+        .iter()
+        .filter_map(|&(key, path, text)| Some((key.split_once('/')?.0, path.rsplit_once('/')?.1, text.as_bytes())))
 }
 
 /// The stock preset with this key.
@@ -1327,12 +1310,13 @@ fn check_preset_file(file: &str, info: &DeviceInfo) -> Result<(), String> {
 
 /// The version every preset file is written as, and the newest one read. Version 2 came with the
 /// EQ's cut slopes, and version 3 with the bowed-string devices' compact articulation and
-/// harmonic controls: an older preset holds the values as they were before them.
-pub const PRESET_VERSION: u64 = 3;
+/// harmonic controls: an older preset holds the values as they were before them. Version 4 came
+/// with the details ([`PresetDetails`]) and holds its values as version 3 does.
+pub const PRESET_VERSION: u64 = 4;
 
-/// A device preset's file (ADR 0014) as a preset and its tags. A parameter it does not name takes
+/// A device preset's file (ADR 0014) as a preset and its details. A parameter it does not name takes
 /// its default, and one the device no longer has is left out.
-fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
+fn read_preset_file(data: &[u8]) -> Result<(Preset, PresetDetails), String> {
     let file: serde_json::Value = serde_json::from_slice(data).map_err(|e| format!("not a preset file: {e}"))?;
     if file["format"] != "suhina-preset" {
         return Err("not a preset file".into());
@@ -1400,7 +1384,7 @@ fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
         }
         params.push((&*param.id, value));
     }
-    let tags = file["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect();
+    let details = PresetDetails::read(&file);
     let instrument = if native {
         if version < 2 {
             return Err("Instrument state requires preset version 2".into());
@@ -1427,7 +1411,7 @@ fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
     if let Some(file) = file.as_deref() {
         check_preset_file(file, info)?;
     }
-    Ok((Preset { device: &info.id, name: name.to_string(), params, file, instrument }, tags))
+    Ok((Preset { device: &info.id, name: name.to_string(), params, file, instrument }, details))
 }
 
 /// Writes native Instrument state through the existing parameter/name validation and codec.
@@ -1464,13 +1448,16 @@ pub fn check_preset_name(name: &str) -> Result<&str, String> {
     {
         return Err(format!("{name:?} is not a preset file's name"));
     }
+    if name.chars().count() > MAX_PRESET_NAME {
+        return Err(format!("a preset's name is at most {MAX_PRESET_NAME} characters"));
+    }
     Ok(name)
 }
 
 /// Writes `device`'s values as a preset file's JSON: one name, the file its device selects (for a
 /// device that runs one, [`ADR 0036`] › **A preset may name a file**) and every declared
-/// parameter with the given value. The tags come from the device's presets alone; a saved preset
-/// carries none. [`ADR 0014`] names the shape; `device.savePreset` calls this.
+/// parameter with the given value. Who made it and what it is for are put in with
+/// [`set_preset_details`]. [`ADR 0014`] names the shape; `device.savePreset` calls this.
 pub fn write_preset_file(
     device: &str,
     name: &str,
@@ -1522,6 +1509,33 @@ pub fn write_preset_file(
     if bytes.len() > MAX_PRESET_BYTES {
         return Err(format!("a preset file is at most {} KiB", MAX_PRESET_BYTES / 1024));
     }
+    Ok(bytes)
+}
+
+/// Who made the preset in a file and what it is for. DX7 voice data says neither.
+pub fn preset_details(data: &[u8]) -> Result<PresetDetails, String> {
+    check_preset_size(data)?;
+    if is_preset_json(data) { Ok(read_preset_file(data)?.1) } else { Ok(PresetDetails::default()) }
+}
+
+/// The device preset file `data` with `details` in the place of its own, and nothing else in it
+/// changed. A file of an earlier version is written as [`PRESET_VERSION`], its values moved as the
+/// reader moves them.
+pub fn set_preset_details(data: &[u8], details: &PresetDetails) -> Result<Vec<u8>, String> {
+    let details = details.checked()?;
+    check_preset_size(data)?;
+    let (preset, _) = read_preset_file(data)?;
+    let mut file: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(data).map_err(|e| format!("not a preset file: {e}"))?;
+    if file.get("version").and_then(serde_json::Value::as_u64) != Some(PRESET_VERSION) {
+        let values = preset.params.iter().map(|(id, value)| ((*id).to_owned(), (*value).into())).collect();
+        file.insert("params".into(), serde_json::Value::Object(values));
+        file.insert("version".into(), PRESET_VERSION.into());
+    }
+    details.write(&mut file);
+    let mut bytes = serde_json::to_vec_pretty(&file).map_err(|e| format!("not written: {e}"))?;
+    bytes.push(b'\n');
+    check_preset_size(&bytes)?;
     Ok(bytes)
 }
 
@@ -1577,6 +1591,10 @@ fn read_voices(data: &[u8]) -> Result<suhina_device_fm_synth::patch::Voices, Str
     suhina_device_fm_synth::patch::read(data).map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
+mod stock_files;
+#[cfg(test)]
+mod stock_preset_tests;
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;

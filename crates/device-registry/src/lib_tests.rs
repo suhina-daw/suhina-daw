@@ -79,46 +79,6 @@ fn a_dx7_voice_is_a_preset_for_the_fm_synth() {
 }
 
 #[test]
-fn every_stock_preset_reads_and_gives_every_parameter_of_its_device() {
-    assert_eq!(stock_presets().len(), STOCK_FILES.len(), "a file does not read");
-    for (key, text) in STOCK_FILES {
-        let file: serde_json::Value = serde_json::from_str(text).unwrap();
-        let stock = stock_preset(key).unwrap();
-        let device = info(stock.preset.device).unwrap();
-        assert_eq!(key.split('/').next(), Some(&*device.id), "{key} lies in its device's folder");
-        assert!(text.len() <= MAX_PRESET_BYTES, "{key}");
-        let values = file["params"].as_object().unwrap();
-        assert_eq!(values.len(), device.params.len(), "{key}: every parameter, and no other");
-        for (param, (id, value)) in device.params.iter().zip(&stock.preset.params) {
-            assert_eq!(param.id, *id);
-            assert_eq!(values[*id].as_f64(), Some(*value), "{key}: {id}");
-            assert!((param.min..=param.max).contains(value), "{key}: {id} is outside its range");
-        }
-        assert!(!stock.tags.is_empty(), "{key}");
-    }
-}
-
-#[test]
-fn every_preset_file_in_the_folder_is_built_in() {
-    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets");
-    let mut files = 0;
-    for device in std::fs::read_dir(folder).unwrap().flatten().filter(|e| e.path().is_dir()) {
-        let device_id = device.file_name().to_string_lossy().into_owned();
-        for file in std::fs::read_dir(device.path()).unwrap().flatten() {
-            let name = file.file_name().to_string_lossy().into_owned();
-            assert!(name.ends_with(&format!(".{device_id}.preset.suhina")), "{name}");
-            let stem = name.split('.').next().unwrap().to_string();
-            assert!(
-                stock_presets().iter().any(|s| s.preset.name == stem),
-                "{name} is not in STOCK_FILES, or has another name inside"
-            );
-            files += 1;
-        }
-    }
-    assert_eq!(files, STOCK_FILES.len());
-}
-
-#[test]
 fn a_device_preset_file_is_read_and_a_bad_one_refused() {
     let file = |rest: &str| {
         format!(
@@ -139,7 +99,7 @@ fn a_device_preset_file_is_read_and_a_bad_one_refused() {
         file(r#""params": { "volume": "loud" }"#),
         file(r#""nothing": 1"#),
         good.replace("suhina-preset", "other"),
-        good.replace(r#""version": 1"#, r#""version": 4"#),
+        good.replace(r#""version": 1"#, &format!(r#""version": {}"#, PRESET_VERSION + 1)),
         good.replace(r#""version": 1"#, r#""version": 0"#),
         good.replace(r#""fm-synth""#, r#""nothing""#),
         good.replace(r#""instrument""#, r#""effect""#),
@@ -343,18 +303,6 @@ fn a_saved_preset_file_is_whole_or_refused() {
     );
     let read = preset(&bytes, 1).unwrap();
     assert!(read.params.iter().any(|(id, _)| *id == "inputGain"), "the file still carries every declared parameter");
-}
-
-#[test]
-fn every_stock_preset_naming_a_file_loads_it_from_the_pack() {
-    for stock in stock_presets() {
-        if let Some(file) = &stock.preset.file {
-            let Some((device, name)) = file.strip_prefix("builtin:").and_then(|rest| rest.split_once('/')) else {
-                panic!("{} names {}: a stock preset's file is builtin:<device id>/<file name>", stock.key, file);
-            };
-            load_builtin_file(device, name, 48_000).unwrap_or_else(|e| panic!("{}: {file}: {e}", stock.key));
-        }
-    }
 }
 
 #[test]

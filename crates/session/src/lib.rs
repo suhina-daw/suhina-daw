@@ -44,6 +44,7 @@ mod clip_edges;
 mod clip_edits;
 mod clip_shape;
 mod clipboards;
+mod collections;
 pub mod colors;
 mod commands;
 mod demo;
@@ -86,6 +87,7 @@ mod player;
 mod player_sync;
 mod plugin_edits;
 mod plugins;
+mod preset_folders;
 mod preview;
 mod project_audio;
 mod projects;
@@ -97,6 +99,9 @@ mod relink;
 pub use instrument_presets::{InstrumentPresetReference, instrument_preset_references};
 mod reverse;
 pub use reverse::{REVERSED_FOLDER, is_reversed};
+mod preset_export;
+mod preset_trial;
+mod presets;
 mod sample_audition;
 mod scales;
 mod selection;
@@ -124,6 +129,7 @@ pub use audio::{AudioSystem, InputChoice, LiveOutput, OutputChoice, OutputInfo, 
 pub use automation_range::{SHAPES as AUTOMATION_SHAPES, shape_points as automation_shape};
 pub use blank::{blank_project, blank_project_with};
 pub use clip_audio::{clip_tempo_candidates, transient_seconds};
+pub use collections::{Collection, CollectionPreset, ListedCollection, MAX_COLLECTION_PRESETS, imported_presets};
 pub use commands::{
     After, Agents, CommandKind, CommandSpec, Effect, Param, ParamType, PathKind, Policy, Recent, Run, Target, commands,
     parse_quantization,
@@ -156,10 +162,14 @@ pub use note_expression::{Lfo, Wave as LfoWave};
 pub use notes::{MAX_NOTES_PER_CLIP, MAX_NOTES_PER_COMMAND, midi_velocity};
 pub use player::{OutputHandle, Player};
 pub use plugins::{device_plugin, plugin_commands};
+pub use preset_export::ExportFault;
+pub use preset_folders::{SHIPPED_FOLDER, USER_FOLDER, move_old_presets, preset_file_details, unpack_stock_presets};
+pub use preset_trial::TriedPreset;
+pub use presets::{HeldPreset, PresetSource};
 pub use projects::{DeviceInputs, MAX_DEVICE_INPUTS};
 pub use projects::{
-    MAX_OPEN_PROJECTS, OpenOptions, ProjectId, Projects, all_commands, commands_markdown, keep_saved_trust, params_of,
-    policy, project_commands,
+    MAX_OPEN_PROJECTS, OpenOptions, ProjectId, Projects, all_commands, commands_markdown, keep_saved_trust,
+    library_preset_commands, params_of, policy, project_commands,
 };
 pub use rack::{
     BlockCounts, Hosted, LoadedPlugin, OfflineDevice, OfflinePlugins, ParamTexts, PluginEnv, PluginProgress,
@@ -488,6 +498,13 @@ pub struct Session {
     pub(crate) mapped_held: Vec<mapping::HeldPad>,
     /// Temporary sample replacement on a drum kit pad (#1900); not saved, not an undo step.
     pub(crate) sample_audition: Option<sample_audition::SampleAudition>,
+    /// The preset being tried on a track (docs/spec/presets.md › Trying a preset).
+    pub(crate) preset_trial: Option<preset_trial::PresetTrial>,
+    /// Counts the changes of `preset_trial`, for what a view keeps of it.
+    pub(crate) preset_trials: u64,
+    /// The first object id no tried preset has used. What is added to the project during a trial
+    /// gets ids from here, and the project's own counter is not moved by trying alone.
+    pub(crate) trial_ids: u32,
     /// The take lane heard in place of its track's clips (`take.solo`, #989): its track and its
     /// index in `arrangement.takes`. Not saved, not an undo step.
     pub(crate) take_solo: Option<(suhina_model::TrackId, usize)>,
@@ -524,6 +541,11 @@ pub struct Session {
     defaulted: Vec<suhina_model::TrackId>,
     /// The library's root (`Documents/Suhina`, [ADR 0036]), where `device.savePreset` writes.
     library_base: Option<PathBuf>,
+    /// The author a preset saved under a new name gets when the save gives none: the one the
+    /// person last gave a preset (`Projects` hands it over before each save).
+    pub(crate) preset_author: String,
+    /// The file the last save of a preset replaced, as it was, for the presets' history.
+    pub(crate) replaced_preset: Option<(PathBuf, Vec<u8>)>,
 }
 
 /// Whether `track` records audio from an input: an audio track on a regular mixer strip (a return
@@ -591,6 +613,10 @@ impl Session {
             live: live_input::LiveInput::default(),
             mapped_held: Vec::new(),
             sample_audition: None,
+            preset_trial: None,
+            preset_trials: 0,
+            trial_ids: 0,
+            replaced_preset: None,
             take_solo: None,
             selection: selection::Selection::default(),
             arrangement_shown: false,
@@ -602,6 +628,7 @@ impl Session {
             default_input: suhina_model::InputChannels::None,
             defaulted: Vec::new(),
             library_base: None,
+            preset_author: String::new(),
         }
     }
 
@@ -762,15 +789,16 @@ impl Session {
     }
 
     /// The project as the engine plays it: with a soloed take lane's clips in place of its
-    /// track's (#989), and a temporary sample-replacement candidate on its pad (#1900), without
-    /// writing either into the project the person saves or undoes.
+    /// track's (#989), a temporary sample-replacement candidate on its pad (#1900) and the preset
+    /// being tried on its track, without writing any into the project the person saves or undoes.
     fn heard_project(&self) -> Option<Project> {
         let take = self.take_solo.and_then(|(track, index)| {
             self.project.arrangement.takes.get(index).filter(|t| t.track == track).map(|_| (track, index))
         });
         let replacement =
             self.sample_audition.as_ref().and_then(|audition| Some((audition, audition.heard_branch(&self.project)?)));
-        if take.is_none() && replacement.is_none() {
+        let tried = self.tried_preset().is_some();
+        if take.is_none() && replacement.is_none() && !tried {
             return None;
         }
         let mut heard = self.project.clone();
@@ -788,6 +816,10 @@ impl Session {
             && let Some(slot) = group.branches.get_mut(audition.pad)
         {
             *slot = branch;
+        }
+        // Last, so the tried preset is heard on the pad's kit too.
+        if tried {
+            self.hear_trial(&mut heard);
         }
         let _ = heard.assign_ids();
         Some(heard)
@@ -2537,6 +2569,16 @@ impl Session {
             // Inside a group too: a file-backed device in a group runs its file the same
             // ([ADR 0036] › it), and the sync reads it the same way it reads a top-level one.
             for (_, device) in suhina_model::walk_devices(&channel.devices) {
+                if let Some((path, id)) = crate::device_files::named_file(device) {
+                    need.insert(path.to_string(), id.to_string());
+                }
+            }
+        }
+        // A preset being tried runs its file though the project does not have it.
+        if let Some(trial) = &self.preset_trial {
+            for (_, device) in
+                trial.devices().flat_map(|device| suhina_model::walk_devices(std::slice::from_ref(device)))
+            {
                 if let Some((path, id)) = crate::device_files::named_file(device) {
                     need.insert(path.to_string(), id.to_string());
                 }

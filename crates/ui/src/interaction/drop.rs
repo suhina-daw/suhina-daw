@@ -22,6 +22,8 @@ pub enum ItemKind {
     Midi,
     /// A preset file (its first voice) or one voice of a bank.
     Preset,
+    /// A collection of presets, which presets are dropped on; it is not dropped anywhere itself.
+    Collection,
     Project,
     Instrument,
     Effect,
@@ -142,6 +144,9 @@ pub struct BrowserItem {
 
 impl BrowserItem {
     pub fn item(&self) -> Option<Item> {
+        if self.kind == ItemKind::Collection {
+            return None;
+        }
         Item::parse(&self.key)
     }
 

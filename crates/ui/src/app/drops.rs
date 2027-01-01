@@ -340,7 +340,9 @@ impl App {
         let mut opened = false;
         let mut clips = Vec::new();
         for path in dropped {
-            if let Some(item) = drop::system_file(&path).filter(|_| !path.is_dir()) {
+            if preset_views::brings_presets(&path) && !path.is_dir() {
+                self.import_presets(&path);
+            } else if let Some(item) = drop::system_file(&path).filter(|_| !path.is_dir()) {
                 clips.push(item);
             } else if path.is_dir() {
                 match self.projects.execute("library.addFolder", &json!({ "folder": path.display().to_string() })) {
@@ -368,7 +370,7 @@ impl App {
                 opened = true;
                 self.request_open(path);
             } else {
-                let what = "is not a sample, a MIDI file, a plug-in's preset, a project (.suhina, .als, .flp or .dawproject, or a zip holding one), a theme package (.theme.suhina), a theme (.css or .json), a zip of themes or a folder for the browser";
+                let what = "is not a sample, a MIDI file, a plug-in's preset, a project (.suhina, .als, .flp or .dawproject, or a zip holding one), a theme package (.theme.suhina), a theme (.css or .json), a zip of themes, a preset (.preset.suhina), an exported collection (.collection.zip) or a folder for the browser";
                 self.status = Status::Error(format!("{} {what}", path.display()));
             }
         }
@@ -506,6 +508,19 @@ impl App {
             match copy {
                 Some(copy) => self.files_into_folder(files, &folder, copy),
                 None => self.folder_drop = Some((files, folder)),
+            }
+            return;
+        }
+        // Presets over a collection go into it (docs/spec/presets.md › Collections).
+        if let Some(collection) = self.preset_drop_target() {
+            if released {
+                self.browser.drag = None;
+                self.map_window.drag = None;
+                self.view.drop = None;
+                self.arrangement.drop = None;
+                self.drop_on_collection(&collection, &items);
+            } else {
+                self.status = Status::Hint("Drop to add to the collection; the presets stay in their folders".into());
             }
             return;
         }
@@ -759,9 +774,12 @@ impl App {
                 p.channel_of_track(from)?.devices.get(index).map(|d| d.name.clone())
             })
             .unwrap_or_default();
-        // Over its own chain: the place under the pointer along it.
+        let own = session.and_then(|s| s.project().channel_of_track(from)).map_or(0, |c| c.devices.len());
+        // Over its own chain: the place under the pointer along it. One tried at the end is shown
+        // after the project's own, and is not one of them.
         let along = pointer
             .and_then(|p| drop::device_slots_under(ui.ctx(), from, p).and_then(|list| list.at_from(p, index)))
+            .map(|to| if index < own { to.min(own) } else { to })
             .filter(|to| *to != index && *to != index + 1);
         if !released {
             ui.ctx().data_mut(|d| d.insert_temp(Id::unique(drop::DEVICE_CARRYING), (from, index)));
@@ -888,7 +906,9 @@ impl App {
             }
             PadItemRole::MidiEffect => slot.min(midi),
             PadItemRole::Effect => {
+                // A device tried at the end is shown after the project's own, and is not one of them.
                 slot.max(midi + usize::from(session.device_is_instrument(track, &[midi]).unwrap_or(false)))
+                    .min(devices.len())
             }
         };
         Some((position, role))

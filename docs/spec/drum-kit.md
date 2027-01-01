@@ -287,9 +287,10 @@ A kit is saved as a **drum kit preset** from its panel (**Save as preset…**) o
 `device.savePreset {track, device, name}`. An MCP agent's read root covers the preset's
 samples, Faust sources and file-backed device files (NAM models and cab IRs), as it covers the
 preset file itself. The file is
-`Presets/drum-kit/<name>.drum-kit.preset.suhina` in the library, in the group preset format
+`Presets/drum-kit/User/<name>.drum-kit.preset.suhina` in the library, in the group preset format
 ([device groups](device-groups.md) › Presets): `format` `"suhina-device-group"`, `version` 2, the
-name, and the group's device as the project file writes it, with the source's ids forgotten. A
+name, the author, artist name, description and tags where given ([ADR 0014](../decisions/0014-stock-presets.md)
+› Amendment: preset version 4), and the group's device as the project file writes it, with the source's ids forgotten. A
 version 1 preset's bowed-string devices and macro mappings move onto the compact controls when
 read. A
 preset is capped at 16 MiB, checked when it is written and before it is read. The kit is written

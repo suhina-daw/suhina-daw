@@ -6,6 +6,12 @@
 use super::*;
 
 impl App {
+    fn confirming_preset_delete(&self) -> bool {
+        self.browser.preset_delete_confirm.is_some()
+            || self.preset_views.browser.preset_delete_confirm.is_some()
+            || self.quick_add.as_ref().is_some_and(|palette| palette.delete_confirm.is_some())
+    }
+
     /// Keys mapped to slots, scenes and stop buttons, and the keys of the mapping mode, before
     /// the shortcuts see them: only while the Launcher view is shown and nothing else has the
     /// keyboard (`docs/spec/ui-session-view.md` › Launch keys). A key held when that ends, or
@@ -17,6 +23,7 @@ impl App {
             || self.unsaved_prompt.is_some()
             || self.ara_prompt.is_some()
             || self.group_removal.is_some()
+            || self.confirming_preset_delete()
             || self.unfreeze.is_some()
             || self.missing.open
             || !self.agent_asks.is_empty()
@@ -122,6 +129,7 @@ impl App {
             || self.unsaved_prompt.is_some()
             || self.ara_prompt.is_some()
             || self.group_removal.is_some()
+            || self.confirming_preset_delete()
             || self.unfreeze.is_some()
             || self.folder_drop.is_some()
             || self.folder_move.is_some()

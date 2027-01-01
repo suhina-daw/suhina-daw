@@ -797,6 +797,14 @@ impl Window {
         // The browser's library: browser.json and the folder indexes beside the settings (ADR 0012).
         let mut library = suhina_library::Library::new(data_dir());
         warnings.extend(library.take_warnings());
+        // Presets saved before the User folders move into them, with what browser.json keeps for
+        // each, before the library reads its folders. Said first: it is about the person's own
+        // files. The presets that ship with Suhina are copied beside them (ADR 0036 › Amendment:
+        // the preset folders Suhina and User).
+        let presets = documents_base();
+        let moved_presets = suhina_session::move_old_presets(&presets, &mut library);
+        warnings.splice(0..0, moved_presets.iter().cloned());
+        suhina_session::unpack_stock_presets(&presets);
         if let Err(e) = library.start() {
             warnings.push(e);
         }
@@ -837,6 +845,13 @@ impl Window {
             Source::Als(path) => self.open(&path, OpenAs::NewTab),
         }
         self.open_taken(finder);
+        // Opening a project says something too, over the first warning. What became of the
+        // person's own presets is said again after it, unless the project had trouble opening.
+        if let Some(said) = moved_presets.first()
+            && !matches!(self.app.status(), Status::Error(_))
+        {
+            self.app.set_status(Status::Hint(said.clone()));
+        }
     }
 
     /// Opens a project in a new tab or in place of the active project: imports it, decodes its
@@ -1070,8 +1085,10 @@ fn pick(request: &suhina_ui::interaction::pick::PickRequest, frame: &eframe::Fra
     }
     if request.field.folder() {
         dialog.pick_folder()
-    } else if request.field == suhina_ui::interaction::pick::PickField::ExportFile {
-        // The export writes a file that need not exist yet: a save dialog, not an open one.
+    } else if request.field.writes() {
+        if let Some(name) = &request.name {
+            dialog = dialog.set_file_name(name);
+        }
         dialog.add_filter(request.field.filter_label(), request.field.extensions()).save_file()
     } else {
         dialog.add_filter(request.field.filter_label(), request.field.extensions()).pick_file()
