@@ -476,15 +476,17 @@ the slowest Windows partition went from 13½ to 19½ minutes.
 
 **How CI runs the tests.** `ci.yml`'s `test` job runs the workspace's tests with
 [cargo-nextest](https://nexte.st), split into three partitions on Linux and three on Windows, six
-runners at once; `check` runs clippy, the documentation and the vendored code's tests beside them,
-and macOS runs everything on one runner. `cargo test` ran the test binaries one after another
+runners at once. `check` runs clippy, the documentation and the vendored code's tests beside them.
+macOS runs two partitions. The first runs clippy and doc tests and saves the shared cache
+on the default branch. The second runs the device exports and the official VST3 validator.
+Both macOS results remain advisory. `cargo test` ran the test binaries one after another
 (about 140 of them, 5,000 tests): the run took 11 minutes on Windows and 19 on Linux of a 16 and
 22 minute step, much of it waiting for three binaries, the window tests
 (`crates/ui/tests/main.rs`), the theme renders (`apps/theme-render/tests/main.rs`) and the packs
 (`crates/device-registry/tests/pack.rs`), while the runner's other cores had nothing to do.
 nextest runs every test in a process of its own and the tests of every binary side by side, and
-`--partition slice:N/3` gives each runner every third test in order, so each runner gets a third of
-each binary. Each partition compiles the tests itself from `main`'s cache, which the first
+`--partition slice:N/3` gives each runner every third test in order (every second on macOS with
+`slice:N/2`). On Linux and Windows each partition builds from the default branch's cache, which the first
 partition saves. That partition also runs `cargo test --doc`, since nextest skips doc tests.
 The second runs the native device export tests and the third drives the 32-bit host on Windows.
 This keeps both extra builds out of the cache that every runner downloads.

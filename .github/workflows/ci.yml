@@ -488,33 +488,43 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Not part of `ci`: a macOS failure is reported but does not block merging. One runner: the
-  # tests are not split here.
+  # macOS stays advisory. Split the tests in two, with clippy and docs on one runner
+  # and the device exports and their official validator on the other.
   check-macos:
-    name: clippy and tests (macos-latest)
+    name: tests (macos-latest, ${{ matrix.partition }}/2)
     needs: changes
     if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/rust
-      # Only main saves, as in the jobs above.
+      # Both partitions restore the same cache, including clippy's dependencies.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
+          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && matrix.partition == 1 }}
       - name: Install cargo-nextest
         run: scripts/install_nextest.sh
       # The corpus tests need Live Sets that are not in the repository, so the `corpus` feature
       # stays off here.
       - run: cargo clippy --workspace --all-targets --features suhina-engine/render-path-prototype -- -D warnings
-      - run: cargo nextest run --workspace --profile "$PROFILE"
+        if: matrix.partition == 1
+      - run: cargo nextest run --workspace --profile "$PROFILE" --partition "slice:${{ matrix.partition }}/2"
         env:
           PROFILE: ${{ github.event_name == 'pull_request' && needs.changes.outputs.pack != 'true' && 'ci-pr' || 'ci' }}
       - run: cargo test --workspace --doc
+        if: matrix.partition == 1
       - run: cargo clippy -p suhina-plugin-host --lib --tests --features device-exports -- -D warnings
+        if: matrix.partition == 1
       - run: cargo test -p suhina-plugin-host --lib --features device-exports
+        if: matrix.partition == 2
       - run: python3 scripts/device_exports.py test
+        if: matrix.partition == 2
       - name: Build pinned official VST3 validator (external MIT test tool)
+        if: matrix.partition == 2
         run: |
           git init "$RUNNER_TEMP/suhina-vst3-sdk"
           git -C "$RUNNER_TEMP/suhina-vst3-sdk" remote add origin https://github.com/steinbergmedia/vst3sdk.git
@@ -524,6 +534,7 @@ jobs:
           cmake -S "$RUNNER_TEMP/suhina-vst3-sdk" -B "$RUNNER_TEMP/suhina-vst3-validator" -DCMAKE_BUILD_TYPE=Release -DSMTG_ENABLE_VST3_PLUGIN_EXAMPLES=OFF -DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=OFF -DSMTG_ENABLE_VSTGUI_SUPPORT=OFF -DSMTG_CODE_SIGN_IDENTITY_MAC=-
           cmake --build "$RUNNER_TEMP/suhina-vst3-validator" --target validator --config Release --parallel 3
       - name: Validate packaged VST3 with the official macOS loader and tests
+        if: matrix.partition == 2
         run: |
           python3 - <<'PY'
           import os
