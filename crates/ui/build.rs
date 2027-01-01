@@ -7,20 +7,20 @@
 //! there is no git (a source export) it is `unknown`, and a release build may set the
 //! environment itself, which this takes over what nothing else says.
 //!
-//! A moved HEAD — a commit, a branch switch or a rebase — is what the name names, so the git
-//! index and refs are watched and the crate rebuilds when they move.
+//! Watch HEAD and the refs it can point to, including the shared refs of a linked worktree.
 
 use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    if let Some(git_dir) = one(&["rev-parse", "--git-dir"]) {
-        let git_dir = PathBuf::from(git_dir);
-        for watched in ["HEAD", "packed-refs"] {
-            println!("cargo:rerun-if-changed={}", git_dir.join(watched).display());
+    println!("cargo:rerun-if-env-changed=SUHINA_BUILD");
+    // Cargo treats a missing watched file as changed on every build. Fresh CI checkouts
+    // often have no packed-refs. Packing loose refs also changes the refs directory.
+    for name in ["HEAD", "refs", "packed-refs"] {
+        if let Some(path) = one(&["rev-parse", "--git-path", name]).map(PathBuf::from).filter(|path| path.exists()) {
+            println!("cargo:rerun-if-changed={}", path.display());
         }
-        println!("cargo:rerun-if-changed={}", git_dir.join("refs").display());
     }
     // A release build may set the environment itself; that value wins over what git says, and
     // the crate is told which of the two happened (`SUHINA_BUILD_FROM_ENVIRONMENT`), so tests
