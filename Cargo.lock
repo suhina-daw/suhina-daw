@@ -6573,6 +6573,7 @@ dependencies = [
  "suhina-device-nam-cab-loader",
  "suhina-device-overdrive",
  "suhina-device-pitch",
+ "suhina-device-resona",
  "suhina-device-reverb",
  "suhina-device-sampler",
  "suhina-device-saturator",
@@ -6584,6 +6585,15 @@ dependencies = [
  "suhina-device-violin",
  "suhina-dsp",
  "suhina-model",
+]
+
+[[package]]
+name = "suhina-device-resona"
+version = "0.0.1"
+dependencies = [
+ "suhina-device-api",
+ "suhina-device-sdk",
+ "suhina-dsp",
 ]
 
 [[package]]

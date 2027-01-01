@@ -80,7 +80,7 @@ enum LayoutSource {
 }
 
 /// The built-in effects, instruments and MIDI effects, in the order a device browser lists them.
-pub const ENTRIES: [Entry; 27] = [
+pub const ENTRIES: [Entry; 28] = [
     Entry {
         info: &suhina_device_instrument::INFO,
         make: |rate| boxed(suhina_device_instrument::Instrument::with_rate(rate)),
@@ -265,6 +265,12 @@ pub const ENTRIES: [Entry; 27] = [
         info: &suhina_device_reverb::INFO,
         make: |rate| boxed(suhina_device_reverb::Reverb::with_rate(rate)),
         layout: LayoutSource::Json(include_str!("../../../devices/reverb/panel.json")),
+        file: None,
+    },
+    Entry {
+        info: &suhina_device_resona::INFO,
+        make: |rate| boxed(suhina_device_resona::Resona::with_rate(rate)),
+        layout: LayoutSource::Rust(suhina_device_resona::panel::layout),
         file: None,
     },
     Entry {
