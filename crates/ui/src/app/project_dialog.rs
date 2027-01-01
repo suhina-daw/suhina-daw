@@ -871,13 +871,14 @@ pub fn show_folder_move(ui: &Ui, area: Rect, what: &str, to: &str) -> Option<boo
             let ui = &mut *styled_ui;
             ui.set_min_size(area.size());
             let mut closed: Option<AgentChoice> = None;
-            let size = Vec2::new(RECOVERY_WIDTH, 3.0 * LINE + PAD + dialog::BUTTON_HEIGHT);
+            let size = Vec2::new(RECOVERY_WIDTH, 4.0 * LINE + PAD + dialog::BUTTON_HEIGHT);
             let panel = panel(ui, &style_class, area, size, "Move the folder?", &mut closed);
             let painter = ui.painter_at(area);
             let lines = [
                 format!("Move your {what} to {to}?"),
                 "A backup of them is made first, beside the folder they are in now.".to_string(),
                 "Files the new folder has already are kept.".to_string(),
+                "Linked files and folders stay where they are, and are not backed up.".to_string(),
             ];
             let (first, rest) = (name_ink(), hint_ink());
             for (n, line) in lines.iter().enumerate() {

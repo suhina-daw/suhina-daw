@@ -2240,6 +2240,23 @@ impl App {
         self.themes_default_folder = folder;
     }
 
+    /// The themes could not leave `folder`, so it is where they are kept again, and the settings
+    /// are saved with it.
+    pub fn revert_themes_folder(&mut self, folder: &Path) {
+        let default = folder == self.themes_default_folder;
+        self.settings.themes_folder = if default { String::new() } else { folder.display().to_string() };
+        self.settings_changed = true;
+    }
+
+    /// The themes in `from` moved with the settings folder to the new default: a Themes folder
+    /// setting that names `from` goes back to the default, which is where they are.
+    pub fn themes_folder_moved(&mut self, from: &Path) {
+        if Path::new(self.settings.themes_folder.trim()) == from {
+            self.settings.themes_folder.clear();
+            self.settings_changed = true;
+        }
+    }
+
     /// Suhina's default data folder, shown while Settings › Projects and backups › Settings folder is empty.
     pub fn set_default_data_folder(&mut self, folder: PathBuf) {
         self.data_default_folder = folder;
@@ -3081,7 +3098,7 @@ impl App {
         }
         if let Some((field, to)) = self.folder_move.clone() {
             let what =
-                if field == PickField::DataFolder { "settings, keys, recent projects and themes" } else { "themes" };
+                if field == PickField::DataFolder { "settings, themes, browser library and backups" } else { "themes" };
             let target = to.clone().unwrap_or_else(|| {
                 if field == PickField::DataFolder {
                     self.data_default_folder.clone()

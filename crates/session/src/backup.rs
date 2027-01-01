@@ -89,7 +89,8 @@ pub const KEEP: usize = 20;
 pub const FOLDER: &str = ".backup";
 /// The folder in Suhina's settings folder for backups of projects never saved, and the journal.
 pub const SETTINGS_SUBFOLDER: &str = "backups";
-const JOURNAL: &str = "journal.json";
+/// The journal in [`SETTINGS_SUBFOLDER`] that names the newest backups, for the offer on start.
+pub const JOURNAL: &str = "journal.json";
 const JOURNAL_FORMAT: &str = "suhina-backups";
 /// The journal is read only up to this size and this many entries.
 const MAX_JOURNAL: u64 = 1024 * 1024;
@@ -451,14 +452,7 @@ fn offered(entry: &Entry) -> Option<Leftover> {
 /// Writes one backup: picks its name, writes it through a temporary file, then cleans up.
 fn write_backup(job: &Job) -> Result<Backup, String> {
     let stamp = format_time(&local(SystemTime::now()), "%Y-%m-%d %H-%M-%S");
-    let base = format!("{} {stamp}", job.name);
-    let path = (1..=99u32)
-        .map(|n| {
-            let name = if n == 1 { base.clone() } else { format!("{base} ({n})") };
-            job.folder.join(format!("{name}.{}", suhina_project_file::EXTENSION))
-        })
-        .find(|p| !p.exists())
-        .ok_or_else(|| format!("{}: too many backups in the same second", job.folder.display()))?;
+    let path = free_name(&job.folder, &format!("{} {stamp}", job.name))?;
     #[cfg(test)]
     if let Ok(mut names) = tests::WRITER_THREADS.lock() {
         names.push(std::thread::current().name().unwrap_or_default().to_string());
@@ -469,6 +463,62 @@ fn write_backup(job: &Job) -> Result<Backup, String> {
     }
     let written = std::fs::metadata(&path).and_then(|m| m.modified()).unwrap_or_else(|_| SystemTime::now());
     Ok(Backup { path, written })
+}
+
+/// The first name for a backup in `folder` that nothing has: `base`, then `base (2)` and so on.
+fn free_name(folder: &Path, base: &str) -> Result<PathBuf, String> {
+    (1..=99u32)
+        .map(|n| {
+            let name = if n == 1 { base.to_owned() } else { format!("{base} ({n})") };
+            folder.join(format!("{name}.{}", suhina_project_file::EXTENSION))
+        })
+        .find(|path| std::fs::symlink_metadata(path).is_err())
+        .ok_or_else(|| format!("{}: too many backups in the same second", folder.display()))
+}
+
+/// Where a file that moves to `path` goes. A backup whose name is taken there is not the same
+/// backup, only one of a project with the same name written in the same second, so it gets the
+/// next free number; any other file keeps its name.
+pub fn moved_place(path: &Path) -> Result<PathBuf, String> {
+    let backup = path.file_name().and_then(|n| n.to_str()).filter(|n| project_name_of_file(n).is_some());
+    let stem = backup.and_then(|_| path.file_stem()).and_then(|s| s.to_str());
+    match (stem, path.parent()) {
+        (Some(stem), Some(folder)) if std::fs::symlink_metadata(path).is_ok() => {
+            free_name(folder, without_number(stem))
+        }
+        _ => Ok(path.to_path_buf()),
+    }
+}
+
+/// The journal of the backups folder `to` once the backups of the folder `from` are in it too: the
+/// entries it has, then those of `from`, each naming its backup where `places` (old path, new
+/// path) says it went. `None` when `from` has no entry to add; an error when the journal would be
+/// too large to be read again, so neither folder loses its own.
+pub fn merged_journal(from: &Path, to: &Path, places: &[(PathBuf, PathBuf)]) -> Result<Option<String>, String> {
+    let mut moved = read_journal(&from.join(JOURNAL));
+    if moved.is_empty() {
+        return Ok(None);
+    }
+    for entry in &mut moved {
+        follow(&mut entry.backup, places);
+    }
+    let mut entries = read_journal(&to.join(JOURNAL));
+    entries.retain(|e| !moved.iter().any(|m| m.run == e.run && m.project == e.project));
+    entries.append(&mut moved);
+    // Past the limit the first ones go, as when the backup thread adds one.
+    entries.drain(..entries.len().saturating_sub(MAX_ENTRIES));
+    let text = journal_text(&entries);
+    if text.len() as u64 > MAX_JOURNAL {
+        return Err(format!("the lists of backups in {} and {} are too large to join", from.display(), to.display()));
+    }
+    Ok(Some(text))
+}
+
+/// Changes `path` to where `places` (old path, new path) says it went; one not there stays.
+fn follow(path: &mut PathBuf, places: &[(PathBuf, PathBuf)]) {
+    if let Some((_, place)) = places.iter().find(|(old, _)| old == path) {
+        path.clone_from(place);
+    }
 }
 
 /// Deletes all but the newest `keep` backups of the project `name` in `folder`, looking through at
@@ -485,11 +535,7 @@ fn project_name_of_file(file: &str) -> Option<String> {
 }
 
 fn project_name_of(stem: &str) -> Option<String> {
-    // An optional " (n)" after the time.
-    let stem = match stem.strip_suffix(')').and_then(|s| s.rsplit_once(" (")) {
-        Some((before, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => before,
-        _ => stem,
-    };
+    let stem = without_number(stem);
     // "<name> YYYY-MM-DD HH-MM-SS": the last 20 characters are the space and the stamp.
     let split = stem.len().checked_sub(20)?;
     let (name, stamp) = (stem.get(..split)?, stem.get(split..)?);
@@ -497,6 +543,14 @@ fn project_name_of(stem: &str) -> Option<String> {
     let fits = stamp.len() == pattern.len()
         && stamp.bytes().zip(pattern.bytes()).all(|(s, p)| if p == b'd' { s.is_ascii_digit() } else { s == p });
     (fits && !name.is_empty()).then(|| name.to_string())
+}
+
+/// A backup's name without the " (n)" that may follow its time.
+fn without_number(stem: &str) -> &str {
+    match stem.strip_suffix(')').and_then(|s| s.rsplit_once(" (")) {
+        Some((before, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => before,
+        _ => stem,
+    }
 }
 
 /// A project name that can be part of a file name on every system.
@@ -526,6 +580,35 @@ impl Projects {
             self.backups.writer = None;
             self.backups.folder = folder;
         }
+    }
+
+    /// Before the settings folder moves: waits up to `timeout` for the backups being written and
+    /// ends their thread, so nothing writes in the folder until the next backup. Returns whether
+    /// they finished; when they did not, the thread goes on.
+    pub fn pause_backups(&mut self, timeout: Duration) -> bool {
+        if self.backups.writer.is_some() {
+            if !self.backups.flush(timeout) {
+                return false;
+            }
+            self.take_finished();
+            self.backups.writer = None;
+        }
+        true
+    }
+
+    /// After the settings folder moved ([`Projects::pause_backups`] before it): uses `folder`, whose
+    /// journal is [`merged_journal`]. The open projects name their backups by whole paths, so
+    /// those follow `places` (old path, new path), and saving a project still deletes its own
+    /// backups and no others.
+    pub fn backups_moved_to(&mut self, folder: PathBuf, places: &[(PathBuf, PathBuf)]) {
+        for id in self.ids() {
+            let Some(session) = self.get_mut(id) else { continue };
+            let backup = &mut session.backup;
+            for path in backup.in_settings.iter_mut().chain(backup.last.as_mut().map(|b| &mut b.path)) {
+                follow(path, places);
+            }
+        }
+        self.set_backup_folder(Some(folder));
     }
 
     /// When backups are written, and whether old ones are cleaned up (the window's settings).
