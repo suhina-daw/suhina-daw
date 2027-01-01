@@ -36,8 +36,7 @@ The gaps that matter most, in the order [ADR 0016](docs/decisions/0016-scope.md)
    the cue output works.
 5. **Arrangement editing:** the loop brace ([#98](https://github.com/suhina-daw/suhina-daw/issues/98)),
    locators ([#99](https://github.com/suhina-daw/suhina-daw/issues/99)).
-6. **EQ and filter**, then bus compressor and a modulation delay (see the devices below; the delay
-   and reverb are done).
+6. **EQ and filter**, then a modulation delay (the bus compressor, delay and reverb are done).
 
 Finishing what is in flight (M3's commands, M6's automation and editors, M7, M8's installers and
 detail area) goes alongside this list, not after it.
@@ -66,8 +65,8 @@ its copyright notices kept and credited in [`ATTRIBUTION.md`](ATTRIBUTION.md).
   most used ones. Which stored device lands in which Suhina device, and how each mapping is learnt
   and tested: [`docs/spec/device-import.md`](docs/spec/device-import.md). The sampler and drum kit
   as import targets: [#101](https://github.com/suhina-daw/suhina-daw/issues/101).
-- **Order:** EQ and filter first, then bus compressor and the modulation delay (the delay and
-  reverb are done, and multiband dynamics); saturation and the sampler later
+- **Order:** EQ and filter first, then the modulation delay (the bus compressor, delay, reverb
+  and multiband dynamics are done); saturation and the sampler later
   ([ADR 0016](docs/decisions/0016-scope.md)).
 
 ### The devices
@@ -84,7 +83,7 @@ exists in `devices/`, passes its tests and runs in track chains.
 | vinyl distortion | own, oversampled | done |
 | overdrive | own, oversampled | done |
 | compressor: stereo-linked, soft knee, side-chain high-pass, dry/wet | own | done |
-| bus compressor | own, Airwindows (MIT) for reference | planned |
+| bus compressor: stereo-linked, stepped Ratio/Attack/Release with Auto, Range, soft clip, Dry/Wet, side-chain key and EQ, 2× oversampling ([spec](docs/spec/bus-compressor.md)) | own | done |
 | limiter: brickwall, 1.5 ms lookahead | own | done |
 | NAM Amp Modeler: a `.nam` capture through the pure-Rust `nam-rs` inference (MIT), with trims, its own EQ, HQ for the A2 width dial, a trim delay | nam-rs (MIT) | done |
 | NAM Cab Loader: a `.wav` impulse response through uniform-partitioned FFT convolution, with a phase invert, a high pass, tone cuts, a trim delay and a volume | fft-convolver (MIT) under `dsp` | done |
@@ -613,7 +612,10 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   sends; the panel keeps every device's height, and each pad has a play button that sounds it
   without picking it. A pad
   can audition a replacement sample before accepting it as one undo step, and empty pads are
-  skipped by the audio engine. A kit saves as a preset from its panel and comes back from the
+  skipped by the audio engine. On a drum kit track the piano roll shows only populated pads,
+  named by their sounds and tied to their trigger keys, and a sample dragged over a pad outlines
+  the pad it will fill before release. An open Sampler's waveform shows its own read head for
+  both pad audition and clip playback. A kit saves as a preset from its panel and comes back from the
   browser under **Instruments › Drum Kit**, samples, returns, sends and outgoing notes all; the
   row is also in search and quick-add, and a drop on empty track space makes a MIDI track with the
   default kit. Optional MIDI pad-controller bank sync and live MIDI pad follow are off by default
@@ -647,6 +649,13 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
 - Drum Enhancer: an all-in-one drum bus effect with input Trim, fixed Comp, Soft, Medium and Hard Drive, Crunch, Damp, Transients, Boom with Decay and Audition, Dry/Wet and Output, its own theme-colored panel, and a matching device from a Live Set imports into it ([spec](docs/spec/drum-enhancer.md)).
 
 - Drum Synth: a one-shot synthesized drum voice with Kick, Snare, Hi-hat, Clap, Tom and Cymbal voices, each with its own tuning, decay and tone controls, a shared Volume, a Hi-hat choke group that cuts other hi-hats on a drum kit's pads or a group's branches, and a compact panel with the selected voice's dials and its decay envelope as a curve ([spec](docs/spec/drum-synth.md)).
+
+- Bus compressor: a stereo-linked bus compressor with stepped Ratio, Attack and Release (Auto
+  as a fast and a slow release follower), Range, Makeup, soft clip, Dry/Wet, a side-chain key
+  with Gain, equal-power Dry/Wet, Listen and six-type EQ, and 2× oversampling; its compact face
+  and expanded strip follow the theme; the matching device in a Live Set comes in with its settings
+  (the external side-chain routing is not imported and gives a warning)
+  ([spec](docs/spec/bus-compressor.md)).
 
 ### M3 Commands and agents (in progress)
 - Every edit is a command with an id, typed parameters and one undo step; failed or invalid edits

@@ -127,6 +127,62 @@ impl Oversampler2x {
     }
 }
 
+/// Runs a stereo per-sample process at twice the sample rate, both sides aligned: the two
+/// high-rate samples of a frame are handed to `process` together, so a stereo-linked device can
+/// work on both at once, and the two sides come out delayed by [`Oversampler2x::LATENCY`] frames.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StereoOversampler2x {
+    left: Oversampler2x,
+    right: Oversampler2x,
+}
+
+impl Default for StereoOversampler2x {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StereoOversampler2x {
+    /// Delay the round trip adds, in frames at the base rate.
+    pub const LATENCY: u32 = Oversampler2x::LATENCY;
+
+    pub fn new() -> Self {
+        Self { left: Oversampler2x::new(), right: Oversampler2x::new() }
+    }
+
+    /// The two high-rate stereo samples for one base-rate stereo frame, interpolated without
+    /// passing through the decimation filter.
+    #[inline]
+    pub fn high_rate(&mut self, x: [f64; 2]) -> [[f64; 2]; 2] {
+        let (left_a, left_b) = self.left.interpolate(x[0]);
+        let (right_a, right_b) = self.right.interpolate(x[1]);
+        [[left_a, right_a], [left_b, right_b]]
+    }
+
+    /// One base-rate stereo sample from two high-rate stereo samples, through the decimation
+    /// filter.
+    #[inline]
+    pub fn low_rate(&mut self, high: [[f64; 2]; 2]) -> [f64; 2] {
+        let [a, b] = high;
+        [self.left.decimate(a[0], b[0]), self.right.decimate(a[1], b[1])]
+    }
+
+    /// Feeds one stereo sample, runs `process` on the two high-rate stereo samples, and returns
+    /// one stereo sample at the base rate.
+    #[inline]
+    pub fn process(&mut self, x: [f64; 2], mut process: impl FnMut([f64; 2]) -> [f64; 2]) -> [f64; 2] {
+        let [a, b] = self.high_rate(x);
+        let a = process(a);
+        let b = process(b);
+        self.low_rate([a, b])
+    }
+
+    pub fn reset(&mut self) {
+        self.left.reset();
+        self.right.reset();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,5 +251,18 @@ mod tests {
         o.process(f64::INFINITY, |x| x);
         let out: Vec<f64> = (0..200).map(|n| o.process(sine(1_000.0, n), |x| x)).collect();
         assert!(out[150..].iter().all(|v| v.is_finite() && v.abs() < 1.1));
+    }
+
+    #[test]
+    fn the_stereo_oversampler_matches_two_mono_ones() {
+        let mut stereo = StereoOversampler2x::new();
+        let mut left = Oversampler2x::new();
+        let mut right = Oversampler2x::new();
+        for n in 0..200 {
+            let (l, r) = (sine(1_000.0, n), sine(2_000.0, n) * 0.5);
+            let out = stereo.process([l, r], |[l, r]| [l * 0.5, r * 0.25]);
+            let mono = [left.process(l, |x| x * 0.5), right.process(r, |x| x * 0.25)];
+            assert_eq!(out, mono, "{n}");
+        }
     }
 }

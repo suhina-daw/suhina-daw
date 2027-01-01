@@ -256,11 +256,14 @@ pub(crate) mod tests {
         }
         let c = Coefficients::peak(SR, 1_000.0, 1.0, f64::INFINITY);
         assert!(c.magnitude(SR, 1_000.0).is_finite());
-        // Rates outside the shared 1..384 kHz range use the 48 kHz fallback instead of
+        // Rates outside the shared 1..768 kHz range use the 48 kHz fallback instead of
         // collapsing a low-pass at a huge rate to zero.
         let huge = Coefficients::lowpass(1e12, 1_000.0, 1.0);
         assert!((huge.magnitude(1e12, 0.0) - 1.0).abs() < 1e-6);
         assert!(huge.magnitude(1e12, 1_000.0) > 0.5);
+        // Twice the highest device rate is designed at that rate, not the 48 kHz fallback.
+        let oversampled = Coefficients::lowpass(768_000.0, 1_000.0, BUTTERWORTH_Q);
+        assert!((db(oversampled.magnitude(768_000.0, 1_000.0)) + 3.01).abs() < 0.05);
     }
 
     #[test]

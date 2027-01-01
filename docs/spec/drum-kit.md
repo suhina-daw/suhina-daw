@@ -18,6 +18,7 @@ covers:
   - crates/automation/src/confine.rs
   - crates/automation/src/server.rs
   - crates/ui/src/detail/detail_view/group_panel.rs
+  - crates/ui/src/detail/piano_roll/clip.rs
   - crates/ui/src/detail/device_canvas.rs
   - crates/ui/src/app/drops.rs
   - crates/ui/src/app/pad_controller.rs
@@ -204,6 +205,17 @@ undo entry and removes no other work. `pad.sampleReplaceState` reads the active 
 track refuses the replacement commands, and an unreadable candidate changes nothing and leaves the
 previous preview in place.
 
+## Piano roll
+
+On a track whose instrument is a drum kit, the piano roll shows one row for each pad with a
+sample or another playable instrument (a Sampler with a sample, an instrument, a layered pad),
+named by its sound: a sample's file name without its extension, another instrument's name, or
+the layer count. Untouched pads with an empty Sampler are hidden, even with no notes in the clip;
+a track with no populated pad has no rows. Each row is tied to its pad's trigger key, across
+gaps between pads and every bank, so drawing on it stores that key and plays the pad. Replacing a
+sample updates the row's name, clearing a pad removes its row, and Undo restores it; notes on a
+hidden row stay in the clip. Other tracks keep the regular piano roll keyboard.
+
 ## Panel
 
 A drum kit's panel in a row of devices is 300 px wide and as tall as every other device's
@@ -213,8 +225,8 @@ bank buttons (and under the macro knobs, once a macro maps a parameter); a row o
 buttons jumps a bank, and the wheel over the grid and its scroll bar move through the 128 pads.
 Each pad has an edge of its own (`button[kind="pad"]`), and one that can sound is filled lighter
 than an empty one. Each pad shows its number, its
-note in the accent color, and its sound: the sample's file name, "Drop a sample" for a Sampler
-with no source, "Empty" for a pad with no device, another instrument's name, or a layered pad's
+note in the accent color, and its sound: the sample's file name, nothing for a Sampler
+with no source or a pad with no device, another instrument's name, or a layered pad's
 layer count ("2 layers"); its `[selected]`
 state follows the branch whose chain the detail area shows. Clicking a pad selects it, sounds it, and shows its chain after
 the panel. The **play button** at a pad's lower right (`button[kind="pad-play"]`) sounds the pad and
@@ -230,6 +242,11 @@ device preset menu.
 
 A sample dragged from the browser, the sample map or the operating system onto a pad:
 
+- For a top-level kit, before release, the pad under the pointer that can receive the sample is
+  outlined in the drop target color with a tinted wash, distinct from the selected and sounding
+  pad; moving to another pad moves the highlight, and leaving, cancelling or releasing clears it.
+  Hovering a bank button while the sample is dragged jumps the grid to that bank, so the sample
+  can be dropped on a pad there.
 - loads into a Sampler first on the pad through `pad.loadSample`, in one undo step, or
 - onto an empty pad, adds a Sampler at the pad's first place and loads the sample into it in the
   same `pad.loadSample` command, still one undo step.
@@ -241,7 +258,8 @@ A sample dragged from the browser, the sample map or the operating system onto a
 
 A pad whose first instrument after any leading MIDI effects is not a Sampler is left alone; its own instrument and effects are
 edited in its chain. A drum kit inside another group is filled from the Sampler panel its pad
-shows, because the pad drop addresses a kit on the track.
+shows, because the pad drop addresses a kit on the track; its pad grid neither registers drop
+targets nor highlights during a sample drag.
 
 **Mixer** in the panel's header opens the pad mixer and the kit's returns beside the pads, each a
 column within the panel's height, which makes the panel wider and never taller. In the stacked
@@ -365,8 +383,11 @@ confirm its original key is heard.
   Active-pad tests count zero processed branches for an empty kit, one for a single kick on the
   last pad, sixteen for sixteen padded pads, keep zero/one/sixteen after graph swaps and undo/redo,
   keep a moved playing pad's tail, and assert no allocation on the render thread during active-set
-  swaps. Send/return renders cover independent pad sends with dry pads, post-fader send, tails,
-  return mute at its aligned output, pad mute and solo, dry output, return latency alignment
+  swaps. A C1 clip note plays a kick loaded on its pad and an unused key stays silent; pad Sampler
+  read heads publish at their nested device paths for clip playback and pad audition, independent
+  of another pad's heads, while a standalone Sampler keeps its top-level path. Send/return renders
+  cover independent pad sends with dry pads, post-fader send, tails, return mute at its aligned
+  output, pad mute and solo, dry output, return latency alignment
   (including return automation after a delayed pad), live parameter messages to return devices,
   groups inside returns, pad sends and return volume, a send ramp under a held tone, return mix
   adoption after a graph swap, an outgoing-note change releasing held triggers, and validation
@@ -385,9 +406,18 @@ confirm its original key is heard.
   display that identity in `record.state`, survive a pad move, and never commit into an unrelated
   or removed device.
 - UI: the pad grid shows the first bank and scrolls; a partially clipped pad is not a drop target;
-  pad drags move chains with one undo and cross banks by hovering a bank tab; device drags resolve
-  pads as pad targets; sample and device drops plan insert/replace/add/refuse labels, later-bank
-  and empty-pad behavior and undo; a map selection fills consecutive pads;
+  a sample dragged over a top-level pad that can take it is highlighted before release, moves to
+  the pad under the pointer, clears on leaving, cancelling and dropping, and the highlighted pad
+  receives the sample on an empty pad and when replacing a sound (a kit inside another group
+  highlights neither its pads nor drops there, taking samples on its shown Sampler panel); the
+  piano roll on a drum kit track shows
+  only populated pads, named by their current sound, tied to their trigger keys across gaps and
+  banks, updates a replaced sample's name, removes and restores rows on clear and Undo, and keeps
+  notes on hidden rows intact; pad drags move chains with one undo and cross banks by hovering a
+  bank tab, and sample drags jump banks by hovering a bank tab too; device drags resolve pads as
+  pad targets; sample and device drops plan
+  insert/replace/add/refuse labels, later-bank and empty-pad behavior and undo; a map selection
+  fills consecutive pads;
   kit-preset drops decode on the worker and cancel on changed targets; pad mixer folds, hides
   empty slots without renumbering, keeps selection/mute/solo/pan/level consistent with branch
   commands and automation, drags sends, and follows a grid selection when its strip is listed

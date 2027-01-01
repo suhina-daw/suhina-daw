@@ -760,6 +760,27 @@ fn effect_rack(chains: &str, extra: &str) -> String {
     )
 }
 
+/// A Glue Compressor in a track's chain or a rack becomes the built-in Bus Compressor, not a
+/// placeholder.
+#[test]
+fn a_glue_compressor_becomes_the_bus_compressor_in_a_chain_or_a_rack() {
+    use suhina_model::DeviceKind;
+    let glue = r#"<GlueCompressor Id="0"><On><Manual Value="true"/></On></GlueCompressor>"#;
+    let direct = read_xml(&audio_track_set(glue)).unwrap();
+    let channel = direct.project.channels.iter().find(|c| c.name == "Vox").unwrap();
+    assert_eq!(channel.devices[0].kind, DeviceKind::Builtin("bus-compressor".into()));
+    assert_eq!(channel.devices[0].name, "Bus Compressor");
+    assert!(!direct.warnings.iter().any(|w| w.contains("placeholder")), "{:?}", direct.warnings);
+
+    let chain = rack_chain("AudioEffectBranch", "Glue", "1", "0", "true", "false", glue);
+    let racked = read_xml(&audio_track_set(&effect_rack(&chain, ""))).unwrap();
+    let channel = racked.project.channels.iter().find(|c| c.name == "Vox").unwrap();
+    let group = channel.devices[0].as_group().unwrap_or_else(|| panic!("a group: {:?}", channel.devices[0].kind));
+    assert_eq!(group.branches[0].devices[0].kind, DeviceKind::Builtin("bus-compressor".into()));
+    assert_eq!(group.branches[0].devices[0].name, "Bus Compressor");
+    assert!(!racked.warnings.iter().any(|w| w.contains("placeholder")), "{:?}", racked.warnings);
+}
+
 /// The UK Garage set's vocal rack: one chain of five plug-ins in a row.
 #[test]
 fn an_effect_rack_of_plug_ins_becomes_a_group_that_keeps_them() {

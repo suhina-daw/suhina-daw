@@ -51,6 +51,26 @@ fn device_changes_fall_on_the_arrangements_grid_and_at_points() {
 }
 
 #[test]
+fn parameters_that_cannot_be_automated_do_not_play_from_lanes() {
+    for (id, param, normal) in
+        [("bus-compressor", "oversample", "threshold"), ("eq", "spectralWay", "output"), ("eq", "audition", "output")]
+    {
+        let device = suhina_device_registry::create(id, 48_000.0).unwrap();
+        let info = device.info();
+        let refused = info.param_index(param).unwrap();
+        let allowed = info.param_index(normal).unwrap();
+        assert!(!info.params[refused].automatable, "{id} {param}");
+        let mut lanes = DeviceLanes::none();
+        lanes.add(0, device.as_ref(), &[lane(param, &[(0.0, 1.0), (4.0, 0.0)])], 100.0);
+        assert_eq!(lanes.lanes.len(), 0, "{id} {param} was added");
+        assert!(!lanes.covers(0, refused), "{id} {param} is covered");
+        lanes.add(0, device.as_ref(), &[lane(normal, &[(0.0, 0.5)])], 100.0);
+        assert_eq!(lanes.lanes.len(), 1, "{id} {normal} was not added");
+        assert!(lanes.covers(0, allowed), "{id} {normal} is not covered");
+    }
+}
+
+#[test]
 fn a_device_lane_moves_evenly_along_its_parameters_knob() {
     let device = suhina_device_registry::create("utility", 48_000.0).unwrap();
     let info = device.info();

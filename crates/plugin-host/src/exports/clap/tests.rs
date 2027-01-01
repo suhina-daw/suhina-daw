@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::{ExportEntry, Parameters, state};
+use clack_extensions::latency::PluginLatency;
 use clack_extensions::params::{
     HostParams, HostParamsImplMainThread, HostParamsImplShared, ParamClearFlags, ParamInfoBuffer, ParamRescanFlags,
     PluginParams,
@@ -88,6 +89,41 @@ fn successful_state_load_invalidates_cached_editor_values_but_rejected_state_doe
     assert_eq!(editor.notifications.get(), 1);
     assert!(editor.flags.get().is_empty());
     assert_eq!(params.get_value(&handle, id), Some(editor.cached_value.get()));
+}
+
+#[test]
+fn loading_state_with_oversampling_updates_reported_latency_and_marks_oversampling_unautomatable() {
+    let editor = Rc::new(Editor {
+        notifications: Cell::new(0),
+        flags: Cell::new(ParamRescanFlags::empty()),
+        cached_value: Cell::new(0.0),
+    });
+    let entry = PluginEntry::load_from_clack::<ExportEntry>(c"/native-latency-test.clap").unwrap();
+    let host = HostInfo::new("Suhina test host", "Suhina", "", "1").unwrap();
+    let mut plugin = PluginInstance::<Host>::new(
+        |_| Shared,
+        |_| Main(Rc::clone(&editor)),
+        &entry,
+        c"org.suhina.device.bus-compressor",
+        &host,
+    )
+    .unwrap();
+    let info = suhina_device_registry::DEVICES.iter().find(|info| info.id == "bus-compressor").unwrap();
+    let index = info.param_index("oversample").unwrap();
+    let parameters = Parameters::new(info).unwrap();
+    let id = ClapId::new(parameters.id(index).unwrap());
+    let handle = plugin.plugin_handle();
+    let params = handle.get_extension::<PluginParams>().unwrap();
+    let mut buffer = ParamInfoBuffer::new();
+    let parameter_info = params.get_info(&handle, index as u32, &mut buffer).unwrap();
+    assert!(!parameter_info.flags.contains(clack_extensions::params::ParamInfoFlags::IS_AUTOMATABLE));
+    let latency = handle.get_extension::<PluginLatency>().unwrap();
+    assert_eq!(latency.get(&handle), 0);
+    parameters.set(id.get(), 1.0);
+    let saved = state::save(&parameters);
+    let state_extension = handle.get_extension::<PluginState>().unwrap();
+    state_extension.load(&handle, &mut saved.as_slice()).unwrap();
+    assert_eq!(latency.get(&handle), 31);
 }
 
 /// The actual CLAP adapter keeps the bowed-string articulation and harmonic host values in the

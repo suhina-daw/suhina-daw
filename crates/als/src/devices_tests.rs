@@ -802,3 +802,82 @@ fn automated_parameters_at_the_limit_do_not_trigger_the_interaction_cutoff() {
     assert_eq!(automated.len(), MAX_INTERACTING_PARAMETERS);
     assert!(interacting(device, &automated).is_empty());
 }
+
+#[test]
+fn glue_compressor_takes_every_parameter_in_our_units() {
+    let xml = [
+        manual_xml("Threshold", "-23.8"),
+        manual_xml("Range", "15"),
+        manual_xml("Makeup", "6"),
+        manual_xml("Attack", "5"),
+        manual_xml("Ratio", "2"),
+        manual_xml("Release", "6"),
+        manual_xml("DryWet", "0.5"),
+        manual_xml("PeakClipIn", "true"),
+        "<Oversample Value=\"true\"/>".to_string(),
+        "<SideChainListen Value=\"true\"/>".to_string(),
+        "<SideChain>".to_string(),
+        manual_xml("OnOff", "false"),
+        "<RoutedInput>".to_string(),
+        manual_xml("Volume", "0.5"),
+        "</RoutedInput>".to_string(),
+        manual_xml("DryWet", "0.25"),
+        "</SideChain>".to_string(),
+        "<SideChainEq>".to_string(),
+        manual_xml("On", "true"),
+        manual_xml("Mode", "1"),
+        manual_xml("Freq", "1000"),
+        manual_xml("Q", "2"),
+        manual_xml("Gain", "12"),
+        "</SideChainEq>".to_string(),
+    ]
+    .concat();
+    let (id, params, warnings) = mapped("GlueCompressor", &xml);
+    assert_eq!(id, "bus-compressor");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let near = |id: &str, expected: f64| {
+        let got = param(&params, id);
+        assert!((got - expected).abs() < 1e-3, "{id}: {got} against {expected}");
+    };
+    near("threshold", -23.8);
+    near("range", 15.0);
+    near("makeup", 6.0);
+    near("attack", 5.0);
+    near("ratio", 2.0);
+    near("release", 6.0);
+    near("mix", 0.5);
+    near("softClip", 1.0);
+    near("oversample", 1.0);
+    near("sidechainListen", 1.0);
+    near("sidechainGain", 20.0 * 0.5f64.log10());
+    near("sidechainMix", 0.25);
+    near("sidechainEQ", 1.0);
+    near("sidechainEQType", 1.0);
+    near("sidechainEQFrequency", 1000.0);
+    near("sidechainEQQ", 2.0);
+    near("sidechainEQGain", 12.0);
+}
+
+#[test]
+fn glue_compressor_warns_about_sidechain_routing_and_bad_steps() {
+    let xml = [
+        "<SideChain>",
+        &manual_xml("OnOff", "true"),
+        "</SideChain>",
+        "<SideChainEq>",
+        &manual_xml("Mode", "9"),
+        "</SideChainEq>",
+    ]
+    .concat();
+    let (_, params, warnings) = mapped("GlueCompressor", &xml);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(params.iter().all(|p| p.id != "sidechainEQType"), "{params:?}");
+    // A side-chain volume at the bottom of its range is silence, and one above the top is
+    // held at +24 dB like the device's own parameter.
+    let xml = ["<SideChain><RoutedInput>", &manual_xml("Volume", "0"), "</RoutedInput></SideChain>"].concat();
+    let (_, params, _) = mapped("GlueCompressor", &xml);
+    assert_eq!(param(&params, "sidechainGain"), -70.0);
+    let xml = ["<SideChain><RoutedInput>", &manual_xml("Volume", "100"), "</RoutedInput></SideChain>"].concat();
+    let (_, params, _) = mapped("GlueCompressor", &xml);
+    assert_eq!(param(&params, "sidechainGain"), 24.0);
+}

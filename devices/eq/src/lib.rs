@@ -352,11 +352,13 @@ macro_rules! params {
             ParamInfo::continuous("output", "Output", (-12.0, 12.0), 0.0, Unit::Decibels, Scale::Linear),
             ParamInfo::continuous("scale", "Scale", (-2.0, 2.0), 1.0, Unit::Percent, Scale::Linear),
             ParamInfo::toggle("adaptiveQ", "Adaptive Q", true),
-            ParamInfo::integer("audition", "Audition", (0, BANDS as i32), 0, Unit::None),
-            ParamInfo::continuous("auditionLevel", "Audition Level", AUDITION_LEVEL_DB, 0.0, Unit::Decibels, Scale::Linear),
-            ParamInfo::choice("spectralWay", "Spectral Way", &WAY_NAMES, DEFAULT_WAY),
-            ParamInfo::choice("spectralResolution", "Spectral Resolution", &RESOLUTION_NAMES, DEFAULT_RESOLUTION),
-            ParamInfo::choice("auditionKind", "Audition Kind", &AUDITION_KIND_NAMES, 0),
+            ParamInfo::integer("audition", "Audition", (0, BANDS as i32), 0, Unit::None).not_automatable(),
+            ParamInfo::continuous("auditionLevel", "Audition Level", AUDITION_LEVEL_DB, 0.0, Unit::Decibels, Scale::Linear)
+                .not_automatable(),
+            ParamInfo::choice("spectralWay", "Spectral Way", &WAY_NAMES, DEFAULT_WAY).not_automatable(),
+            ParamInfo::choice("spectralResolution", "Spectral Resolution", &RESOLUTION_NAMES, DEFAULT_RESOLUTION)
+                .not_automatable(),
+            ParamInfo::choice("auditionKind", "Audition Kind", &AUDITION_KIND_NAMES, 0).not_automatable(),
         ]
     };
 }

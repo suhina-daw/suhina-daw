@@ -4294,6 +4294,22 @@ fn a_typed_number_is_read_in_the_unit_its_value_shows_in() {
     assert_eq!(typed_in_shown_unit(440.0, TextFormat::Frequency, 1000.0), 440.0);
 }
 
+/// The Bus Compressor's compact Dry/Wet readout carries its percentage format, so typing 50 sets
+/// 50 % rather than clamping to 100 % as a raw value.
+#[test]
+fn bus_compressor_dry_wet_takes_a_typed_percentage() {
+    let panel = suhina_device_registry::panel("bus-compressor").expect("bus compressor panel");
+    let parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let values = Values::new(&parameters);
+    let canvas = panel.ui.as_ref().expect("the compact panel");
+    let control = canvas.controls.iter().find(|c| c.id == "mix").expect("Dry/Wet control");
+    let parameter = parameters.iter().find(|p| p.id == "mix").expect("Dry/Wet parameter");
+    let drawings = control.drawings_with_palette(&widget_palette());
+    let format = shown_format(control, &drawings, parameter, canvas, &values);
+    assert_eq!(format, suhina_device_sdk::ui::TextFormat::Percent);
+    assert_eq!(typed_in_shown_unit(50.0, format, parameter.value), 0.5);
+}
+
 /// The EQ's canvas follows its room: given a taller place it grows to it (its display with it),
 /// and a shorter one keeps its own height and scrolls (#1745).
 #[test]

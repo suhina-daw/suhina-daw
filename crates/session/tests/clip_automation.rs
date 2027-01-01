@@ -87,6 +87,29 @@ fn a_duplicated_clip_repeats_its_automation() {
     assert_eq!((pan(&session, 1, 5.0), pan(&session, 1, 7.0)), (1.0, -1.0));
 }
 
+/// A legacy lane on a parameter that cannot be automated is not carried with a moved or cut
+/// clip: its points stay where they were rather than being cleared and never laid again.
+#[test]
+fn moving_or_cutting_a_clip_leaves_a_refused_lanes_automation_alone() {
+    let base = session();
+    let mut project = base.project().clone();
+    let channel = project.tracks[0].channel.unwrap();
+    let mut device = Device::new("EQ", DeviceKind::Builtin("eq".into()));
+    let mut lane = AutomationLane::new("spectralWay");
+    lane.points = vec![AutomationPoint::new(4.0, 0.0), AutomationPoint::new(8.0, 2.0)].into();
+    device.automation.push(lane);
+    project.channels.iter_mut().find(|c| c.id == channel).unwrap().devices.push(device);
+    let mut session = Session::new(project);
+    let before =
+        session.project().channels.iter().find(|c| c.id == channel).unwrap().devices[0].automation[0].points.clone();
+    run(&mut session, "clip.move", json!({ "track": 1, "index": 0, "start": 12 })).unwrap();
+    let after = &session.project().channels.iter().find(|c| c.id == channel).unwrap().devices[0].automation[0].points;
+    assert_eq!(after, &before, "clip.move");
+    run(&mut session, "range.cut", json!({ "tracks": [1], "start": 12, "end": 16 })).unwrap();
+    let after = &session.project().channels.iter().find(|c| c.id == channel).unwrap().devices[0].automation[0].points;
+    assert_eq!(after, &before, "range.cut");
+}
+
 /// A clip with no point under it leaves the automation alone: the line under it is not cut.
 #[test]
 fn a_clip_over_a_plain_line_leaves_it() {

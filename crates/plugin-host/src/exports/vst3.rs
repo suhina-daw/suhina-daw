@@ -9,12 +9,13 @@ use super::{
     host_normalized_from_plain, host_plain_from_normalized, host_steps, state,
 };
 use std::cell::RefCell;
-use std::ffi::{c_char, c_void};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::ffi::{CStr, c_char, c_void};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use suhina_device_api::{DeviceInfo, ParamKind, ProcessContext as NativeContext, Role};
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
-use vst3::{Class, ComRef, ComWrapper, uid};
+use vst3::{Class, ComPtr, ComRef, ComWrapper, uid};
 
 mod controller;
 mod factory;
@@ -49,6 +50,115 @@ struct Component {
     parameters: Parameters,
     runtime: RefCell<Option<Runtime>>,
     latency: AtomicU32,
+    /// The connected controller or host proxy, kept for latency-change notifications.
+    peer: AtomicPtr<IConnectionPoint>,
+    /// Every connection pointer the host gave, kept alive until this component drops.
+    peers: Mutex<Vec<ComPtr<IConnectionPoint>>>,
+    /// The message sent to the peer when the latency changes.
+    latency_message: Option<ComPtr<IMessage>>,
+}
+
+const LATENCY_MESSAGE_BYTES: &[u8] = b"suhina.latencyChanged";
+const LATENCY_MESSAGE_ID: &[u8] = b"suhina.latencyChanged\0";
+
+struct LatencyAttributes;
+impl Class for LatencyAttributes {
+    type Interfaces = (IAttributeList,);
+}
+impl IAttributeListTrait for LatencyAttributes {
+    unsafe fn setInt(&self, _id: IAttributeList_::AttrID, _value: int64) -> tresult {
+        kResultOk
+    }
+    unsafe fn getInt(&self, _id: IAttributeList_::AttrID, _value: *mut int64) -> tresult {
+        kResultFalse
+    }
+    unsafe fn setFloat(&self, _id: IAttributeList_::AttrID, _value: f64) -> tresult {
+        kResultOk
+    }
+    unsafe fn getFloat(&self, _id: IAttributeList_::AttrID, _value: *mut f64) -> tresult {
+        kResultFalse
+    }
+    unsafe fn setString(&self, _id: IAttributeList_::AttrID, _string: *const TChar) -> tresult {
+        kResultOk
+    }
+    unsafe fn getString(&self, _id: IAttributeList_::AttrID, _string: *mut TChar, _size_in_bytes: uint32) -> tresult {
+        kResultFalse
+    }
+    unsafe fn setBinary(&self, _id: IAttributeList_::AttrID, _data: *const c_void, _size_in_bytes: uint32) -> tresult {
+        kResultOk
+    }
+    unsafe fn getBinary(
+        &self,
+        _id: IAttributeList_::AttrID,
+        _data: *mut *const c_void,
+        _size_in_bytes: *mut uint32,
+    ) -> tresult {
+        kResultFalse
+    }
+}
+
+struct LatencyMessage {
+    attributes: ComWrapper<LatencyAttributes>,
+}
+impl Class for LatencyMessage {
+    type Interfaces = (IMessage,);
+}
+impl IMessageTrait for LatencyMessage {
+    unsafe fn getMessageID(&self) -> FIDString {
+        LATENCY_MESSAGE_ID.as_ptr().cast()
+    }
+    unsafe fn setMessageID(&self, _id: FIDString) {}
+    unsafe fn getAttributes(&self) -> *mut IAttributeList {
+        self.attributes.to_com_ptr::<IAttributeList>().map_or(std::ptr::null_mut(), |list| list.as_ptr())
+    }
+}
+
+fn latency_message() -> Option<ComPtr<IMessage>> {
+    ComWrapper::new(LatencyMessage { attributes: ComWrapper::new(LatencyAttributes) }).to_com_ptr::<IMessage>()
+}
+
+/// The host's component handler, owned by the controller and called when its component reports a
+/// latency change through the connection point.
+pub(super) struct HandlerLink {
+    handler: AtomicPtr<IComponentHandler>,
+    /// Every handler the host gave, kept alive until the link is dropped so a replacement cannot
+    /// free the pointer while the handler is read.
+    handlers: Mutex<Vec<ComPtr<IComponentHandler>>>,
+}
+
+impl HandlerLink {
+    pub(super) fn new() -> Self {
+        Self { handler: AtomicPtr::new(std::ptr::null_mut()), handlers: Mutex::new(Vec::new()) }
+    }
+
+    /// Keeps the host's handler (or drops it from the readable pointer for null).
+    pub(super) fn set_handler(&self, handler: *mut IComponentHandler) {
+        let mut handlers = match self.handlers.lock() {
+            Ok(handlers) => handlers,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !handler.is_null()
+            && !handlers.iter().any(|owned| owned.as_ptr() == handler)
+            && let Some(owned) =
+                // SAFETY: the host passes null or a live handler; it is kept while the link lives.
+                unsafe { ComRef::from_raw(handler) }.map(|owned| owned.to_com_ptr())
+        {
+            handlers.push(owned);
+        }
+        self.handler.store(handler, Ordering::Release);
+    }
+
+    /// Tells the host that the component's latency changed.
+    pub(super) fn notify_latency_changed(&self) {
+        let raw = self.handler.load(Ordering::Acquire);
+        if raw.is_null() {
+            return;
+        }
+        // SAFETY: `handlers` keeps every stored pointer alive until the link is dropped.
+        let Some(handler) = (unsafe { ComRef::from_raw(raw) }) else { return };
+        // SAFETY: a live host handler.
+        let _ = unsafe { handler.restartComponent(RestartFlags_::kLatencyChanged as int32) };
+    }
 }
 struct Runtime {
     processor: Processor,
@@ -59,7 +169,37 @@ struct Runtime {
     seen_parameters: Vec<bool>,
 }
 impl Class for Component {
-    type Interfaces = (IComponent, IAudioProcessor, IProcessContextRequirements);
+    type Interfaces = (IComponent, IAudioProcessor, IProcessContextRequirements, IConnectionPoint);
+}
+impl IConnectionPointTrait for Component {
+    unsafe fn connect(&self, other: *mut IConnectionPoint) -> tresult {
+        if other.is_null() {
+            return kInvalidArgument;
+        }
+        // SAFETY: the host supplies a live peer connection point or null.
+        let Some(peer) = (unsafe { ComRef::from_raw(other) }).map(|peer| peer.to_com_ptr()) else {
+            return kInvalidArgument;
+        };
+        let pointer = peer.as_ptr();
+        let mut peers = match self.peers.lock() {
+            Ok(peers) => peers,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !peers.iter().any(|stored| stored.as_ptr() == pointer) {
+            peers.push(peer);
+        }
+        self.peer.store(pointer, Ordering::Release);
+        kResultOk
+    }
+    unsafe fn disconnect(&self, other: *mut IConnectionPoint) -> tresult {
+        if self.peer.load(Ordering::Acquire) == other {
+            self.peer.store(std::ptr::null_mut(), Ordering::Release);
+        }
+        kResultOk
+    }
+    unsafe fn notify(&self, _message: *mut IMessage) -> tresult {
+        kResultOk
+    }
 }
 impl IPluginBaseTrait for Component {
     unsafe fn initialize(&self, _context: *mut FUnknown) -> tresult {
@@ -87,6 +227,23 @@ impl Component {
         } else {
             0
         }
+    }
+    fn note_latency(&self, latency: u32) {
+        if self.latency.swap(latency, Ordering::Relaxed) != latency {
+            self.notify_host_latency();
+        }
+    }
+    fn notify_host_latency(&self) {
+        let pointer = self.peer.load(Ordering::Acquire);
+        if pointer.is_null() {
+            return;
+        }
+        let Some(message) = &self.latency_message else { return };
+        // SAFETY: `peers` keeps every stored pointer alive until this component drops.
+        let Some(peer) = (unsafe { ComRef::from_raw(pointer) }) else { return };
+        // SAFETY: a live peer and message; the host's connection point accepts messages from
+        // processing, and a proxy forwards them to the controller.
+        let _ = unsafe { peer.notify(message.as_ptr()) };
     }
 }
 
@@ -124,18 +281,39 @@ impl IComponentTrait for Component {
         if index >= 0 && index < self.bus_count(media, direction) { kResultOk } else { kInvalidArgument }
     }
     unsafe fn setActive(&self, active: TBool) -> tresult {
-        let Ok(mut runtime) = self.runtime.try_borrow_mut() else { return kResultFalse };
-        if active != 0
-            && let Some(runtime) = runtime.as_mut()
-        {
-            runtime.processor.sync_parameters(&self.parameters);
-            runtime.processor.reset();
+        let latency = {
+            let Ok(mut runtime) = self.runtime.try_borrow_mut() else { return kResultFalse };
+            if active != 0
+                && let Some(runtime) = runtime.as_mut()
+            {
+                runtime.processor.sync_parameters(&self.parameters);
+                runtime.processor.reset();
+                Some(runtime.processor.latency())
+            } else {
+                None
+            }
+        };
+        if let Some(latency) = latency {
+            self.note_latency(latency);
         }
         kResultOk
     }
     unsafe fn setState(&self, stream: *mut IBStream) -> tresult {
         // SAFETY: the host supplies a live stream interface for this call or null.
-        unsafe { read_state(&self.parameters, stream) }
+        let result = unsafe { read_state(&self.parameters, stream) };
+        if result == kResultOk {
+            let latency = match self.runtime.try_borrow_mut() {
+                Ok(mut runtime) => runtime.as_mut().map(|runtime| {
+                    runtime.processor.sync_parameters(&self.parameters);
+                    runtime.processor.latency()
+                }),
+                Err(_) => None,
+            };
+            if let Some(latency) = latency {
+                self.note_latency(latency);
+            }
+        }
+        result
     }
     unsafe fn getState(&self, stream: *mut IBStream) -> tresult {
         // SAFETY: the host supplies a live stream interface for this call or null.
@@ -214,11 +392,13 @@ impl IAudioProcessorTrait for Component {
         let Some(runtime) = runtime.as_mut() else { return kResultFalse };
         // SAFETY: the validated host ProcessData is live; processing retains no pointers.
         let result = unsafe { runtime.process(&self.parameters, data, self.input_count()) };
+        let latency = runtime.processor.latency();
         if result != kResultOk {
             runtime.processor.reset();
             // SAFETY: only validated bounded output buffers are cleared by this helper.
             unsafe { silence(data) };
         }
+        self.note_latency(latency);
         result
     }
     unsafe fn getTailSamples(&self) -> u32 {
