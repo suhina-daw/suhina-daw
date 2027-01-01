@@ -105,8 +105,8 @@ pub(super) struct PresetViews {
 }
 
 struct TrialSelection {
-    key: String,
-    append: bool,
+    /// Selection when the sound was last changed. The effect picker leaves it alone.
+    key: Option<String>,
     hint: String,
 }
 
@@ -200,9 +200,14 @@ impl App {
             let session = self.session()?;
             let tried = session.tried_preset()?;
             let at = DeviceAt::parse(&params["device"])?;
-            let here = params["track"].as_u64() == Some(u64::from(tried.track.0)) && at.0.starts_with(&tried.path);
+            if params["track"].as_u64() != Some(u64::from(tried.track.0)) {
+                return None;
+            }
             let devices = &session.project().channel_of_track(tried.track)?.devices;
-            Some(here && suhina_engine::model::device_at(devices, &at.0).is_none())
+            Some(
+                suhina_engine::model::device_at(devices, &at.0).is_none()
+                    && suhina_engine::model::device_at(&session.devices_with_trial(tried.track)?, &at.0).is_some(),
+            )
         };
         absent().unwrap_or(false)
     }
@@ -356,7 +361,7 @@ impl App {
         let Some(session) = self.session().filter(|_| preset_view::shown(state) || window) else { return tools };
         let named = |track: TrackId| Some(session.project().shown_track_name(track).to_string());
         if let Some(tried) = session.tried_preset() {
-            tools.trying = true;
+            tools.trying = tried.count;
             tools.track = named(tried.track);
             return tools;
         }
@@ -366,17 +371,12 @@ impl App {
         else {
             return tools;
         };
-        if source.path(self.projects.library_base()).is_none_or(|path| path.is_file()) {
-            tools.another = session.can_try_another(track, &device);
-            if session.can_try(track, self.selected_device_path().as_deref(), &device, &source) {
-                tools.track = named(track);
-            }
+        if source.path(self.projects.library_base()).is_none_or(|path| path.is_file())
+            && session.can_try(track, None, &device, &source)
+        {
+            tools.track = named(track);
         }
         tools
-    }
-
-    fn selected_device_path(&self) -> Option<Vec<usize>> {
-        self.session()?.selected_device_path()
     }
 
     /// Does what the preset view asked for.
@@ -387,11 +387,13 @@ impl App {
                 PresetAsk::Keep => {
                     self.run(&Action::new("preset.keep", json!({})));
                 }
-                PresetAsk::Try(false) => self.end_trial(),
-                PresetAsk::Try(true) | PresetAsk::TryNew => {
+                PresetAsk::Discard => self.end_trial(),
+                PresetAsk::AddEffect => self.open_trial_effects(),
+                PresetAsk::Append(item) => self.append_trial_effect(&item),
+                PresetAsk::Try => {
                     let state = if window { &self.preset_views.browser } else { &self.browser };
                     if let Some(item) = preset_view::one_preset(state).cloned() {
-                        self.try_preset(&item, ask == PresetAsk::TryNew);
+                        self.try_preset(&item);
                     }
                 }
                 PresetAsk::Export(source) => self.ask_to_export(source, window),
@@ -415,34 +417,52 @@ impl App {
     }
 
     /// Tries `item` on the selected track, or on the track the trial is on.
-    fn try_preset(&mut self, item: &BrowserItem, append: bool) {
+    fn try_preset(&mut self, item: &BrowserItem) {
         let Some(session) = self.session() else { return };
-        let on = session.tried_preset().map(|tried| tried.track);
-        let Some(track) = on.or_else(|| self.selected_track()) else { return };
+        let Some(track) = session.tried_preset().map(|trial| trial.track).or_else(|| self.selected_track()) else {
+            return;
+        };
         let Some((source, _)) = item.item().and_then(|item| session.preset_item(&item)) else { return };
-        let mut params = json!({ "track": track.0 });
-        match &source {
-            PresetSource::Stock(key) => params["stock"] = json!(key),
-            _ => params["preset"] = json!(item.key),
+        let params = match source {
+            PresetSource::Stock(key) => json!({ "track": track.0, "stock": key }),
+            _ => json!({ "track": track.0, "preset": item.key }),
+        };
+        self.try_sound(params, Some(item.key.clone()));
+    }
+
+    /// The picker adds to the live chain. Its choice must not become a permanent
+    /// device or cause the browser's unchanged selection to replace it next frame.
+    pub(super) fn append_trial_effect(&mut self, item: &suhina_library::Item) {
+        let Some(trial) = self.session().and_then(Session::tried_preset) else { return };
+        let mut params = json!({ "track": trial.track.0, "append": true });
+        match item {
+            suhina_library::Item::Device(id) => params["effect"] = json!(id),
+            suhina_library::Item::Stock(key) => params["stock"] = json!(key),
+            suhina_library::Item::File(path) => params["preset"] = json!(path),
+            _ => return,
         }
-        if append {
-            params["append"] = json!(true);
-        } else if let Some(path) = self.selected_device_path().filter(|_| self.selected_track() == Some(track)) {
-            params["device"] = DeviceAt(path).value();
-        }
+        let key = preset_view::one_preset(self.preset_list()).map(|item| item.key.clone());
+        self.try_sound(params, key);
+    }
+
+    fn try_sound(&mut self, params: Value, key: Option<String>) {
         match self.projects.execute("preset.try", &params) {
             Ok(tried) => {
+                let name = tried["name"].as_str().unwrap_or_default();
+                let count = tried["count"].as_u64().unwrap_or(1);
                 let hint = match tried["file_missing"].as_str() {
-                    Some(why) => format!("Trying {} without its file: {why}", item.name),
-                    None if append => format!("Trying {} at the end of the chain", item.name),
-                    None => format!("Trying {}: the project is not changed until you keep it", item.name),
+                    Some(why) => format!("Trying {name} without its file: {why}"),
+                    None if count > 1 => format!("Trying {name} · Keep or discard all {count} devices together"),
+                    None => format!("Trying {name} · + Effect extends the trial"),
                 };
-                self.preset_views.trying = Some(TrialSelection { key: item.key.clone(), append, hint: hint.clone() });
+                self.preset_views.trying = Some(TrialSelection { key, hint: hint.clone() });
                 self.status = Status::Hint(hint);
             }
             Err(e) => {
-                // The row that was moved to cannot be tried: what is heard is the old sound.
-                self.end_trial();
+                // Preserve the last playable chain and do not retry a refused row every frame.
+                if let Some(trying) = &mut self.preset_views.trying {
+                    trying.key = key;
+                }
                 self.status = Status::Error(e.message().to_owned());
             }
         }
@@ -479,8 +499,10 @@ impl App {
             return;
         }
         let state = if window { &self.preset_views.browser } else { &self.browser };
-        if let Some(item) = preset_view::one_preset(state).filter(|item| item.key != trying.key).cloned() {
-            self.try_preset(&item, trying.append);
+        if let Some(item) =
+            preset_view::one_preset(state).filter(|item| Some(&item.key) != trying.key.as_ref()).cloned()
+        {
+            self.try_preset(&item);
         }
     }
 

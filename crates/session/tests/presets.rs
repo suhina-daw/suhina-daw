@@ -225,7 +225,7 @@ fn changing_a_tried_device_keeps_the_preset_in_a_step_of_its_own() {
     run(&mut session, "device.add", json!({ "track": track, "id": "eq" })).unwrap();
     let plain = session.project().channels.clone();
 
-    run(&mut session, "preset.try", json!({ "track": track, "preset": saved["preset"] })).unwrap();
+    run(&mut session, "preset.try", json!({ "track": track, "device": 0, "preset": saved["preset"] })).unwrap();
     // An edit elsewhere leaves the trial.
     run(&mut session, "track.setVolume", json!({ "tracks": [1], "db": -3.0 })).unwrap();
     assert!(session.tried_preset().is_some());
@@ -248,7 +248,7 @@ fn trying_lift(name: &str) -> (TempDir, Session, u64) {
     let saved = run(&mut session, "device.savePreset", json!({ "track": track, "device": 0, "name": "Lift" })).unwrap();
     run(&mut session, "device.remove", json!({ "track": track, "device": 0 })).unwrap();
     run(&mut session, "device.add", json!({ "track": track, "id": "eq" })).unwrap();
-    run(&mut session, "preset.try", json!({ "track": track, "preset": saved["preset"] })).unwrap();
+    run(&mut session, "preset.try", json!({ "track": track, "device": 0, "preset": saved["preset"] })).unwrap();
     (dir, session, track)
 }
 
@@ -286,7 +286,7 @@ fn only_an_edit_that_goes_through_and_is_heard_keeps_a_trial() {
         [("device.remove", device.clone()), ("device.removeMany", json!({ "track": track, "devices": [0] }))]
     {
         let stock = suhina_device_registry::stock_presets().iter().find(|s| s.preset.device == "eq").unwrap();
-        run(&mut session, "preset.try", json!({ "track": track, "stock": stock.key })).unwrap();
+        run(&mut session, "preset.try", json!({ "track": track, "device": 0, "stock": stock.key })).unwrap();
         run(&mut session, id, params).unwrap();
         assert!(session.tried_preset().is_none());
         run(&mut session, "edit.undo", json!({})).unwrap();
@@ -422,15 +422,15 @@ fn a_trial_finds_its_place_and_ends_with_its_track() {
     let tried = run(&mut session, "preset.try", json!({ "track": track, "stock": other.key })).unwrap();
     assert_eq!(tried["device"], 1);
     let tried = run(&mut session, "preset.try", json!({ "track": track, "stock": stock("eq").key })).unwrap();
-    assert_eq!(tried["device"], 0);
+    assert_eq!(tried["device"], 1);
     let id = suhina_model::TrackId(u32::try_from(track).unwrap());
-    assert_eq!(session.devices_with_trial(id).unwrap().len(), 1);
+    assert_eq!(session.devices_with_trial(id).unwrap().len(), 2);
     assert_eq!(session.devices_with_trial(suhina_model::TrackId(1)), None);
 
     // An instrument does not play on an audio track, and the trial stays where it was.
     let refused = run(&mut session, "preset.try", json!({ "track": track, "stock": stock("fm-synth").key }));
     assert!(refused.unwrap_err().contains("MIDI track"));
-    assert_eq!(run(&mut session, "preset.tryState", json!({})).unwrap()["device"], 0);
+    assert_eq!(run(&mut session, "preset.tryState", json!({})).unwrap()["device"], 1);
 
     run(&mut session, "track.delete", json!({ "track": track })).unwrap();
     assert!(session.tried_preset().is_none());
@@ -465,8 +465,6 @@ fn try_a_second_eq_after_a_compressor_and_target_either_slot() {
     let (_dir, mut session, track) = library("preset-try-second-eq");
     run(&mut session, "device.add", json!({"track": track, "id": "compressor"})).unwrap();
     let id = suhina_model::TrackId(u32::try_from(track).unwrap());
-    assert!(session.can_try_another(id, "eq"));
-    assert!(!session.can_try_another(id, "fm-synth"));
     let before = session.project().channel_of_track(id).unwrap().devices.clone();
     let mut eq = suhina_device_registry::stock_presets().iter().filter(|s| s.preset.device == "eq");
     let (a, b) = (eq.next().unwrap().key, eq.next().unwrap().key);
@@ -498,4 +496,103 @@ fn try_a_second_eq_after_a_compressor_and_target_either_slot() {
     run(&mut session, "preset.endTry", json!({})).unwrap();
     run(&mut session, "edit.undo", json!({})).unwrap();
     assert_eq!(session.project().channel_of_track(id).unwrap().devices, before);
+}
+
+#[test]
+fn an_eq_compressor_eq_trial_leaves_existing_eq_alone_and_keeps_or_discards_all_three() {
+    let (_dir, mut session, track) = library("preset-try-chain");
+    let id = suhina_model::TrackId(u32::try_from(track).unwrap());
+    set(&mut session, track, "output", 4.0);
+    let original = session.project().channel_of_track(id).unwrap().devices.clone();
+    let before = suhina_project_file::to_json(session.project());
+    let steps = session.undo_steps();
+    let start = json!({"track":track,"stock":"eq/bass-room"});
+    let add = json!({"track":track,"effect":"compressor","append":true});
+    for keep in [false, true] {
+        let first = run(&mut session, "preset.try", start.clone()).unwrap();
+        assert_eq!(first["device"], 1);
+        run(&mut session, "device.setParam", json!({"track":track,"device":1,"param":"output","value":-4.0})).unwrap();
+        let second = run(&mut session, "preset.try", add.clone()).unwrap();
+        assert_eq!(second["device"], 2);
+        let last =
+            run(&mut session, "preset.try", json!({"track":track,"stock":"eq/bass-room","append":true})).unwrap();
+        assert_eq!(last["count"], 3);
+        assert_ne!(first["device_id"], last["device_id"]);
+        let heard = session.devices_with_trial(id).unwrap();
+        assert_eq!(heard.len(), 4);
+        assert_eq!(heard[..1], original);
+        assert_eq!(heard[1].params.iter().rev().find(|p| p.id == "output").unwrap().value, -4.0);
+        assert_eq!(heard[2].kind, suhina_model::DeviceKind::Builtin("compressor".into()));
+        let browsed = run(&mut session, "preset.try", json!({"track":track,"stock":"eq/telephone"})).unwrap();
+        assert_eq!(browsed["device"], 3);
+        assert_eq!(session.devices_with_trial(id).unwrap()[..3], heard[..3]);
+        run(
+            &mut session,
+            "device.setEnabled",
+            json!({"track":track,"device":{"id":second["device_id"]},"enabled":false}),
+        )
+        .unwrap();
+        let final_chain = session.devices_with_trial(id).unwrap();
+        assert!(!final_chain[2].enabled);
+        for bad in [
+            json!({"track":track,"effect":"fm-synth","append":true}),
+            json!({"track":track,"stock":"missing","append":true}),
+            json!({"track":1,"effect":"eq","append":true}),
+            json!({"track":track,"stock":"eq/telephone","effect":"eq","append":true}),
+        ] {
+            assert!(run(&mut session, "preset.try", bad).is_err());
+            assert_eq!(session.devices_with_trial(id).unwrap(), final_chain);
+        }
+        assert_eq!(session.undo_steps(), steps);
+        assert_eq!(suhina_project_file::to_json(session.project()), before);
+        if keep {
+            assert_eq!(run(&mut session, "preset.keep", json!({})).unwrap()["count"], 3);
+            assert_eq!(session.project().channel_of_track(id).unwrap().devices, final_chain);
+            assert_eq!(session.undo_steps(), (steps.0 + 1, steps.1 + 1));
+            run(&mut session, "edit.undo", json!({})).unwrap();
+            assert_eq!(session.project().channel_of_track(id).unwrap().devices, original);
+            run(&mut session, "edit.redo", json!({})).unwrap();
+            assert_eq!(session.project().channel_of_track(id).unwrap().devices, final_chain);
+        } else {
+            run(&mut session, "preset.endTry", json!({})).unwrap();
+            assert_eq!(session.undo_steps(), steps);
+            assert_eq!(suhina_project_file::to_json(session.project()), before);
+        }
+        assert!(session.tried_preset().is_none());
+    }
+}
+
+#[test]
+fn removing_an_effect_shortens_only_the_trial() {
+    let (_dir, mut session, track) = library("preset-trial-remove");
+    let steps = session.undo_steps();
+    for effect in ["eq", "compressor", "eq"] {
+        run(&mut session, "preset.try", json!({"track":track,"effect":effect,"append":true})).unwrap();
+    }
+    run(&mut session, "device.setCollapsed", json!({"track":track,"device":2,"collapsed":true})).unwrap();
+    assert!(run(&mut session, "device.removeMany", json!({"track":track,"devices":[0,1]})).is_err());
+    run(&mut session, "device.remove", json!({"track":track,"device":2})).unwrap();
+    assert_eq!(session.tried_preset().unwrap().count, 2);
+    assert!(session.project_with_trial().unwrap().collapsed_devices.is_empty());
+    run(&mut session, "device.removeMany", json!({"track":track,"devices":[1,2]})).unwrap();
+    assert!(session.tried_preset().is_none());
+    assert_eq!(session.undo_steps(), steps);
+}
+
+#[test]
+fn the_player_hears_the_whole_trial_and_discard_restores_the_original() {
+    let (_dir, mut session, mut renderer, _) = playing("preset-trial-player");
+    run(&mut session, "transport.play", json!({})).unwrap();
+    let before = peak(&mut renderer);
+    assert!(before > 0.01);
+    for _ in 0..3 {
+        let added = run(&mut session, "preset.try", json!({"track":1,"effect":"utility","append":true})).unwrap();
+        run(&mut session, "device.setParam", json!({"track":1,"device":added["device"],"param":"gain","value":-20.0}))
+            .unwrap();
+        peak(&mut renderer);
+    }
+    assert!(peak(&mut renderer) < before * 0.005);
+    run(&mut session, "preset.endTry", json!({})).unwrap();
+    peak(&mut renderer);
+    assert!(peak(&mut renderer) > 0.01);
 }

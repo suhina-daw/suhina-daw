@@ -434,6 +434,11 @@ pub fn show(ui: &mut Ui, area: Rect, state: &mut BrowserState, cx: Context<'_>) 
         let bar = Rect::from_min_size(Pos2::new(area.left(), y), Vec2::new(area.width(), preset_view::BAR));
         preset_view::bar(ui, &painter, bar, state, projects, &presets, &mut out);
         y = bar.bottom() + 1.0;
+        if presets.trying > 0 {
+            let trial = bar.translate(Vec2::new(0.0, preset_view::BAR + 1.0));
+            preset_view::trial_bar(ui, &painter, trial, &mut out);
+            y = trial.bottom() + 1.0;
+        }
         painter.hline(area.x_range(), y - 0.5, theme::hairline(rule()));
     }
     let alone = preset_view && presets.window;
@@ -1211,6 +1216,8 @@ fn results_view(
     // Samples dragged over a folder row go into that folder when dropped (#943).
     let dragging_samples = state.drag.as_ref().is_some_and(|items| items.iter().any(|i| i.kind == ItemKind::Sample));
     let pointer = ui.input(|i| i.pointer.latest_pos());
+    let trying = preset_view::shown(state)
+        && projects.active().and_then(|id| projects.get(id)).and_then(|s| s.tried_preset()).is_some();
     for index in first..(first + visible).min(rows.len()) {
         let Some(row) = rows.get(index) else { continue };
         let top = area.top() + index as f32 * ROW - state.scroll;
@@ -1219,7 +1226,15 @@ fn results_view(
         if shown.height() <= 0.0 {
             continue;
         }
-        let response = ui.interact(shown, row_id(row.node(), index), Sense::click_and_drag());
+        let append = (trying && row.item.kind == ItemKind::Preset && !state.presets.is_missing(row.node()))
+            .then(|| row.item.item())
+            .flatten()
+            .filter(|item| projects.active().and_then(|id| projects.get(id)).is_some_and(|s| s.trial_effect(item)));
+        let mut hit = shown;
+        if append.is_some() {
+            hit.max.x -= ROW;
+        }
+        let response = ui.interact(hit, row_id(row.node(), index), Sense::click_and_drag());
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Browser {}", row.item.name)));
         let selected = state.selected.iter().any(|s| s.key == row.item.key);
@@ -1303,9 +1318,24 @@ fn results_view(
             _ => None,
         }
         .unwrap_or_default();
+        if let Some(item) = append {
+            let at = Rect::from_min_max(Pos2::new(hit.right(), shown.top()), shown.max);
+            let add = widgets::button_area(
+                ui,
+                at,
+                row_id(row.node(), index).with("try-next"),
+                format!("Add {} to the trial chain", row.item.name),
+            )
+            .on_hover_text("Try this preset after the last effect");
+            let ink = if add.hovered() { tier.primary } else { tier.secondary };
+            widgets::text_in(&painter, at, Align2::CENTER_CENTER, "+", font.clone(), ink);
+            if add.clicked() {
+                out.presets.push(PresetAsk::Append(item));
+            }
+        }
         let name_right = match row.columns {
             Some(_) => column_span(area, 0).map_or(rect.right() - PAD, |(_, right)| right),
-            None => rect.right() - PAD,
+            None => hit.right() - PAD,
         };
         let meta_width = if meta.is_empty() {
             0.0

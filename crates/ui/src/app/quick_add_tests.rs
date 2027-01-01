@@ -110,6 +110,7 @@ fn a_library_refresh_runs_the_quick_add_search_again() {
     let project = app.projects.active().unwrap();
     app.quick_add_filter = Filter { kinds: vec![Kind::Presets], formats: Vec::new() };
     app.quick_add = Some(QuickAdd {
+        trial: false,
         text: "squeeze".into(),
         picked: 0,
         project,
@@ -185,6 +186,7 @@ fn a_device_only_palette_drops_samples_from_the_results() {
     let mut app = blank_app();
     let project = app.projects.active().unwrap();
     app.quick_add = Some(QuickAdd {
+        trial: false,
         text: String::new(),
         picked: 0,
         project,

@@ -145,6 +145,8 @@ pub(super) struct QuickAdd {
     /// Only what adds a device (instruments, effects and presets) is listed: the palette the
     /// chain's + opens.
     devices_only: bool,
+    /// Extend a preset audition without adding anything to the project.
+    trial: bool,
     /// What the search found, only what can be added here; it stays while the next search
     /// looks, so the list does not jump.
     found: Vec<Found>,
@@ -303,6 +305,11 @@ impl App {
         self.open_quick_add_for(None, false);
     }
 
+    pub(super) fn open_trial_effects(&mut self) {
+        let Some(tried) = self.session().and_then(Session::tried_preset) else { return };
+        self.open_quick_add_for(Some(tried.track), true);
+    }
+
     /// Opens the palette for `track` (or the track worked on when `None`) and the place. With
     /// `devices_only` it lists only what adds a device (the chain's + opens it that way), not
     /// samples or MIDI files.
@@ -313,16 +320,19 @@ impl App {
         let project = session.project();
         // Main takes effects as any track does (#1356's feedback): it plays no notes.
         let track = track.filter(|t| takes_quick_add(project, *t));
+        // The + after a trial chain and the preset bar's + Effect both extend it.
+        let trial = devices_only && session.tried_preset().is_some_and(|t| Some(t.track) == track);
         let pointer = if self.shown == View::Arrangement { self.arrangement.pointer_beat } else { None };
         let beat = pointer.unwrap_or_else(|| session.player().map_or(0.0, |p| p.monitor().start_beat())).max(0.0);
         self.quick_add = Some(QuickAdd {
             // What was typed before it was closed without adding (to select a track, say).
-            text: self.quick_add_kept.clone(),
+            text: if trial { String::new() } else { self.quick_add_kept.clone() },
             picked: 0,
             project: project_id,
             track,
             beat,
             devices_only,
+            trial,
             found: Vec::new(),
             searched: None,
             job: None,
@@ -362,7 +372,12 @@ impl App {
             }
             let text = palette.text.clone();
             let mut searches = Vec::new();
-            for category in self.quick_add_filter.categories(devices_only) {
+            let categories = if palette.trial {
+                vec![Category::Effects, Category::Presets]
+            } else {
+                self.quick_add_filter.categories(devices_only)
+            };
+            for category in categories {
                 match suhina_session::prepare_search(&mut self.projects, &text, category, None, &[], LIMIT) {
                     Ok(search) => searches.push(search),
                     Err(e) => self.status = Status::Error(e.message().to_owned()),
@@ -407,9 +422,13 @@ impl App {
     }
 
     /// Lists what can be added to the palette's track, the lit row back at the top.
-    fn quick_add_results(&mut self, found: Vec<Found>) {
+    fn quick_add_results(&mut self, mut found: Vec<Found>) {
         let notes = self.quick_add.as_ref().and_then(|p| self.quick_add_notes(p.track));
         let devices_only = self.quick_add.as_ref().is_some_and(|p| p.devices_only);
+        if self.quick_add.as_ref().is_some_and(|p| p.trial) {
+            let Some(session) = self.session() else { return };
+            found.retain(|f| session.trial_effect(&f.item));
+        }
         if let Some(palette) = self.quick_add.as_mut() {
             palette.found = found
                 .into_iter()
@@ -431,7 +450,12 @@ impl App {
             return;
         }
         let on_project = self.quick_add.as_ref().is_some_and(|p| self.projects.active() == Some(p.project));
-        if !on_project {
+        let trial = self.quick_add.as_ref().is_some_and(|p| p.trial);
+        let same_trial = self
+            .session()
+            .and_then(Session::tried_preset)
+            .is_some_and(|t| self.quick_add.as_ref().is_some_and(|p| p.track == Some(t.track)));
+        if !on_project || (trial && !same_trial) {
             self.close_quick_add();
             return;
         }
@@ -450,7 +474,9 @@ impl App {
                 Some(track) => format!("Track: {}", self.track_name(track)),
                 None => "New track".to_string(),
             };
-            if palette.devices_only {
+            if palette.trial {
+                format!("{target} · Add to trial chain")
+            } else if palette.devices_only {
                 format!("{target} · Add a device")
             } else {
                 let place = place_label(palette.beat, self.bar_beats());
@@ -466,13 +492,17 @@ impl App {
         let devices_only = palette.devices_only;
         // Only what the format buttons keep; the lit row counts among those.
         let listed: Vec<usize> =
-            (0..palette.found.len()).filter(|&i| filter.keeps(&palette.found[i], devices_only)).collect();
+            (0..palette.found.len()).filter(|&i| trial || filter.keeps(&palette.found[i], devices_only)).collect();
         palette.picked = floating_list::step(palette.picked, listed.len(), down, up);
         let rows: Vec<floating_list::Row> = listed
             .iter()
             .map(|&i| {
                 let found = &palette.found[i];
                 let mut shown = row(found);
+                if trial {
+                    shown.label = format!("Try {} in the chain", found.name);
+                    return shown;
+                }
                 shown.menu = matches!(
                     &found.item,
                     Item::File(path)
@@ -485,12 +515,15 @@ impl App {
             .collect();
         let searching = palette.job.is_some();
         let field_id = egui::Id::unique("quick-add-field");
-        if palette.focus {
+        // A quick click can press and release in the same frame. The press that
+        // opened the picker outside its bounds must not immediately dismiss it.
+        let opening = palette.focus;
+        if opening {
             ctx.memory_mut(|m| m.request_focus(field_id));
             palette.focus = false;
         }
-        let shows_formats = filter.shows_formats(devices_only);
-        let search_hint = search_hint(devices_only);
+        let shows_formats = !trial && filter.shows_formats(devices_only);
+        let search_hint = if trial { "Search built-in effects and effect presets" } else { search_hint(devices_only) };
         let text = &mut palette.text;
         let formats = &mut filter.formats;
         let hint = crate::kit::element::hint_ink();
@@ -519,6 +552,14 @@ impl App {
         };
         let kinds = &mut filter.kinds;
         let footer = |ui: &mut Ui| {
+            if trial {
+                ui.label(
+                    egui::RichText::new("Enter to try after the last device · Esc to cancel")
+                        .color(hint)
+                        .size(theme::TEXT_SMALL),
+                );
+                return;
+            }
             ui.separator();
             ui.horizontal(|ui| {
                 for kind in Kind::ALL {
@@ -594,6 +635,12 @@ impl App {
         let chosen = shown.clicked.or_else(|| enter.then_some(palette.picked).filter(|_| !rows.is_empty()));
         if let Some(place) = chosen.and_then(|place| listed.get(place).copied()) {
             let Some(palette) = self.quick_add.take() else { return };
+            if palette.trial {
+                if let Some(found) = palette.found.get(place) {
+                    self.append_trial_effect(&found.item);
+                }
+                return;
+            }
             // Adding is what clears the field for next time; a choice that cannot be added here
             // keeps it, so the search is there once a track is selected.
             self.quick_add_kept.clear();
@@ -603,14 +650,16 @@ impl App {
                 }
                 self.quick_add_choose(&found, palette.track, palette.beat);
             }
-        } else if clicked_outside {
+        } else if clicked_outside && !opening {
             self.close_quick_add();
         }
     }
 
     /// Closes the palette without adding, keeping what its field says for the next one.
     fn close_quick_add(&mut self) {
-        if let Some(palette) = self.quick_add.take() {
+        if let Some(palette) = self.quick_add.take()
+            && !palette.trial
+        {
             self.quick_add_kept = palette.text;
         }
     }

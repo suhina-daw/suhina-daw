@@ -10,19 +10,16 @@ const TRY: CommandKind = CommandKind::on(Target::Project, Effect::Change);
 pub(super) static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "preset.try",
-        label: "Play a preset on a track without changing the project, until preset.keep or preset.endTry; while one is tried, moves the trial to this preset",
+        label: "Try a sound without changing the project. Browse the last sound or append another effect until preset.keep or preset.endTry",
         params: &[
             DEVICE_TRACK,
             optional(
                 "device",
                 ParamType::DevicePath,
-                "the device to try it in when it is the preset's device; else the first such device on the track",
+                "explicitly target this device. Without a target, effects play at the end of the chain",
             ),
-            optional(
-                "append",
-                ParamType::Bool,
-                "try an audio effect at the end of the chain, even if it is already present",
-            ),
+            optional("append", ParamType::Bool, "extend the current trial with another audio effect on this track"),
+            optional("effect", ParamType::Text, "a built-in audio effect id to try with its default settings"),
             optional("preset", ParamType::Path(PathKind::File), "a .preset.suhina file"),
             optional("stock", ParamType::Text, "a preset that ships with Suhina, by its key"),
         ],
@@ -32,7 +29,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "preset.keep",
-        label: "Put the preset being tried on its track, as one undo step",
+        label: "Keep the entire trial chain as one undo step",
         params: &[],
         kind: TRY,
         run: crate::preset_trial::keep,
@@ -40,7 +37,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "preset.endTry",
-        label: "Stop trying a preset; the track sounds as it did before",
+        label: "Discard the entire trial chain and restore the original sound",
         params: &[],
         kind: TRY,
         run: crate::preset_trial::end,
@@ -48,7 +45,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "preset.tryState",
-        label: "Read which preset is being tried, on which track and device",
+        label: "Read the last sound, its track and device, and the number of sounds in the trial",
         params: &[],
         kind: CommandKind::READ,
         run: crate::preset_trial::state,

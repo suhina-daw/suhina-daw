@@ -2576,7 +2576,9 @@ impl Session {
         }
         // A preset being tried runs its file though the project does not have it.
         if let Some(trial) = &self.preset_trial {
-            for (_, device) in suhina_model::walk_devices(std::slice::from_ref(trial.device())) {
+            for (_, device) in
+                trial.devices().flat_map(|device| suhina_model::walk_devices(std::slice::from_ref(device)))
+            {
                 if let Some((path, id)) = crate::device_files::named_file(device) {
                     need.insert(path.to_string(), id.to_string());
                 }

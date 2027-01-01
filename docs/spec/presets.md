@@ -107,36 +107,30 @@ on three lines are scrolled to, as the faults of an export past the fourth are.
 
 ## Trying a preset
 
-**Try on *track*** plays the selected preset on the selected track while the song goes on. Turned
-off, the track sounds as before.
+**Try on *track*** plays the selected preset while the song goes on. The track can have a
+whole temporary chain. Its devices appear in the device panel, but saving and exporting the
+project still use the original sound.
 
-- The preset takes the place of the selected device when that is the same device, else of the first
-  such device on the track. A track without one plays an instrument in place of its instrument, an
-  effect after its last device and a MIDI effect after its last MIDI effect.
-- With an audio effect already in the chain, **Try new** auditions another copy at the
-  end, even for the same unchanged preset. Browsing effects keeps that position. **Keep**
-  adds it in one step and ends the trial notice. Stopping leaves the original chain alone.
-  Select either device in a chain such as EQ, Compressor, EQ to try a sound in that slot.
-- Up and Down in the list, and a click on another preset, move the trial to that preset.
-- The switch is not shown when the device the trial would use already holds the preset unchanged,
-  when no track is selected, or when the track cannot play the preset (an instrument on an audio
-  track, a frozen track).
-- A trial is only heard. The project does not change, so saving, undo and export have the old sound,
-  and nothing is dimmed or blocked. The device's panel shows the preset's values.
-- **An instrument or a MIDI effect heard before other devices** of the track, which has none for it
-  to play in, has no panel until it is kept: every device shown keeps the place it has in the
-  project.
-- **Changing a value of the tried device keeps it:** the trial ends, the preset is put on the track
-  and the value is changed, and Undo steps back over both, one at a time. A change that is refused,
-  or changes nothing, leaves the trial as it was, and so does folding the device's panel.
-- **Taking the tried device away** ends the trial and takes away the project's device in its place,
-  if it has one; undoing brings that one back.
-- **Keep** puts the preset on the track as one undo step. Selecting another track, closing the view
-  or removing the track ends the trial with the old sound.
-- One trial at a time in a project. It is not saved, and leaves nothing in the project's file.
-- For a command, a device's index is its place in the project, as `track.devices` gives it, also
-  while a tried instrument is heard before it. `preset.tryState` gives the tried device's
-  `device_id`, which names it always.
+- Audio effects always start at the end of the chain, even if a matching device is selected or
+  already uses the same preset. An instrument takes the place of the track's instrument.
+  A MIDI effect plays in the first matching slot or after the last MIDI effect.
+- **+ Effect** and the **+** at the end of the chain search built-in audio effects and their presets. A choice adds another device
+  after the last one in the trial. **Esc** closes the picker and keeps the trial playing.
+  The **+** beside an effect preset in the list adds it directly. For example, try an EQ preset,
+  choose Compressor with **+ Effect**, then press **+** beside another EQ preset.
+- Clicking a preset's name or moving with Up and Down changes the last sound being tried.
+  Earlier effects stay put. A refused choice leaves the last playable chain in place.
+- **Keep** puts the entire trial on the track as one undo step. **Discard**, leaving the track,
+  closing the preset view or removing the track ends the trial. Discarding creates no undo step.
+- Adjusting parameters or bypassing an added effect changes the trial sound. Removing the
+  effect takes it out of the trial. Folding a trial panel does not commit the chain.
+  A single preset tried in an existing slot without added effects still becomes part of the
+  project when an edit changes its sound. Undo reverses that edit and then the preset.
+- An instrument or MIDI effect inserted before existing devices is heard without shifting their
+  panels until **Keep**. Device indices in commands continue to refer to the project. A tried
+  device can also be addressed by its `device_id`.
+- A frozen track has no trial. An audio track cannot try an instrument. A project has at most
+  one active trial chain.
 
 ## Collections
 
@@ -179,10 +173,10 @@ off, the track sounds as before.
 | `device.savePreset` | `track`, `device`, `name`, `collect?`, `replace?` | saves the device as an own preset, which the device then holds; a name in use is refused unless `replace`, which keeps the details of the preset it replaces |
 | `device.updatePreset` | `track`, `device` | writes the device's sound into the own preset it holds and keeps the details |
 | `device.presetState` | `track`, `device` | the preset the device holds: its `preset` (a path) or `stock` (a key), `name`, `changed`, and whether it can be updated |
-| `preset.try` | `track`, `device?`, `append?`, `preset?`, `stock?` | plays a preset on a track without changing the project; again, moves the trial. `append` tries a new audio effect at the end instead of targeting a device |
-| `preset.keep` | | puts the tried preset on the track, as one undo step |
-| `preset.endTry` | | ends the trial with the old sound |
-| `preset.tryState` | | the trial, if there is one |
+| `preset.try` | `track`, `device?`, `append?`, `preset?`, `stock?`, `effect?` | try a preset file, stock preset or built-in audio effect by id. With `append: true`, extend the current trial on this track. Otherwise browse the last sound. Only an explicit matching `device` targets an existing audio effect |
+| `preset.keep` | | keep the whole trial in one undo step |
+| `preset.endTry` | | discard the whole trial |
+| `preset.tryState` | | the latest sound, its track and device, and the number of devices in the trial (`count`) |
 | `preset.editMany` | `presets`, `artist?`, `addTags?`, `removeTags?` | changes the artist and tags of own presets together |
 | `preset.rename` | `preset`, `name` | gives an own preset another name; its collections, pins, tags and the devices that hold it follow |
 | `preset.undo`, `preset.redo` | `preset?` (undo) | takes back, or makes again, the last change to details or collections |

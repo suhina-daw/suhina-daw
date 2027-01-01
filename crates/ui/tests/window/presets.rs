@@ -182,27 +182,36 @@ fn details(dir: &std::path::Path, name: &str) -> suhina_device_registry::PresetD
 fn a_preset_is_tried_from_the_list_and_the_old_sound_comes_back() {
     let (dir, mut h) = view("view-try");
     click(&mut h, "Browser Three");
-    assert!(h.query_by_label("Try on Drums").is_none(), "the device holds Three already");
+    assert!(h.query_by_label("Try on Drums").is_some(), "a second copy can use the same preset");
     click(&mut h, "Browser One");
     click(&mut h, "Try on Drums");
-    assert_eq!(gain_heard(&h), 1.0, "{:?}", h.state().status());
+    let id = suhina_engine::model::TrackId(drums(&h));
+    let gain = |h: &Harness<'static, App>| {
+        let session = h.state().session().unwrap();
+        let devices = session
+            .devices_with_trial(id)
+            .unwrap_or_else(|| session.project().channel_of_track(id).unwrap().devices.clone());
+        devices.last().unwrap().params.iter().rev().find(|p| p.id == "gain").unwrap().value
+    };
+    assert_eq!(gain(&h), 1.0, "{:?}", h.state().status());
+    assert_eq!(gain_heard(&h), 3.0);
     // The arrow keys move through the presets; Three is the next in the list.
     h.key_press(Key::ArrowDown);
     h.run();
-    assert_eq!(gain_heard(&h), 3.0);
-    click(&mut h, "Try on Drums");
-    assert_eq!(gain_heard(&h), 3.0, "the old sound");
+    assert_eq!(gain(&h), 3.0);
+    click(&mut h, "Discard the whole trial chain");
+    assert_eq!(gain(&h), 3.0, "the old sound");
     assert!(matches!(h.state().status(), Status::Hint(text) if text.contains("as before")));
     click(&mut h, "Browser Two");
     click(&mut h, "Try on Drums");
-    assert_eq!(gain_heard(&h), 2.0);
-    click(&mut h, "Keep the preset on the track");
+    assert_eq!(gain(&h), 2.0);
+    click(&mut h, "Keep the whole chain on the track");
     assert!(matches!(h.state().status(), Status::Done(text) if text.contains("Kept")), "{:?}", h.state().status());
     assert!(h.state().session().unwrap().tried_preset().is_none());
-    assert_eq!(gain_heard(&h), 2.0);
+    assert_eq!(gain(&h), 2.0);
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run();
-    assert_eq!(gain_heard(&h), 3.0, "one step back");
+    assert_eq!(gain(&h), 3.0, "one step back");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -224,7 +233,9 @@ fn several_presets_are_edited_together_and_undo_goes_back_in_turn() {
 
     // A tried preset that an edit keeps is a step of its own, before the edit's.
     pick(&mut h, "Browser One", Modifiers::NONE);
-    click(&mut h, "Try on Drums");
+    let track = drums(&h);
+    h.state_mut().run(&Action::new("preset.try", json!({"track": track,"preset":preset(&dir,"One"),"device":0})));
+    h.run();
     set_gain(&mut h, 8.0);
     let step = |h: &mut Harness<'static, App>, id: &'static str| {
         h.state_mut().run(&Action::new(id, json!({})));
@@ -576,7 +587,7 @@ fn a_preset_dragged_onto_a_collection_is_in_it_and_stays_in_its_folder() {
 fn trying_another_effect_keeps_the_first_and_follows_the_selection() {
     let (dir, mut h) = view("view-append");
     click(&mut h, "Browser Three");
-    click(&mut h, "Try new");
+    click(&mut h, "Try on Drums");
     let track = suhina_engine::model::TrackId(drums(&h));
     for (name, gain) in [("Three", 3.0), ("One", 1.0)] {
         if name == "One" {
@@ -589,16 +600,19 @@ fn trying_another_effect_keeps_the_first_and_follows_the_selection() {
         assert_eq!(devices[1].params.iter().rev().find(|p| p.id == "gain").unwrap().value, gain);
         assert_eq!(session.project().channel_of_track(track).unwrap().devices.len(), 1);
     }
-    click(&mut h, "Try on Drums");
+    click(&mut h, "Discard the whole trial chain");
     assert!(h.state().session().unwrap().tried_preset().is_none());
-    click(&mut h, "Try new");
-    click(&mut h, "Keep the preset on the track");
+    click(&mut h, "Try on Drums");
+    click(&mut h, "Keep the whole chain on the track");
     assert_eq!(h.state().session().unwrap().project().channel_of_track(track).unwrap().devices.len(), 2);
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run();
     assert_eq!(h.state().session().unwrap().project().channel_of_track(track).unwrap().devices.len(), 1);
     click(&mut h, "Try on Drums");
-    set_gain(&mut h, 0.5);
+    h.state_mut().run(&Action::new("device.setParam", json!({"track":track.0,"device":1,"param":"gain","value":0.5})));
+    h.run();
+    assert!(h.state().session().unwrap().tried_preset().is_some());
+    click(&mut h, "Discard the whole trial chain");
     assert!(h.state().session().unwrap().tried_preset().is_none());
     assert!(!matches!(h.state().status(),Status::Hint(text) if text.contains("Trying")));
     let _ = std::fs::remove_dir_all(&dir);
@@ -645,5 +659,58 @@ fn a_collection_groups_by_device_and_lends_its_author_only_to_its_rows() {
     click(&mut h, "Browser My presets");
     click(&mut h, "Browser One");
     assert!(h.query_by_label("Made: by Aino").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_effect_picker_extends_a_trial_without_intermediate_keeps() {
+    let (dir, mut h) = view("view-trial-chain");
+    let track = suhina_engine::model::TrackId(drums(&h));
+    let original = h.state().session().unwrap().project().channel_of_track(track).unwrap().devices.clone();
+    let steps = h.state().session().unwrap().undo_steps();
+    let add = |h: &mut Harness<'static, App>, name: &str| {
+        click(h, "Add an effect to the trial chain");
+        assert!(h.state().quick_add_open());
+        h.event(egui::Event::Text(name.into()));
+        h.run_steps(4);
+        click(h, &format!("Try {name} in the chain"));
+        assert!(!h.state().quick_add_open());
+    };
+    for keep in [false, true] {
+        click(&mut h, "Browser One");
+        click(&mut h, "Try on Drums");
+        click(&mut h, "Add a device to Drums");
+        assert!(h.query_by_label("Track: Drums · Add to trial chain").is_some());
+        h.key_press(Key::Escape);
+        h.run();
+        assert_eq!(h.state().session().unwrap().tried_preset().unwrap().count, 1);
+        add(&mut h, "Compressor");
+        if keep {
+            add(&mut h, "Telephone");
+        } else {
+            click(&mut h, "Add Two to the trial chain");
+            assert_eq!(h.state().session().unwrap().tried_preset().unwrap().name, "Two");
+            click(&mut h, "Browser Three");
+        }
+        let session = h.state().session().unwrap();
+        let heard = session.devices_with_trial(track).unwrap();
+        assert_eq!(heard.len(), 4);
+        assert_eq!(heard[..1], original);
+        assert_eq!(heard[2].name, "Compressor");
+        assert_eq!(session.tried_preset().unwrap().name, if keep { "Telephone" } else { "Three" });
+        assert_eq!(session.undo_steps(), steps);
+        assert_eq!(session.project().channel_of_track(track).unwrap().devices, original);
+        if keep {
+            click(&mut h, "Keep the whole chain on the track");
+            assert_eq!(h.state().session().unwrap().project().channel_of_track(track).unwrap().devices, heard);
+            h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+            h.run();
+        } else {
+            click(&mut h, "Discard the whole trial chain");
+        }
+        let session = h.state().session().unwrap();
+        assert!(session.tried_preset().is_none());
+        assert_eq!(session.project().channel_of_track(track).unwrap().devices, original);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -47,10 +47,8 @@ pub struct PresetTools {
     /// The track a preset would be tried on, by name; `None` where the selected preset cannot be
     /// tried or would change nothing.
     pub track: Option<String>,
-    /// A preset is being tried.
-    pub trying: bool,
-    /// Another copy of this effect can be tried at the end of the chain.
-    pub another: bool,
+    /// Number of devices in the temporary chain. Zero when no trial is active.
+    pub trying: usize,
 }
 
 /// What the view asks the window to do.
@@ -58,11 +56,15 @@ pub struct PresetTools {
 pub enum PresetAsk {
     /// Move the view into a window of its own, or back.
     Window,
-    /// Try the selected preset, or stop.
-    Try(bool),
-    /// Try a new audio effect after the last device.
-    TryNew,
-    /// Put the tried preset on the track.
+    /// Try the selected preset.
+    Try,
+    /// Pick another effect or effect preset to append to the trial.
+    AddEffect,
+    /// The + beside an effect preset adds it without first browsing over the last sound.
+    Append(suhina_library::Item),
+    /// Restore the track's original sound.
+    Discard,
+    /// Put the whole trial chain on the track.
     Keep,
     /// Take back the last change to the details of the preset with this key.
     UndoDetails(String),
@@ -401,42 +403,55 @@ pub(super) fn bar(
             }
         }
     }
-    // What is left of the row is the switch's, its track's name cut short to it.
     let left = area.left() + PAD;
-    let mut room = right - left;
-    if tools.another {
-        let words = "Try new";
-        let width = widgets::text_width(ui, words, theme::ui_font(theme::TEXT_SMALL)) + PAD * 2.0;
-        let hint = "Try another effect at the end of the chain";
-        if room >= width {
-            if chip_at(ui, painter, &mut right, area, (words, words), hint, false, width) {
-                out.presets.push(PresetAsk::TryNew);
-            }
-            room = right - left;
-        }
-    }
-    if tools.trying {
-        let width = widgets::text_width(ui, "Keep", theme::ui_font(theme::TEXT_SMALL)) + PAD * 2.0;
-        room -= width + 2.0;
-        let mut at = left + room.max(0.0) + width + 2.0;
-        if room > 0.0 && chip(ui, painter, &mut at, area, "Keep", "Keep the preset on the track", false) {
-            out.presets.push(PresetAsk::Keep);
-        }
-    }
-    if let Some(track) = &tools.track
+    let room = right - left;
+    if tools.trying > 0 {
+        let words = format!("Trying {} · {}", tools.trying, tools.track.as_deref().unwrap_or_default());
+        widgets::text_in(
+            painter,
+            Rect::from_min_max(Pos2::new(left, area.top()), Pos2::new(right, area.bottom())),
+            Align2::LEFT_CENTER,
+            &words,
+            theme::ui_font(theme::TEXT_SMALL),
+            inks().primary,
+        );
+    } else if let Some(track) = &tools.track
         && room > 40.0
     {
         let words = format!("Try on {track}");
         let width = (widgets::text_width(ui, &words, theme::ui_font(theme::TEXT_SMALL)) + PAD * 2.0).min(room);
         let mut at = left + width;
-        let hint = if tools.trying {
-            format!("Trying on {track}: turn off to hear the old sound again")
-        } else {
-            format!("Hear the selected preset on {track}; nothing in the project changes")
-        };
-        if chip_at(ui, painter, &mut at, area, (&words, &words), &hint, tools.trying, width) {
-            out.presets.push(PresetAsk::Try(!tools.trying));
+        let hint = format!("Try on {track}. Effects go after the last device");
+        if chip_at(ui, painter, &mut at, area, (&words, &words), &hint, false, width) {
+            out.presets.push(PresetAsk::Try);
         }
+    }
+}
+
+/// Keep all three actions visible even in the docked browser.
+pub(super) fn trial_bar(ui: &Ui, painter: &egui::Painter, area: Rect, out: &mut BrowserOut) {
+    let mut right = area.right() - PAD;
+    if chip(ui, painter, &mut right, area, "Keep", "Keep the whole chain on the track", true) {
+        out.presets.push(PresetAsk::Keep);
+    }
+    if chip(ui, painter, &mut right, area, "Discard", "Discard the whole trial chain", false) {
+        out.presets.push(PresetAsk::Discard);
+    }
+    let label = "+ Effect";
+    let width =
+        (widgets::text_width(ui, label, theme::ui_font(theme::TEXT_SMALL)) + PAD * 2.0).min(right - area.left() - PAD);
+    let mut at = area.left() + PAD + width;
+    if chip_at(
+        ui,
+        painter,
+        &mut at,
+        area,
+        (label, "Add an effect to the trial chain"),
+        "Try another effect or preset after the last one",
+        false,
+        width,
+    ) {
+        out.presets.push(PresetAsk::AddEffect);
     }
 }
 
