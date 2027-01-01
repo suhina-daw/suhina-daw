@@ -3,6 +3,7 @@
 
 use super::exports::RememberedExport;
 use super::*;
+use crate::settings::RENDER_THREAD_CHOICES;
 
 /// A project tab keeps its picked devices and its piano-roll selection; another project's tab
 /// must not inherit them through the window's shared state.
@@ -5692,4 +5693,41 @@ fn a_mapped_parameter_without_a_player_lets_the_window_rest() {
         "an idle window with a mapped parameter but no player settles: {:?}",
         harness.ctx.repaint_causes()
     );
+}
+
+#[test]
+fn startup_settings_set_the_process_render_pool_for_every_choice() {
+    // Keep the process-wide pool and the limited lanes apart from other UI tests.
+    const CHILD: &str = "SUHINA_TEST_STARTUP_RENDER_POOL";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "app::tests::startup_settings_set_the_process_render_pool_for_every_choice",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env_remove(suhina_engine::RENDER_THREADS_VAR)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let ctx = egui::Context::default();
+    let mut app = App::new();
+    let mut settings = Settings::default();
+    app.set_settings(&ctx, settings.clone());
+    assert_eq!(app.render_threads_applied, Some(1));
+    assert_eq!(suhina_engine::process_render_threads(), 1, "the fresh-install default is Off");
+    for choice in RENDER_THREAD_CHOICES {
+        settings.render_threads = choice;
+        let expected = suhina_engine::render_threads_for(choice as usize);
+        app.set_settings(&ctx, settings.clone());
+        assert_eq!(app.render_threads_applied, Some(choice));
+        assert_eq!(
+            suhina_engine::process_render_threads(),
+            expected,
+            "the startup setting {choice} applied its process render threads"
+        );
+    }
 }

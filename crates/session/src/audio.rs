@@ -614,8 +614,8 @@ static AUDIO_COMMANDS: &[CommandSpec<Projects>] = &[
     },
     CommandSpec {
         id: "audio.setRenderThreads",
-        label: "Choose how many threads render each block, the render thread included (ADR 0038): 1 renders on the render thread alone (the default), 0 lets Suhina choose from the processor's cores, 2 to 9 that many. Off by default until rendering on several threads is measured on every platform. The output in use opens again so the choice is heard at once; SUHINA_RENDER_THREADS, when set, wins over it",
-        params: &[param("threads", ParamType::Integer, "0 for automatic, 1 for the render thread alone, 2 to 9")],
+        label: "Choose how many threads render each block, the render thread included (ADR 0038): 1 renders on the render thread alone (the default), 0 chooses the processor's physical performance cores, 2 to 32 that many. Off by default until rendering on several threads is measured on every platform. The output in use opens again so the choice is heard at once; SUHINA_RENDER_THREADS, when set, wins over it",
+        params: &[param("threads", ParamType::Integer, "0 for automatic, 1 for the render thread alone, 2 to 32")],
         kind: CommandKind::on(crate::commands::Target::Audio, crate::commands::Effect::Change),
         run: set_render_threads,
         policy: Policy { agents: Agents::NotWhenAttached(Agents::SETTINGS), ..Policy::DEFAULT },
@@ -697,7 +697,7 @@ fn set_track_input(projects: &mut Projects, params: &Value) -> Result<Value, Com
 /// `audio.setRenderThreads`: the process's render pool from now on; the output in use opens
 /// again, so its renderer takes a lane of the new pool.
 fn set_render_threads(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {
-    let choice = Args::new(params).index("threads", "from 0 to 9")?;
+    let choice = Args::new(params).index("threads", "from 0 to 32")?;
     if choice > suhina_engine::MAX_RENDER_THREADS {
         return Err(format!("threads must be from 0 to {}", suhina_engine::MAX_RENDER_THREADS).into());
     }

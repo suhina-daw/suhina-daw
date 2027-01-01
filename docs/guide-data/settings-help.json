@@ -274,7 +274,7 @@
   "Audio/Advanced/render_threads": {
     "sourceFingerprint": "b2c13126804610d9a6f0f5e0554a559f7097c5777a00272f36a325d707e642ca",
     "summary": "Share the work of each block of sound between several processor threads.",
-    "description": "Suhina renders sound a few blocks ahead of the audio device on one real-time thread. With Render threads above Off, more threads help it: tracks whose devices do not depend on each other render at the same time, and the render thread adds their sound together in a fixed order, so the result is the same, sample for sample, as on one thread.\n\nIn this version only tracks without plug-ins are shared out; a track with a plug-in, and the Main track, still render on the render thread. A project with fewer than four tracks that can be shared renders on one thread whatever the setting says. Changing the setting opens the audio output again, which stops the sound for a moment. When the environment variable SUHINA_RENDER_THREADS is set, it wins over this setting. Settings › Audio › Status shows how many threads render and how many blocks came back late from a helper thread, with the track that was late most often.",
+    "description": "Suhina renders sound a few blocks ahead of the audio device on one real-time thread. With Render threads above Off, more threads help it: every device chain except Main renders beside the render thread, plug-in chains included. Chains whose devices do not depend on each other render at the same time, and the render thread adds their sound together in a fixed order, so the result is the same, sample for sample, as on one thread.\n\nA block with fewer than four chains to share renders on one thread whatever the setting says. Changing the setting opens the audio output again, which stops the sound for a moment. When the environment variable SUHINA_RENDER_THREADS is set, it wins over this setting. Settings › Audio › Status shows how many threads render and how many blocks came back late from a helper thread, with the track that was late most often.",
     "options": [
       {
         "name": "Off",
@@ -282,14 +282,14 @@
       },
       {
         "name": "Automatic",
-        "description": "Use as many threads as the processor offers, at most nine: the render thread and up to eight helpers."
+        "description": "Use the processor's physical performance cores, including the render thread: 16 on a 16-core, 32-thread processor. Where the system does not distinguish performance cores, use the physical cores, at most 32 threads."
       },
       {
-        "name": "2 / 4 / 8",
+        "name": "2 / 4 / 8 / 16 / 24 / 32",
         "description": "Render on that many threads, the render thread included. More threads only help when the project has as many tracks to share out."
       }
     ],
-    "whenToChange": "Try Automatic when a project with many tracks of built-in instruments and effects crackles or shows a high engine load while the processor has cores to spare. Go back to Off if sound breaks up more, and report the late blocks Status shows.",
+    "whenToChange": "Try Automatic when a project with many tracks and plug-in chains crackles or shows a high engine load while the processor has cores to spare. On a 16-core, 32-thread processor at a 512-frame buffer, 16 render threads cut measured device underruns about threefold against 8, while 32 brought them back near 8's rate. If Automatic does not help, try the manual counts in steps and keep the one that plays cleanly; go back to Off if sound breaks up more, and report the late blocks Status shows.",
     "references": [
       "crates/ui/src/settings/settings_rows.rs",
       "crates/ui/src/settings.rs",

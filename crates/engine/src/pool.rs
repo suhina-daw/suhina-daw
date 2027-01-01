@@ -53,8 +53,9 @@ use crate::chain::Chain;
 pub const RENDER_THREADS_VAR: &str = "SUHINA_RENDER_THREADS";
 
 /// The most threads a block is rendered on, the render thread included: the render thread and
-/// at most 8 workers (ADR 0038 › 1).
-pub const MAX_RENDER_THREADS: usize = 9;
+/// at most 31 workers. The measured range is 8 to 32 on 32 logical processors; 16 was best and
+/// 32 regressed, so this is a manual ceiling, not what Automatic chooses (#2061).
+pub const MAX_RENDER_THREADS: usize = 32;
 
 /// A block runs its chains on workers only when at least this many may go: below it, waking a
 /// worker costs more than it saves (ADR 0038 › 1; to be set by measurement).
@@ -96,12 +97,20 @@ pub fn render_threads_from_env() -> usize {
     render_threads_from(std::env::var(RENDER_THREADS_VAR).ok().as_deref())
 }
 
-/// The number of threads the automatic choice renders on: the threads the system offers
-/// (`available_parallelism`, logical cores), the render thread included, at most
-/// [`MAX_RENDER_THREADS`], so the workers are those less one, at most 8. ADR 0038 › 1 counts
-/// physical performance cores; telling them apart is #1522.
+/// The render threads Automatic chooses from the processor's topology: its physical performance
+/// cores where the system distinguishes them, all physical cores otherwise, the render thread
+/// included, at most [`MAX_RENDER_THREADS`]. The count falls back to logical processors only
+/// when the topology cannot be read. On a 16-core / 32-thread processor this is 16, not 32
+/// (#1522, #2061).
 pub fn automatic_render_threads() -> usize {
-    std::thread::available_parallelism().map_or(1, usize::from).clamp(1, MAX_RENDER_THREADS)
+    let cores = cpu_pin::topology().ok().map(|topology| topology.best_cores().len());
+    automatic_threads_from(cores, std::thread::available_parallelism().map_or(1, usize::from))
+}
+
+/// Automatic's choice from a reported performance-core count and the logical processor count,
+/// the latter the fallback when no core count was reported.
+fn automatic_threads_from(performance_cores: Option<usize>, logical_processors: usize) -> usize {
+    performance_cores.filter(|&cores| cores > 0).unwrap_or(logical_processors).clamp(1, MAX_RENDER_THREADS)
 }
 
 /// The threads a choice of the setting renders on, the render thread included: 0 is the
