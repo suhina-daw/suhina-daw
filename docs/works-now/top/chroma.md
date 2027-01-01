@@ -1,0 +1,1 @@
+- Chroma: a characterful, saturation-forward limiter with Loudness drive, Saturation and tilt Color, a 2.5 ms lookahead detector with Ceiling compliance, a grain-cloud Halo with a click-free Freeze latch, and a Residual dry/wet blend, with a theme-colored panel, live gain-reduction and ceiling meter and readouts ([spec](docs/spec/chroma.md)).

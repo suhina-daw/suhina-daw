@@ -5,7 +5,8 @@
 //! conversions, the pan law, parameter smoothing, attack/release followers, filters, crossovers,
 //! LFO waveforms and tempo sync, waveshapers, oversampling, delay lines and allpasses, and a
 //! band spectrum for panels, fixed-point FM sine operators and lookup tables, distinct
-//! linear ADSR and block-stepped time envelopes, damped modes and a mallet-struck bar.
+//! linear ADSR and block-stepped time envelopes, damped modes and a mallet-struck bar, a
+//! lookahead peak limiter and a grain cloud.
 //!
 //! Nothing here depends on the engine, the model or a device: every block is plain state plus a
 //! per-sample or per-block `process`, so it can be tested on its own and reused by any device.
@@ -19,7 +20,8 @@
 //! modes, an LFO clock locked to the song), waveshapers, a 2× oversampler (linear phase) and a
 //! low-latency one (IIR half-band), first-order filters and shelves, a state-variable filter with
 //! every second-order response, delay lines with linear and cubic interpolation and a Schroeder
-//! allpass, a trim delay that moves smoothly while running, a windowed-sinc polyphase resampler and
+//! allpass, a trim delay that moves smoothly while running, a shared lookahead peak limiter and
+//! grain cloud, a windowed-sinc polyphase resampler and
 //! IR convolution (uniform-partitioned, `fft-convolver`) with its `Ir`, and drum building blocks
 //! (a swept sine oscillator, deterministic noise, an inharmonic square bank and decay and burst
 //! envelopes). Real-time safe, panic-free on any input.
@@ -40,9 +42,11 @@ pub mod first_order;
 pub mod fm;
 pub mod follower;
 pub mod gain;
+pub mod grain_cloud;
 pub mod grain_hold;
 pub mod iir_oversample;
 pub mod lfo;
+pub mod lookahead;
 pub mod measurement;
 pub mod modal;
 pub mod multimode;
@@ -69,7 +73,9 @@ pub use delay::{Allpass, DelayLine};
 pub use emphasis::Emphasis;
 pub use first_order::{FirstOrder, FirstOrderCoefficients};
 pub use follower::AttackRelease;
+pub use grain_cloud::GrainCloud;
 pub use iir_oversample::{IirOversampler2x, IirOversampler4x};
+pub use lookahead::LookaheadLimiter;
 pub use multimode::{Circuit, Multimode, MultimodeSettings, Response};
 pub use oversample::{Oversampler2x, StereoOversampler2x};
 pub use resampler::{HALF_TAPS as RESAMPLER_HALF_TAPS, Resampler};
