@@ -313,6 +313,109 @@ fn a_manual_change_turns_a_lane_off_until_it_is_on_again() {
 }
 
 #[test]
+fn delay_setting_parameters_cannot_get_a_lane_when_adding_a_point() {
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": 1, "id": "bus-compressor" })).unwrap();
+    let refused = run(
+        &mut session,
+        "automation.addPoint",
+        json!({ "track": 1, "device": 0, "param": "oversample", "beat": 0, "value": 1 }),
+    );
+    assert!(refused.as_ref().is_err_and(|e| e.contains("cannot be automated")), "{refused:?}");
+    assert!(session.project().channels[0].devices[0].automation.is_empty());
+    let refused = run(
+        &mut session,
+        "automation.insertShape",
+        json!({ "track": 1, "device": 0, "param": "oversample", "start": 0, "end": 4, "shape": "ramp_up" }),
+    );
+    assert!(refused.as_ref().is_err_and(|e| e.contains("cannot be automated")), "{refused:?}");
+    assert!(session.project().channels[0].devices[0].automation.is_empty());
+
+    // The shared check covers the EQ's delay-setting parameters and passing audition too.
+    run(&mut session, "device.add", json!({ "track": 1, "id": "eq" })).unwrap();
+    for param in ["spectralWay", "spectralResolution", "audition"] {
+        let refused = run(
+            &mut session,
+            "automation.addPoint",
+            json!({ "track": 1, "device": 1, "param": param, "beat": 0, "value": 1 }),
+        );
+        assert!(refused.as_ref().is_err_and(|e| e.contains("cannot be automated")), "{param}: {refused:?}");
+    }
+    assert!(session.project().channels[0].devices[1].automation.is_empty());
+}
+
+#[test]
+fn existing_delay_parameter_lanes_can_be_disabled_and_removed() {
+    for (id, param) in [("bus-compressor", "oversample"), ("eq", "spectralWay")] {
+        let mut p = project();
+        let mut device = Device::new(id, DeviceKind::Builtin(id.into()));
+        let mut lane = AutomationLane::new(param);
+        lane.insert(AutomationPoint::new(0.0, 1.0));
+        lane.insert(AutomationPoint::new(4.0, 0.0));
+        device.automation.push(lane);
+        p.channels[0].devices.push(device);
+        let mut session = Session::new(p);
+        let location = json!({ "track": 1, "device": 0, "param": param });
+
+        let refused = run(
+            &mut session,
+            "automation.addPoint",
+            json!({ "track": 1, "device": 0, "param": param, "beat": 2, "value": 1 }),
+        );
+        assert!(refused.as_ref().is_err_and(|e| e.contains("cannot be automated")), "{id}: {refused:?}");
+        let refused = run(
+            &mut session,
+            "automation.movePoint",
+            json!({ "track": 1, "device": 0, "param": param, "point": 0, "beat": 1 }),
+        );
+        assert!(refused.as_ref().is_err_and(|e| e.contains("cannot be automated")), "{id}: {refused:?}");
+
+        let disabled = run(
+            &mut session,
+            "automation.setEnabled",
+            json!({ "track": 1, "device": 0, "param": param, "enabled": false }),
+        );
+        assert_eq!(disabled.unwrap()["enabled"], false, "{id}");
+        let refused = run(
+            &mut session,
+            "automation.setEnabled",
+            json!({ "track": 1, "device": 0, "param": param, "enabled": true }),
+        );
+        assert!(refused.as_ref().is_err_and(|e| e.contains("cannot be automated")), "{id}: {refused:?}");
+
+        let deleted =
+            run(&mut session, "automation.deletePoint", json!({ "track": 1, "device": 0, "param": param, "point": 0 }));
+        assert_eq!(deleted.unwrap()["points"], 1, "{id}");
+        let cleared = run(&mut session, "automation.clear", location);
+        assert_eq!(cleared.unwrap()["cleared"], 1, "{id}");
+        assert!(session.project().channels[0].devices[0].automation.is_empty(), "{id}");
+    }
+}
+
+#[test]
+fn device_set_automation_can_remove_but_not_write_a_refused_lane() {
+    for (id, param) in [("bus-compressor", "oversample"), ("eq", "spectralWay")] {
+        let mut p = project();
+        let mut device = Device::new(id, DeviceKind::Builtin(id.into()));
+        let mut lane = AutomationLane::new(param);
+        lane.insert(AutomationPoint::new(0.0, 1.0));
+        device.automation.push(lane);
+        p.channels[0].devices.push(device);
+        let mut session = Session::new(p);
+        let refused = run(
+            &mut session,
+            "device.setAutomation",
+            json!({ "track": 1, "device": 0, "param": param, "points": [0, 1] }),
+        );
+        assert!(refused.as_ref().is_err_and(|e| e.contains("cannot be automated")), "{id}: {refused:?}");
+        let removed =
+            run(&mut session, "device.setAutomation", json!({ "track": 1, "device": 0, "param": param, "points": [] }));
+        assert_eq!(removed.unwrap()["points"], 0, "{id}");
+        assert!(session.project().channels[0].devices[0].automation.is_empty(), "{id}");
+    }
+}
+
+#[test]
 fn device_set_automation_takes_built_in_devices() {
     let mut session = Session::new(project());
     run(&mut session, "device.add", json!({ "track": 1, "id": "utility" })).unwrap();

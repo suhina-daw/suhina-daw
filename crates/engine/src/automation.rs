@@ -678,13 +678,15 @@ impl DeviceLanes {
         }
         for lane in lanes {
             let Some(param) = info.param_index(&lane.param) else { continue };
+            let Some(parameter) = info.params.get(param) else { continue };
+            if !parameter.automatable {
+                continue;
+            }
             if self.lanes.len() >= MAX_DEVICE_LANES || self.lanes.iter().any(|l| l.slot == slot && l.param == param) {
                 continue;
             }
-            let stepped =
-                info.params.get(param).is_some_and(|p| matches!(p.kind, ParamKind::Toggle | ParamKind::Choice(_)));
-            let Some(info) = info.params.get(param) else { continue };
-            if let Some(envelope) = Envelope::new(lane, frames_per_beat, stepped, Position::Param(info.shape())) {
+            let stepped = matches!(parameter.kind, ParamKind::Toggle | ParamKind::Choice(_));
+            if let Some(envelope) = Envelope::new(lane, frames_per_beat, stepped, Position::Param(parameter.shape())) {
                 self.lanes.push(DeviceLane { slot, param, envelope, last: f64::NAN, delay: 0, next: None });
             }
         }

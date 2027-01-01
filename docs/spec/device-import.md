@@ -80,7 +80,7 @@ comes in as it (otherwise as a placeholder):
 | Overdrive | overdrive | own, oversampled | DSP done; import planned |
 | Compressor | compressor: stereo-linked, soft knee, side-chain high-pass, dry/wet | own | DSP done; import planned |
 | Drum Buss | drum enhancer ([spec](drum-enhancer.md)) | own, no oversampling | DSP done; import done |
-| Glue Compressor | bus compressor | own, Airwindows (MIT) for reference | planned |
+| Glue Compressor | bus compressor ([spec](bus-compressor.md)) | own | DSP done; import done; external side-chain routing is warned and ignored |
 | Limiter | limiter: brickwall, 1.5 ms lookahead | own | DSP done; import planned |
 | Multiband Dynamics | multiband: three bands, above and below stages ([spec](multiband.md)) | own crossovers and level followers | done; side-chain planned |
 | Delay | delay ([spec](delay.md)) | own delay lines | DSP done; import done |

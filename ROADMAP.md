@@ -36,8 +36,7 @@ The gaps that matter most, in the order [ADR 0016](docs/decisions/0016-scope.md)
    the cue output works.
 5. **Arrangement editing:** the loop brace ([#98](https://github.com/suhina-daw/suhina-daw/issues/98)),
    locators ([#99](https://github.com/suhina-daw/suhina-daw/issues/99)).
-6. **EQ and filter**, then bus compressor and a modulation delay (see the devices below; the delay
-   and reverb are done).
+6. **EQ and filter**, then a modulation delay (the bus compressor, delay and reverb are done).
 
 Finishing what is in flight (M3's commands, M6's automation and editors, M7, M8's installers and
 detail area) goes alongside this list, not after it.
@@ -66,8 +65,8 @@ its copyright notices kept and credited in [`ATTRIBUTION.md`](ATTRIBUTION.md).
   most used ones. Which stored device lands in which Suhina device, and how each mapping is learnt
   and tested: [`docs/spec/device-import.md`](docs/spec/device-import.md). The sampler and drum kit
   as import targets: [#101](https://github.com/suhina-daw/suhina-daw/issues/101).
-- **Order:** EQ and filter first, then bus compressor and the modulation delay (the delay and
-  reverb are done, and multiband dynamics); saturation and the sampler later
+- **Order:** EQ and filter first, then the modulation delay (the bus compressor, delay, reverb
+  and multiband dynamics are done); saturation and the sampler later
   ([ADR 0016](docs/decisions/0016-scope.md)).
 
 ### The devices
@@ -84,7 +83,7 @@ exists in `devices/`, passes its tests and runs in track chains.
 | vinyl distortion | own, oversampled | done |
 | overdrive | own, oversampled | done |
 | compressor: stereo-linked, soft knee, side-chain high-pass, dry/wet | own | done |
-| bus compressor | own, Airwindows (MIT) for reference | planned |
+| bus compressor: stereo-linked, stepped Ratio/Attack/Release with Auto, Range, soft clip, Dry/Wet, side-chain key and EQ, 2× oversampling ([spec](docs/spec/bus-compressor.md)) | own | done |
 | limiter: brickwall, 1.5 ms lookahead | own | done |
 | NAM Amp Modeler: a `.nam` capture through the pure-Rust `nam-rs` inference (MIT), with trims, its own EQ, HQ for the A2 width dial, a trim delay | nam-rs (MIT) | done |
 | NAM Cab Loader: a `.wav` impulse response through uniform-partitioned FFT convolution, with a phase invert, a high pass, tone cuts, a trim delay and a volume | fft-convolver (MIT) under `dsp` | done |

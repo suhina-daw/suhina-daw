@@ -6383,6 +6383,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "suhina-device-bus-compressor"
+version = "0.0.1"
+dependencies = [
+ "suhina-device-api",
+ "suhina-device-sdk",
+ "suhina-dsp",
+]
+
+[[package]]
 name = "suhina-device-cello"
 version = "0.0.1"
 dependencies = [
@@ -6546,6 +6555,7 @@ dependencies = [
  "serde_json",
  "suhina-device-api",
  "suhina-device-auto-pan",
+ "suhina-device-bus-compressor",
  "suhina-device-cello",
  "suhina-device-compressor",
  "suhina-device-delay",

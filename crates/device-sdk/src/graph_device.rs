@@ -92,6 +92,7 @@ fn param(p: &Parameter) -> ParamInfo {
         max: p.max,
         default: p.default,
         unit: unit(&p.unit),
+        automatable: true,
     }
 }
 
