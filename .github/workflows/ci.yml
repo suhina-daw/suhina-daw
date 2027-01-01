@@ -267,8 +267,7 @@ jobs:
         run: |
           rustc --test third_party/cpal/src/host/asio/callback_cycle.rs -o callback-cycle-tests.exe
           ./callback-cycle-tests.exe
-      # The 32-bit plug-in host, the bridge for 32-bit Windows plug-ins: it builds without ARA
-      # (ara_off.rs), which the steps above never compile.
+      # The 32-bit plug-in host builds without ARA (ara_off.rs) or the native host's Faust compiler.
       - name: 32-bit plug-in host
         if: runner.os == 'Windows'
         run: |
@@ -311,8 +310,10 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev xvfb
       - uses: ./.github/actions/rust
-      # The partitions build the same thing, so they share one cache, which the first saves on
-      # main (the other two would only race it to the same key).
+      # Only the first partition saves the shared native test build. Keep the optional
+      # export build and the Windows i686 target off the runner that writes this cache.
+      # Keep the existing path set: changing it also changes GitHub's cache version,
+      # so even the fallback restore would miss every existing dependency build.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && matrix.partition == 1 }}
@@ -360,24 +361,30 @@ jobs:
         run: cargo nextest run --workspace -E "package(suhina-engine)" --profile ci --partition "slice:${{ matrix.partition }}/3"
         env:
           SUHINA_RENDER_THREADS: "4"
-      # nextest does not run documentation tests; the first partition runs them with cargo.
+      # Give each extra build its own partition. nextest does not run documentation tests.
       - name: Documentation tests
         if: matrix.partition == 1
         run: cargo test --workspace --doc
       # The 64-bit side driving the 32-bit host (crates/plugin-host/tests/bridge.rs): the test
       # plug-ins of every format, audio, events and state across the two bitnesses.
       - name: 32-bit plug-in host driven from the 64-bit side
-        if: runner.os == 'Windows' && matrix.partition == 1
+        if: runner.os == 'Windows' && matrix.partition == 3
         shell: bash
         run: |
           rustup target add i686-pc-windows-msvc
+          deps=$(cargo tree --locked -p suhina-plugin-host --target i686-pc-windows-msvc --edges normal,build --prefix none)
+          if grep -q '^faust v' <<< "$deps"; then
+            echo "::error::The 32-bit plug-in bridge should not build the Faust compiler."
+            exit 1
+          fi
           host=$(python scripts/bridge_host.py | tail -n 1)
-          SUHINA_TEST_BRIDGE_HOST="$host" cargo nextest run --workspace -E "binary(bridge)" --profile ci
+          # Select the test target before Cargo builds. A nextest filter alone rebuilds the UI too.
+          SUHINA_TEST_BRIDGE_HOST="$host" cargo nextest run --workspace --test bridge --profile ci
       - name: Native device export runtime
-        if: matrix.partition == 1
-        run: cargo test -p suhina-plugin-host --lib --features device-exports
+        if: matrix.partition == 2
+        run: cargo nextest run --workspace --lib --features suhina-plugin-host/device-exports -E "package(=suhina-plugin-host)" --profile ci
       - name: Native CLAP and VST3 artifacts through the sandbox host
-        if: matrix.partition == 1
+        if: matrix.partition == 2
         run: python scripts/device_exports.py test
       # A change to how the built-in themes look is flagged for the reviewer, not failed: the
       # recordings are written on the default branch after the merge (docs-generated.yml), so a pull
@@ -483,33 +490,43 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Not part of `ci`: a macOS failure is reported but does not block merging. One runner: the
-  # tests are not split here.
+  # macOS stays advisory. Split the tests in two, with clippy and docs on one runner
+  # and the device exports and their official validator on the other.
   check-macos:
-    name: clippy and tests (macos-latest)
+    name: tests (macos-latest, ${{ matrix.partition }}/2)
     needs: changes
     if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/rust
-      # Only main saves, as in the jobs above.
+      # Both partitions restore the same cache, including clippy's dependencies.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
+          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && matrix.partition == 1 }}
       - name: Install cargo-nextest
         run: scripts/install_nextest.sh
       # The corpus tests need Live Sets that are not in the repository, so the `corpus` feature
       # stays off here.
       - run: cargo clippy --workspace --all-targets --features suhina-engine/render-path-prototype -- -D warnings
-      - run: cargo nextest run --workspace --profile "$PROFILE"
+        if: matrix.partition == 1
+      - run: cargo nextest run --workspace --profile "$PROFILE" --partition "slice:${{ matrix.partition }}/2"
         env:
           PROFILE: ${{ github.event_name == 'pull_request' && needs.changes.outputs.pack != 'true' && 'ci-pr' || 'ci' }}
       - run: cargo test --workspace --doc
+        if: matrix.partition == 1
       - run: cargo clippy -p suhina-plugin-host --lib --tests --features device-exports -- -D warnings
-      - run: cargo test -p suhina-plugin-host --lib --features device-exports
+        if: matrix.partition == 1
+      - run: cargo nextest run --workspace --lib --features suhina-plugin-host/device-exports -E "package(=suhina-plugin-host)" --profile ci
+        if: matrix.partition == 2
       - run: python3 scripts/device_exports.py test
+        if: matrix.partition == 2
       - name: Build pinned official VST3 validator (external MIT test tool)
+        if: matrix.partition == 2
         run: |
           git init "$RUNNER_TEMP/suhina-vst3-sdk"
           git -C "$RUNNER_TEMP/suhina-vst3-sdk" remote add origin https://github.com/steinbergmedia/vst3sdk.git
@@ -519,6 +536,7 @@ jobs:
           cmake -S "$RUNNER_TEMP/suhina-vst3-sdk" -B "$RUNNER_TEMP/suhina-vst3-validator" -DCMAKE_BUILD_TYPE=Release -DSMTG_ENABLE_VST3_PLUGIN_EXAMPLES=OFF -DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=OFF -DSMTG_ENABLE_VSTGUI_SUPPORT=OFF -DSMTG_CODE_SIGN_IDENTITY_MAC=-
           cmake --build "$RUNNER_TEMP/suhina-vst3-validator" --target validator --config Release --parallel 3
       - name: Validate packaged VST3 with the official macOS loader and tests
+        if: matrix.partition == 2
         run: |
           python3 - <<'PY'
           import os

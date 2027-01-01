@@ -447,8 +447,10 @@ rust-cache saves only when the cache's key changes (`Cargo.lock`, the toolchain)
 builds is not part of the key. When a job comes to build less, a new `prefix-key` is what makes
 `main` save a smaller cache: `check` has `v1-rust` since the tests moved to `test` and its old
 cache, which still held the test build, took 1.1 to 1.3 GB a system of the 10 GB. A cache nothing
-restores any more is the first GitHub evicts. `gh cache list --sort last_accessed_at` shows what
-the 10 GB holds.
+restores any more is the first GitHub evicts. Changing which paths are cached also changes
+GitHub's cache version and prevents even a partial match. The test jobs keep the same paths
+and limit what the first partition builds before it saves the cache. `gh cache list --sort
+last_accessed_at` shows what the 10 GB holds.
 
 The test build follows the same rule: its `cache` job builds the test build's binaries on every
 push to `main` that changes them, only to save the cache, and pull requests' test builds restore it
@@ -476,17 +478,21 @@ the slowest Windows partition went from 13½ to 19½ minutes.
 
 **How CI runs the tests.** `ci.yml`'s `test` job runs the workspace's tests with
 [cargo-nextest](https://nexte.st), split into three partitions on Linux and three on Windows, six
-runners at once; `check` runs clippy, the documentation and the vendored code's tests beside them,
-and macOS runs everything on one runner. `cargo test` ran the test binaries one after another
+runners at once. `check` runs clippy, the documentation and the vendored code's tests beside them.
+macOS runs two partitions. The first runs clippy and doc tests and saves the shared cache
+on the default branch. The second runs the device exports and the official VST3 validator.
+Both macOS results remain advisory. `cargo test` ran the test binaries one after another
 (about 140 of them, 5,000 tests): the run took 11 minutes on Windows and 19 on Linux of a 16 and
 22 minute step, much of it waiting for three binaries, the window tests
 (`crates/ui/tests/main.rs`), the theme renders (`apps/theme-render/tests/main.rs`) and the packs
 (`crates/device-registry/tests/pack.rs`), while the runner's other cores had nothing to do.
 nextest runs every test in a process of its own and the tests of every binary side by side, and
-`--partition slice:N/3` gives each runner every third test in order, so each runner gets a third of
-each binary. Each partition compiles the tests itself from `main`'s cache, which the first
-partition saves; the doc tests, which nextest does not run, run in the first partition with
-`cargo test --doc`, and the engine's tests again on four render threads
+`--partition slice:N/3` gives each runner every third test in order (every second on macOS with
+`slice:N/2`). On Linux and Windows each partition builds from the default branch's cache, which the first
+partition saves. That partition also runs `cargo test --doc`, since nextest skips doc tests.
+The second runs the native device export tests and the third drives the 32-bit host on Windows.
+This keeps both extra builds out of the cache that every runner downloads.
+The engine's tests on four render threads
 (`SUHINA_RENDER_THREADS=4`, ADR 0038 › 16) are split between the partitions the same way. They are
 picked from the workspace build with `-E "package(suhina-engine)"`, not built with `-p`: cargo
 resolves the dependencies' features for the one package then, and compiled a share of them again.

@@ -839,7 +839,9 @@ same protocol over the same shared memory, whose words are fixed-width (`u32` at
   again and settled so. The 32-bit programs' folders are no longer standard folders then, so
   the plug-ins found only there leave the list (a folder added by hand stays). A project that
   uses a 32-bit plug-in loads it as missing.
-- **What it leaves out.** ARA: its bindings are generated for 64-bit processors and check
+- **What it leaves out.** Only VST2, VST3 and CLAP files can select the bridge. Faust
+  source runs in the native host, so the Windows x86 host omits the Faust compiler and
+  its Cranelift backend. The bridge also omits ARA. Its bindings target 64-bit processors and check
   their layout as they compile, so the 32-bit host builds `ara_off.rs` in place of `ara.rs`,
   which binds no document. States read and write the same in both hosts
   (`suhina_plugins::protocol::wrap_ara_state`). An editor embedded in Suhina's window gets the window's handle, which

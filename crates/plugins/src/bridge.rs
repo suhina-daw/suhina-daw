@@ -134,6 +134,10 @@ mod tests {
         let expected =
             if cfg!(windows) && Arch::this_program() == Some(Arch::X86_64) { host_beside(&host) } else { host.clone() };
         assert_eq!(host_for_spec(&host, &spec), expected);
+        // Even a file with a 32-bit header cannot send a Faust request to the bridge.
+        let faust = format!("faust:{}", old.display());
+        assert_eq!(spec_file(&faust), None);
+        assert_eq!(host_for_spec(&host, &faust), host);
         // A 64-bit file stays with the host.
         pe[0x84..0x86].copy_from_slice(&0x8664_u16.to_le_bytes());
         std::fs::write(&old, &pe).unwrap();

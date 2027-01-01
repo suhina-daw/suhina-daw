@@ -73,6 +73,7 @@ mod au3;
 mod audio;
 mod clap;
 mod denormals;
+#[cfg(not(all(windows, target_arch = "x86")))]
 mod faust;
 mod hosted;
 mod param_notes;
@@ -391,6 +392,7 @@ fn start(
         }
         return vst2::host::Vst2Plugin::load(plugin, instance, served, sample_rate).map(|p| Box::new(p) as Loaded);
     }
+    #[cfg(not(all(windows, target_arch = "x86")))]
     if plugin.starts_with("faust:") {
         if ara.is_some() {
             return Err("only a VST3 plug-in can be bound to an ARA document".into());
