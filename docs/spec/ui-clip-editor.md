@@ -1375,8 +1375,10 @@ Add and Replace give each note points every 1/32 of a cycle (at most every 1/256
 curve's limit; values outside the target's range are held at its ends.
 
 **A kept LFO** (Keep) is drawn in its note's curve, and on a selected note, with MPE on, as a bar
-just above the curve over the stretch it covers (in a lane, at the lane's top), or just below it
-(at the lane's bottom) while its amount is negative, named `LFO`. Each Apply in Keep adds one;
+just above the wave and the curve's points over the stretch it covers (in a lane, at the lane's
+top), or just below them (at the lane's bottom) while its amount is negative, named `LFO`. Where
+a point is still on the bar's middle (a lane, a bar at the grid's edge), the knob is beside the
+point. Each Apply in Keep adds one;
 bars on one side whose stretches overlap stand in rows of their own, the later further out:
 
 - **A click on the bar** picks it and opens its own panel beside the note (right of it where there is room, else left of it),
@@ -1637,14 +1639,16 @@ the last, the one under the pointer and the selected ones.
   own pitch, no pressure, the middle of slide), so the change starts from the note.
 - A **click on a point** removes that point alone, also when the points left are all at the
   neutral value; the curve goes with its last point.
-- **Dragging a point** moves it. Dragged past a neighbour, the neighbour goes. **Shift** keeps
+- **Dragging a point** moves it. Dragged past a neighbour, on either side, the neighbour goes; dragged
+  back before the button is released, the neighbour is there again. **Shift** keeps
   the drag to the axis it first moved along, and a vertical drag with Shift moves a tenth as far,
   for fine values. A point taken up or down off a flat stretch (the point before it has its value)
   gets a hold point a grid step before it at the value it had, so the bend is local and a grid step
   long, not a slope from the point before; **Alt** (points free of the grid) leaves the hold out. Of
   points close together a press takes the one nearest it, and a point on the grid's left edge
   is the point's, not the keys'.
-- **A drag on a line** starts on the visible line, including an arc already shaped. It curves
+- **A drag on a line** starts on the visible line, including an arc already shaped and the wave of
+  a kept LFO (and, for pitch, the dashed middle it swings around). It curves
   the segment as an automation segment's does: up bulges it toward
   higher values, down toward lower ones. **Alt and a double-click on a line** makes it straight
   again. A flat segment does not curve.

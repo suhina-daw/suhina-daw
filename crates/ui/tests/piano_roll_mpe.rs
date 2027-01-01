@@ -457,3 +457,133 @@ fn a_shaped_pitch_line_can_be_dragged_again_on_its_visible_arc() {
     let pitch = curve(&h, ExpressionKind::Pitch);
     assert!(pitch[0].curve < 0.6, "dragging the arc should reduce curvature: {pitch:?}");
 }
+
+/// Lets the app draw pitch bends as lines.
+fn draw_lines(h: &mut Harness<'static, App>) {
+    let settings = suhina_ui::settings::Settings { bent_notes: false, ..h.state().settings().clone() };
+    let ctx = h.ctx.clone();
+    h.state_mut().set_settings(&ctx, settings);
+    h.run();
+}
+
+/// Note A with `curve` as its `kind` curve, keeping a sine of `amount` and `period` beats on it over
+/// its two beats, and note B as in [`bent_app`].
+fn waving_app(kind: ExpressionKind, curve: &[(f64, f64)], amount: f64, period: f64) -> Harness<'static, App> {
+    let points: Vec<_> = curve.iter().map(|(offset, value)| ExpressionPoint::new(*offset, *value)).collect();
+    let lfo = suhina_engine::model::Lfo {
+        wave: suhina_engine::model::LfoWave::Sine,
+        shape: 0.0,
+        period,
+        shift: 0.0,
+        amount,
+        base: 0.0,
+        attack: 0.0,
+        decay: 0.0,
+        seed: 1,
+    };
+    let mut expression = NoteExpression {
+        lfos: vec![suhina_engine::model::NoteLfo::new(kind, (0.0, 2.0), lfo)],
+        ..NoteExpression::default()
+    };
+    match kind {
+        ExpressionKind::Pitch => expression.pitch = points,
+        ExpressionKind::Pressure => expression.pressure = points,
+        ExpressionKind::Timbre => expression.timbre = points,
+    }
+    let mut a = Note::new(0.0, 2.0, 60, 0.8);
+    a.expression = Some(Shared::new(expression));
+    mpe_app_with(vec![a, Note::new(0.5, 1.0, 62, 0.8)])
+}
+
+/// The height `semitones` above note A's key in the grid.
+fn pitch_height(h: &Harness<'static, App>, semitones: f64) -> f32 {
+    rect(h, &format!("Note {} at beat 0", key_name(60))).center().y - row_b(h).height() * semitones as f32
+}
+
+#[test]
+fn a_point_dragged_back_past_its_neighbors_replaces_them() {
+    let pitch =
+        |points: &[(f64, f64)]| -> Vec<_> { points.iter().map(|(o, v)| ExpressionPoint::new(*o, *v)).collect() };
+    let app = |points: &[(f64, f64)]| {
+        let mut a = Note::new(0.0, 2.0, 60, 0.8);
+        a.expression = Some(Shared::new(NoteExpression { pitch: pitch(points), ..NoteExpression::default() }));
+        mpe_app_with(vec![a, Note::new(0.5, 1.0, 62, 0.8)])
+    };
+    // Past the point before it, and past the first one to the note's start.
+    let three = [(0.0, 0.0), (1.0, 1.0), (1.5, 2.0)];
+    for (to, left) in [(0.5, &[(0.0, 0.0), (0.5, 2.0)][..]), (0.0, &[(0.0, 2.0)][..])] {
+        let mut h = app(&three);
+        let y = pitch_height(&h, 2.0);
+        let (from, to) = (pos2(beat_x(&h, 1.5), y), pos2(beat_x(&h, to), y));
+        drag(&mut h, from, to);
+        assert_eq!(curve(&h, ExpressionKind::Pitch), pitch(left));
+    }
+    // Brought back before the button is let go, it leaves them as they were.
+    let mut h = app(&three);
+    let y = pitch_height(&h, 2.0);
+    let (from, past) = (pos2(beat_x(&h, 1.5), y), pos2(beat_x(&h, 0.5), y));
+    h.hover_at(from);
+    h.step();
+    button(&mut h, from, true);
+    for to in [past, past, from] {
+        h.hover_at(to);
+        h.step();
+    }
+    button(&mut h, from, false);
+    h.run();
+    assert_eq!(curve(&h, ExpressionKind::Pitch), pitch(&three));
+}
+
+#[test]
+fn a_kept_lfos_wave_is_dragged_where_it_is_drawn() {
+    // Half a cycle over the note: at beat 0.5 the wave is 2.1 semitones over the curve's one.
+    let mut h = waving_app(ExpressionKind::Pitch, &[(0.0, 0.0), (1.0, 2.0)], 3.0, 4.0);
+    draw_lines(&mut h);
+    let swing = 3.0 * (std::f64::consts::TAU / 8.0).sin();
+    let on_wave = pos2(beat_x(&h, 0.5), pitch_height(&h, 1.0 + swing));
+    drag(&mut h, on_wave, on_wave - vec2(0.0, 30.0));
+    let pitch = curve(&h, ExpressionKind::Pitch);
+    assert_eq!(pitch.len(), 2);
+    assert!(pitch[0].curve > 0.2, "the drag on the wave curved the bend: {pitch:?}");
+    // The dashed middle it swings around is the curve itself, and is dragged as before.
+    let mut h = waving_app(ExpressionKind::Pitch, &[(0.0, 0.0), (1.0, 2.0)], 3.0, 4.0);
+    draw_lines(&mut h);
+    let on_middle = pos2(beat_x(&h, 0.5), pitch_height(&h, 1.0));
+    drag(&mut h, on_middle, on_middle - vec2(0.0, 30.0));
+    assert!(curve(&h, ExpressionKind::Pitch)[0].curve > 0.2);
+}
+
+#[test]
+fn in_a_lane_a_kept_lfos_wave_is_dragged_and_the_curve_it_hides_is_not() {
+    let app = || waving_app(ExpressionKind::Pressure, &[(0.0, 0.2), (1.0, 0.4)], 0.5, 4.0);
+    let swing = 0.5 * (std::f64::consts::TAU / 8.0).sin() as f32;
+    for (value, moves) in [(0.3 + swing, true), (0.3, false)] {
+        let mut h = app();
+        let lane = rect(&h, "Pressure lane");
+        let at = pos2(beat_x(&h, 0.5), lane.bottom() - 2.0 - (lane.height() - 4.0) * value);
+        drag(&mut h, at, at - vec2(0.0, 20.0));
+        let pressure = curve(&h, ExpressionKind::Pressure);
+        assert_eq!(pressure.len(), 2);
+        assert_eq!(pressure[0].curve > 0.1, moves, "pressed at {value}: {pressure:?}");
+    }
+}
+
+#[test]
+fn a_kept_lfos_knob_is_dragged_where_a_point_is_over_its_middle() {
+    // The wave swings down where the curve's middle point is, so the point is over the wave, in
+    // the bar's place; in the lane the point is at the top, where the bar is.
+    for (kind, top, amount) in [(ExpressionKind::Pitch, 4.2, 2.0), (ExpressionKind::Pressure, 0.95, 0.2)] {
+        let mut h = waving_app(kind, &[(0.0, 0.0), (1.0, top), (2.0, 0.0)], amount, 4.0 / 3.0);
+        let before = curve(&h, kind);
+        let lane = rect(&h, "Pressure lane");
+        let y = match kind {
+            ExpressionKind::Pitch => pitch_height(&h, top),
+            _ => lane.bottom() - 2.0 - (lane.height() - 4.0) * top as f32,
+        };
+        let (knob, point) = (rect(&h, "LFO depth"), pos2(beat_x(&h, 1.0), y));
+        assert!(!knob.contains(point), "{kind:?}: the knob {knob:?} is under the point at {point:?}");
+        drag(&mut h, knob.center(), knob.center() - vec2(0.0, 24.0));
+        assert!(kept(&h).lfo.amount > amount, "{kind:?}: the drag set the depth: {:?}", kept(&h).lfo);
+        assert_eq!(curve(&h, kind), before, "{kind:?}: and moved no point");
+    }
+}
