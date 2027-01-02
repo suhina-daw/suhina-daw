@@ -355,6 +355,23 @@ P="corpus/devices/100-base Project"
 git diff --no-index "$P/110-utility-default.als.xml" "$P/111-utility-gain-minus12.als.xml"
 ```
 
+### Lion calibration set
+
+Keep the authored Live 12.4.7 set as `corpus/devices/lion/roar.als` locally. Run just this
+check with `cargo test -p suhina-als --features corpus --test corpus lion`. The set has
+55 Roar devices on eight audio tracks. Each chain holds successive edits, read left to right.
+
+| Track | What to check |
+|---|---|
+| `knobs` | 21 devices, starting with the baseline, then Drive, tone, Color and changes on stages 3, 2 and 1 |
+| `routing` | Seven modes in order, then both Blend endpoints in the last mode |
+| `steps` | Five stage 3 shaper sweeps, each with a different Trim (0, +24, +12, −12, −24 dB) |
+| `8-Audio`, `9-Audio`, `10-Audio` | One sweep each of stage 3 filter type, feedback time mode and synced rate |
+| `11-Audio` | 15 devices varying the feedback loop, output gain, compressor and mix |
+| `12-Audio` | Two devices in Note mode, a long pitch ramp and a sequence of adjacent notes |
+
+This checks [Lion's import](lion.md#import). There is no reference bounce.
+
 ## Series 7: automation
 
 Teaches the importer how Live stores automation: arrangement envelopes on the mixer, on device

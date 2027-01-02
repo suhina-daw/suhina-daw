@@ -2745,6 +2745,23 @@ fn utility_shift_drag_can_set_a_value_right_beside_the_default() {
 }
 
 #[test]
+fn lion_feedback_note_shows_the_full_six_octave_range() {
+    let graph = device_graph("lion");
+    let mut note = graph.parameters.iter().find(|p| p.id == "feedbackNote").unwrap().clone();
+    assert_eq!((note.min, note.max), (12.0, 84.0));
+    for canvas in [graph.canvas.as_ref().unwrap(), graph.expanded.as_ref().unwrap()] {
+        let control = canvas.controls.iter().find(|c| c.id == note.id).unwrap();
+        let drawings = control.drawings_with_palette(&widget_palette());
+        assert!(matches!(shown_format(control, &drawings, &graph.parameters), ShownFormat::Format(TextFormat::Key)));
+    }
+    for (key, name) in [(note.min, "C-1"), (53.0, "F2"), (note.max, "C5")] {
+        note.value = key;
+        assert_eq!(key_text(key), name);
+        assert_eq!(spoken_value(&note), format!("{}: {name}", note.name));
+    }
+}
+
+#[test]
 fn lion_controls_stop_at_their_defaults_and_dry_wet_reaches_both_ends() {
     let graph = device_graph("lion");
     let expanded = graph.expanded.as_ref().expect("Lion expanded panel");

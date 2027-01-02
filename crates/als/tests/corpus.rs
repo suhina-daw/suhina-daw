@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 
 use suhina_als::{Import, read_file};
-use suhina_model::LaneData;
+use suhina_model::{Device, DeviceKind, LaneData};
 
 fn open(name: &str) -> Import {
     let path: PathBuf =
@@ -140,25 +140,25 @@ fn audio_clip_file_and_default_warp() {
     assert_eq!(audio.file, "../loopwerk-demo.wav");
     assert_eq!(audio.sample_rate, Some(48_000));
     assert_eq!(audio.duration_seconds, Some(4.0));
-    assert!(audio.warped);
-    let markers: Vec<(f64, f64)> = audio.warp_markers.iter().map(|m| (m.time, m.audio_time)).collect();
+    assert!(clip.audio.warped);
+    let markers: Vec<(f64, f64)> = clip.audio.warp_markers.iter().map(|m| (m.time, m.audio_time)).collect();
     assert_eq!(markers, [(0.0, 0.0), (8.0, 4.0), (8.03125, 4.015625)]);
     assert_eq!(clip.loop_range.map(|r| r.end), Some(8.0));
 }
 
 #[test]
 fn unwarped_audio_loop_is_converted_from_seconds() {
-    let (_, audio) = audio_clip(&open("31-audio-warp-off").project, false);
-    assert!(!audio.warped);
+    let (clip, _) = audio_clip(&open("31-audio-warp-off").project, false);
+    assert!(!clip.audio.warped);
 }
 
 #[test]
 fn moved_warp_marker_and_transpose() {
-    let (_, audio) = audio_clip(&open("32-audio-warp-marker").project, false);
-    assert!(audio.warp_markers.iter().any(|m| m.time == 1.125 && (m.audio_time - 0.500_146).abs() < 1e-6));
-    let (_, audio) = audio_clip(&open("34-audio-transpose").project, false);
-    assert_eq!(audio.transpose, 3.0);
-    assert_eq!(audio.gain, 1.0);
+    let (clip, _) = audio_clip(&open("32-audio-warp-marker").project, false);
+    assert!(clip.audio.warp_markers.iter().any(|m| m.time == 1.125 && (m.audio_time - 0.500_146).abs() < 1e-6));
+    let (clip, _) = audio_clip(&open("34-audio-transpose").project, false);
+    assert_eq!(clip.audio.transpose, 3.0);
+    assert_eq!(clip.audio.gain, 1.0);
 }
 
 #[test]
@@ -175,23 +175,23 @@ fn devices(name: &str, track: &str) -> Vec<suhina_model::Device> {
 
 #[test]
 fn live_devices_become_placeholders_or_their_suhina_device() {
-    use suhina_model::DeviceKind;
-    let foreign = |id: &str| DeviceKind::Foreign { format: "als".into(), id: id.into() };
     let sampler = DeviceKind::Builtin("sampler".into());
-    // Simpler, empty in these files, becomes Suhina's sampler; EQ Eight stays a placeholder.
+    // Simpler, empty in these files, becomes Suhina's sampler.
     let d = devices("40-midi-track-instrument", "1-Simpler");
-    assert_eq!(d.iter().map(|d| d.kind.clone()).collect::<Vec<_>>(), [sampler.clone()]);
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].kind, sampler);
     let d = devices("42-device-param", "1-Simpler");
     // The EQ Eight after it comes in as Suhina's EQ (docs/spec/eq.md › Import).
     let eq = DeviceKind::Builtin("eq".into());
-    assert_eq!(d.iter().map(|d| d.kind.clone()).collect::<Vec<_>>(), [sampler, eq]);
+    assert_eq!(d.len(), 2);
+    assert_eq!(d[0].kind, sampler);
+    assert_eq!(d[1].kind, eq);
     assert!(d[1].enabled);
     assert!(!devices("43-device-off", "1-Simpler")[1].enabled);
 }
 
 #[test]
 fn plugins_keep_id_and_state() {
-    use suhina_model::DeviceKind;
     let d = devices("44-plugin-add-sylenth1-vst3", "1-Sylenth1");
     let names: Vec<&str> = d.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(names, ["Sylenth1", "EQ", "ShaperBox 3", "ShaperBox 3"]);
@@ -321,4 +321,112 @@ fn utility_series_maps_onto_the_suhina_utility() {
     assert_eq!(param(&utility("133-utility-dc"), "dcFilter"), 1.0);
     assert_eq!(param(&utility("134-utility-mute"), "mute"), 1.0);
     assert_eq!(param(&utility("135-utility-bassmono-listen"), "bassMonoListen"), 1.0);
+}
+
+/// One edited control per device in chain order. The stored float limits differ slightly
+/// from the values shown in Hz and dB.
+fn lion_edits(devices: &[Device], expected: &[(&str, f64)]) {
+    assert_eq!(devices.len(), expected.len());
+    for (i, (device, &(id, value))) in devices.iter().zip(expected).enumerate() {
+        let actual = param(device, id);
+        assert!((actual - value).abs() < 0.001, "device {}, {id}: {actual} vs {value}", i + 1);
+    }
+}
+
+fn lion_sweep(device: &Device, id: &str, values: &[f64]) {
+    let [lane] = device.automation.as_slice() else { panic!("expected one lane for {id}") };
+    assert_eq!(lane.param, id);
+    assert!(lane.enabled);
+    assert_eq!(lane.points.iter().map(|p| p.value).collect::<Vec<_>>(), values, "{id}");
+}
+
+/// Live 12.4.7 calibration chains (docs/spec/lion.md, Import).
+#[test]
+fn lion_imports_the_roar_calibration_set() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/devices/lion/roar.als");
+    let import = read_file(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+    let chain = |track: &str, count: usize| {
+        let channel = import.project.channels.iter().find(|c| c.name == track).unwrap();
+        assert_eq!(channel.devices.len(), count, "{track}");
+        for device in &channel.devices {
+            assert_eq!(device.kind, DeviceKind::Builtin("lion".into()));
+            assert!(device.enabled);
+        }
+        channel.devices.as_slice()
+    };
+
+    let knobs = chain("knobs", 21);
+    lion_edits(
+        knobs,
+        &[
+            ("drive", 0.0),
+            ("drive", -24.0),
+            ("drive", 24.0),
+            ("toneAmount", -1.0),
+            ("toneAmount", 1.0),
+            ("toneFrequency", 80.0),
+            ("toneFrequency", 2000.0),
+            ("stage3ShaperAmount", 0.5),
+            ("stage3ShaperAmount", 0.75),
+            ("stage3ShaperBias", -1.0),
+            ("stage3ShaperBias", 1.0),
+            ("stage3FilterFrequency", 20.0),
+            ("stage3FilterPre", 1.0),
+            ("stage2FilterFrequency", 20.0),
+            ("stage2ShaperBias", 1.0),
+            ("stage2ShaperBias", -1.0),
+            ("stage2ShaperAmount", 1.0),
+            ("stage1FilterFrequency", 20.0),
+            ("stage1ShaperBias", 1.0),
+            ("stage1ShaperBias", -1.0),
+            ("stage1ShaperAmount", 1.0),
+        ],
+    );
+    assert_eq!(param(&knobs[4], "color"), 1.0);
+
+    let routing = chain("routing", 9);
+    for (mode, device) in routing[..7].iter().enumerate() {
+        assert_eq!(param(device, "routing"), mode as f64);
+    }
+    lion_edits(&routing[7..], &[("blend", 1.0), ("blend", 0.0)]);
+
+    let steps = chain("steps", 5);
+    lion_edits(steps, &[0.0, 24.0, 12.0, -12.0, -24.0].map(|db| ("stage3ShaperLevel", db)));
+    for device in steps {
+        lion_sweep(device, "stage3ShaperType", &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 11.0]);
+    }
+    lion_sweep(&chain("8-Audio", 1)[0], "stage3FilterType", &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 8.0]);
+    lion_sweep(&chain("9-Audio", 1)[0], "feedbackTimeMode", &[0.0, 1.0, 2.0, 3.0, 4.0]);
+    let synced = &chain("10-Audio", 1)[0];
+    assert_eq!(param(synced, "feedbackSynced"), 0.0);
+    lion_sweep(synced, "feedbackSynced", &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 7.0]);
+
+    lion_edits(
+        chain("11-Audio", 15),
+        &[
+            ("feedbackTimeMode", 2.0),
+            ("feedbackAmount", 1.0),
+            ("feedbackInvert", 1.0),
+            ("feedbackGate", 0.0),
+            ("feedbackFrequency", 50.0),
+            ("feedbackFrequency", 18_000.0),
+            ("feedbackWidth", 0.5),
+            ("feedbackWidth", 9.0),
+            ("output", -48.0),
+            ("output", 12.0),
+            ("compAmount", 0.0),
+            ("compAmount", 1.0),
+            ("mix", 0.0),
+            ("mix", 1.0),
+            ("mix", 1.0),
+        ],
+    );
+
+    let notes = chain("12-Audio", 2);
+    lion_edits(notes, &[("feedbackTimeMode", 4.0), ("feedbackTimeMode", 4.0)]);
+    lion_sweep(&notes[0], "feedbackNote", &[12.0, 12.0, 84.0]);
+    lion_sweep(&notes[1], "feedbackNote", &[12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 17.0]);
+    assert_eq!(notes[0].automation[0].points[2].beat, 1.0);
+    assert_eq!(notes[1].automation[0].points[0].beat, 2.0);
 }

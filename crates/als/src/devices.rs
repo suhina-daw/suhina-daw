@@ -737,13 +737,24 @@ impl<'a, 'input> RoarIndex<'a, 'input> {
         PROBE.with(Cell::get).into_iter().flatten().find(|(id, _)| *id == manual).map(|(_, stored)| stored)
     }
 
+    fn probed_number(&self, element: Node<'a, 'input>) -> Option<f64> {
+        match self.probed_element(element)? {
+            Stored::Number(v) => Some(v),
+            Stored::Flag(on) => Some(toggle(on)),
+        }
+    }
+
     fn manual_at(&self, names: &[&str]) -> Option<f64> {
         let element = self.element(names)?;
-        match self.probed_element(element) {
-            Some(Stored::Number(v)) => Some(v),
-            Some(Stored::Flag(on)) => Some(toggle(on)),
-            None => number(element, &["Manual"]),
-        }
+        self.probed_number(element).or_else(|| number(element, &["Manual"]))
+    }
+
+    /// Round the knob only. A point between integers keeps its position on the ramp
+    /// until playback (docs/spec/automation.md, Lanes and points).
+    fn integer(&self, name: &str, min: f64, max: f64) -> Option<f64> {
+        let element = self.node(name)?;
+        let value = self.probed_number(element).or_else(|| number(element, &["Manual"]).map(f64::round))?;
+        Some(value.clamp(min, max))
     }
 
     fn manual(&self, name: &str) -> Option<f64> {
@@ -835,7 +846,7 @@ fn lion_indexed(index: &RoarIndex, warn: &mut dyn FnMut(String)) -> Vec<DevicePa
         "feedbackSynced",
         shifted_value(index.manual("Feedback_FeedbackSyncedRate"), 7.0, 8, "Roar feedback synced rate", warn),
     );
-    p.set("feedbackNote", index.manual("Feedback_FeedbackNote").map(|v| v.round().clamp(12.0, 84.0)));
+    p.set("feedbackNote", index.integer("Feedback_FeedbackNote", 12.0, 84.0));
     p.set("feedbackFrequency", index.manual("Feedback_FeedbackFrequency").map(|v| v.clamp(50.0, 18_000.0)));
     p.set("feedbackWidth", index.manual("Feedback_FeedbackBandwidth").map(|v| v.clamp(0.5, 9.0)));
     p.set("feedbackInvert", index.manual_flag("Feedback_FeedbackInvert").map(toggle));
@@ -861,7 +872,7 @@ fn lion_indexed(index: &RoarIndex, warn: &mut dyn FnMut(String)) -> Vec<DevicePa
         p.set(&id("RateMode"), stepped_value(index.manual(&name("RateMode")), 5, "Roar LFO rate mode", warn));
         p.set(&id("Rate"), index.manual(&name("Rate")).map(|v| v.clamp(0.01, 10.0)));
         p.set(&id("Synced"), shifted_value(index.manual(&name("SyncedRate")), 6.0, 10, "Roar LFO synced rate", warn));
-        p.set(&id("Sixteenth"), index.manual(&name("Sixteenth")).map(|v| v.round().clamp(1.0, 64.0)));
+        p.set(&id("Sixteenth"), index.integer(&name("Sixteenth"), 1.0, 64.0));
         p.set(&id("Wave"), stepped_value(index.manual(&name("Waveform")), 5, "Roar LFO waveform", warn));
         p.set(&id("Morph"), index.manual(&name("Morph")).map(|v| v.clamp(-1.0, 1.0)));
         p.set(&id("Smooth"), index.manual(&name("SmoothingAmount")).map(|v| v.clamp(0.0, 1.0)));
@@ -893,7 +904,7 @@ fn lion_indexed(index: &RoarIndex, warn: &mut dyn FnMut(String)) -> Vec<DevicePa
         "noiseSynced",
         shifted_value(index.manual("ModulationSources_Noise_SyncedRate"), 6.0, 10, "Roar noise synced rate", warn),
     );
-    p.set("noiseSixteenth", index.manual("ModulationSources_Noise_Sixteenth").map(|v| v.round().clamp(1.0, 64.0)));
+    p.set("noiseSixteenth", index.integer("ModulationSources_Noise_Sixteenth", 1.0, 64.0));
     p.set("noiseType", stepped_value(index.manual("ModulationSources_Noise_Type"), 4, "Roar noise type", warn));
     p.set("noiseSmooth", index.manual("ModulationSources_Noise_SmoothingAmount").map(|v| v.clamp(0.0, 1.0)));
 

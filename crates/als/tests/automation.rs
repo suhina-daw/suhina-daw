@@ -147,6 +147,57 @@ fn roar_becomes_lion_with_its_values_and_lanes() {
     assert_eq!(points(lane(&device.automation, "blend")), [(0.0, 0.75), (8.0, 0.25)]);
 }
 
+/// The calibration set stores enums and a signed float division on different instances.
+#[test]
+fn roar_matches_sweeps_by_target_and_shifts_only_the_synced_rate() {
+    let devices = format!(
+        r#"<Roar Id="0">{}{}</Roar><Roar Id="1">{}{}{}</Roar>"#,
+        param("Stage3_Shaper_Type", "0", 101),
+        param("Stage3_Filter_Type", "0", 102),
+        param("Feedback_FeedbackTimeMode", "1", 103),
+        param("Feedback_FeedbackSyncedRate", "-4", 104),
+        param("Feedback_FeedbackNote", "33", 105),
+    );
+    let envelopes = [
+        envelope(105, &[float("0", "12"), float("1", "53"), float("2", "84")].concat()),
+        envelope(104, &[float("0", "-7"), float("1", "-4"), float("2", "0")].concat()),
+        envelope(103, &[choice("0", "0"), choice("2", "4")].concat()),
+        envelope(102, &[choice("0", "0"), choice("2", "8")].concat()),
+        envelope(101, &[choice("0", "0"), choice("2", "11")].concat()),
+    ]
+    .concat();
+    let (project, warnings) = import(&set(&devices, &envelopes, ""));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let devices = &channel(&project, "Audio").devices;
+    let first = &devices[0].automation;
+    let second = &devices[1].automation;
+    assert_eq!(points(lane(first, "stage3ShaperType")), [(0.0, 0.0), (2.0, 11.0)]);
+    assert_eq!(points(lane(first, "stage3FilterType")), [(0.0, 0.0), (2.0, 8.0)]);
+    assert_eq!(points(lane(second, "feedbackTimeMode")), [(0.0, 0.0), (2.0, 4.0)]);
+    assert_eq!(points(lane(second, "feedbackSynced")), [(0.0, 0.0), (1.0, 3.0), (2.0, 7.0)]);
+    assert_eq!(points(lane(second, "feedbackNote")), [(0.0, 12.0), (1.0, 53.0), (2.0, 84.0)]);
+}
+
+/// A split on a pitch ramp can sit between notes. Only the manual knob rounds on import.
+#[test]
+fn roar_keeps_fractional_lane_points_on_integer_controls() {
+    let controls = [
+        ("Feedback_FeedbackNote", "feedbackNote", 12.0, 84.0),
+        ("ModulationSources_Lfo1_Sixteenth", "lfo1Sixteenth", 1.0, 64.0),
+        ("ModulationSources_Lfo2_Sixteenth", "lfo2Sixteenth", 1.0, 64.0),
+        ("ModulationSources_Noise_Sixteenth", "noiseSixteenth", 1.0, 64.0),
+    ];
+    for (element, id, min, max) in controls {
+        let roar = format!(r#"<Roar Id="0">{}</Roar>"#, param(element, "24.75", 9001));
+        let events = [float("0", "0"), float("1", "24.75"), float("2", "100")].concat();
+        let (project, warnings) = import(&set(&roar, &envelope(9001, &events), ""));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let device = &channel(&project, "Audio").devices[0];
+        assert!(device.params.iter().any(|p| p.id == id && p.value == 25.0), "{id}");
+        assert_eq!(points(lane(&device.automation, id)), [(0.0, min), (1.0, 24.75), (2.0, max)], "{id}");
+    }
+}
+
 /// Roar's nested AudioSideChain controls map to Lion's sidechain parameters and lanes.
 #[test]
 fn roar_sidechain_gain_and_mix_import_with_their_lanes() {
