@@ -241,9 +241,8 @@ control, border, display and device-series color tokens. Shaper and filter curve
 
 ## Import
 
-Live's Roar (`Roar`) maps to `lion`. Automatable elements are read through `manual` /
-`manual_flag` / `step`, so their automation lanes are converted too; plain elements are noted
-below:
+Live's Roar (`Roar`) maps to `lion`. Automatable elements store a `Manual` value and an
+`AutomationTarget` for their lane. Plain elements store `Value` directly.
 
 | Live element | Lion parameter / conversion |
 |---|---|
@@ -261,6 +260,21 @@ below:
 | `GlobalModulationAmount`, `ModulationSources_LfoN_*`, `ModulationSources_Envelope_*`, `ModulationSources_Noise_*` | direct; synced rates −6..3 → index `round(v + 6)` in 0..9; `Envelope_Threshold` 0..1 maps to `40·log10(v)` dB (−inf → −70 dB); `Envelope_Amount` linear gain to dB clamped to 0–36 dB (zero or less → 0 dB) |
 | `HiQuality` (plain flag) | `hiQuality` |
 | `ModulationMatrix_<Target>_<Source>` (plain value, nonzero) | `mod<Target><Source>`, clamped −1..1; `ModulationMatrix_Blend_*` cell signs are turned around with Blend |
+
+The [calibration set](als-corpus.md#lion-calibration-set) saved in Live 12.4.7 has all seven
+routing values. It sweeps stage 3's shaper (0..11), its filter (0..8) and the feedback time
+mode (0..4) with `EnumEvent`s. The synced feedback rate uses `FloatEvent`s from −7 to 0
+even though Lion takes a choice. The two Feedback Note lanes also use `FloatEvent`s.
+One goes from 12 to 84 in a single rising segment, the other visits 12 through 17 on
+successive points. In Note mode, keep the MIDI numbers as stored. With middle C at C3,
+12 is C−1, 53 is F2 and 84 is C5. The first and last are the limits, six octaves apart.
+The device's user name is free text and has no bearing on the range.
+The set establishes the stored indices but does not label each choice or measure its sound.
+
+For Lion's whole-number controls (Feedback Note and the three Sixteenths controls), round
+the manual value and keep the lane's points in range with any fractional part intact.
+This follows [whole-number automation](automation.md#lanes-and-points), so splitting a ramp
+at a fractional value leaves the same ramp. The calibration set itself has integral points.
 
 `AudioSideChain/OnOff` on produces a warning and is not mapped (its DryWet and RoutedInput Volume
 still map to `sidechainMix` and `sidechainGain`); `Feedback_FeedbackNoteSource` nonzero warns that
@@ -382,7 +396,8 @@ and the keyed sidechain's fallback to internal detection. `devices/lion/src/gold
 renders the six golden scenarios (defaults, Single Soft Sine, filter Morph, feedback, modulation
 and live parameter changes) and the twenty stock presets against `devices/lion/tests/golden/`. The
 crate's conformance is also run by `crates/device-registry`. Import tests are in
-`crates/als/src/devices_tests.rs`.
+`crates/als/src/devices_tests.rs`, `crates/als/tests/automation.rs` and the optional
+`crates/als/tests/corpus.rs`.
 
 ## Cost
 
