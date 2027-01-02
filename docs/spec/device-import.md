@@ -3,7 +3,7 @@ description: How a device stored in a Live Set is brought into Suhina: the three
 read_when: device import, importing devices, importing MIDI effects, device mapping, placeholder device, Operator, Live device to Suhina device, which device imports into what, golden renders of imported sets
 type: spec
 status: current
-last_verified: 2027-01-01
+last_verified: 2027-01-02
 covers:
   - crates/als/src/devices.rs
 ---
@@ -88,7 +88,7 @@ comes in as it (otherwise as a placeholder):
 | Reverb | reverb ([spec](reverb.md)) | own | DSP done; import done |
 | Hybrid Reverb | convolution and algorithmic reverb | own convolution, the reverb | planned |
 | Saturator | saturator ([spec](saturator.md)) | own, oversampled | DSP done; import done |
-| Roar | multi-stage saturation | own, oversampled | planned |
+| Roar | lion ([spec](lion.md)): multi-stage saturation with routings, twelve shapers, nine filters, feedback, modulation matrix, compressor and output; imports the input drive/tone/color section, stages, feedback, modulation sources and matrix cells, sidechain gain and mix, and compressor/output, warning for side-chain on/off routing and MIDI feedback pitch | own; optional 4× shaper oversampling | DSP done; import done |
 | EQ Eight | EQ ([spec](eq.md)) | own (`dsp` state-variable filters) | DSP done; import done: curve A on bands 1–8 and curve B on 9–16 with the placements its mode gives, a cut as a Low or High Cut with its 12 or 48 dB/octave Slope, the global gain, Scale and Adaptive Q ([`eq.md`](eq.md) › Import, › Projects saved with two curves, › Projects saved before the cut slopes); oversampling is not taken |
 | Auto Filter | filter | own (`dsp` filters) | planned |
 | Operator | FM synth | MSFA (Apache-2.0) via Dexed | DSP done ([spec](fm-synth.md)): time envelopes, waveforms, filter and shaper, LFO, matrix, its algorithms; import planned, waits for authored sets |

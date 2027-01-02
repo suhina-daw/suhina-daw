@@ -3,7 +3,7 @@ description: Key inputs - a device whose detector reads another channel's signal
 read_when: sidechain, key input, key source, tap point, pre FX, post FX, post fader, routing, aux input, aux output, multi-out, multiple outputs, bus, audio port, region version, protocol version, VST2 bus, device input
 type: spec
 status: draft
-last_verified: 2027-01-01
+last_verified: 2027-01-02
 covers:
   - crates/model/src/lib.rs
   - crates/engine/src/chain.rs
@@ -30,7 +30,7 @@ covers:
   (sidechain) and plug-ins with more than one output (multi-timbral). How other formats store a key is
   observed from files we authored (*Import and export*).
 - **Status:** a key read from a channel is built (*As built* below): the model, the file, the engine, the
-  compressor, plug-ins' first auxiliary input, the commands, the panel and the FLP import. Keys from and into a
+  compressor, EQ and Lion, plug-ins' first auxiliary input, the commands, the panel and the FLP import. Keys from and into a
   device group's branch, auxiliary outputs, `.sd` keys and the `.als` and Studio One imports are not. Where the
   build chose differently from the plan below, *As built* says so and is what holds.
 
@@ -51,9 +51,12 @@ refine.
 - **Its own track.** A key from the reader's own channel is allowed at `PreFx` (the track's signal before its
   devices, as a detector with its own filter reads it); after its devices it is a loop and refused.
 - **Replace, not refuse.** `device.setKey` on a device that has a key replaces it, in one undo step.
-- **Which devices read one.** The built-in `compressor`, `bus-compressor` and `eq` (`KEYED_BUILTINS`,
-  `crates/session/src/devices.rs`), and every plug-in (`reads_a_key`). A plug-in that has no
-  auxiliary input ignores the key.
+- **Which devices read one.** The built-ins `compressor`, `bus-compressor`, `eq` and `lion`
+  (`KEYED_BUILTINS`, `crates/session/src/devices.rs`), and every plug-in (`reads_a_key`). A
+  plug-in that has no auxiliary input ignores the key. Lion also has an External Sidechain switch
+  (`sidechainOn`): choosing or enabling a key turns it on as a manual edit (updating the last
+  stored entry and turning off an enabled lane for it), and while it is off the envelope follower
+  reads Lion's own input.
 - **device-api.** `Device::process_keyed(context, key, buffer)`, defaulting to `process`, instead of an
   `Inputs` value: one key is all a built-in reads today, and the default keeps every other device unchanged.
 - **Plug-ins.** No region table and no protocol change: a plug-in is launched with a 4-channel link, the sound
@@ -313,9 +316,9 @@ groups land).
 
 | Command | Kind | Params | What it does |
 |---|---|---|---|
-| `device.setKey` | edit | `track`; `device`; `source` (a track, or `"none"`); `tap` (`preFx`, `postFx` or `postFader`, optional, default `postFx`); `gain` (dB, -150 to +24, optional, default 0); `port` (text, optional, default `"key"`) | Makes the device read the track's signal, replacing a key it had. Refused for a device that reads no key, for a device inside a device group, for a track without a mixer channel and when the edge would close a loop (the reader's own track is a loop after its devices). `"none"` is `device.clearKey`. One undo step. |
+| `device.setKey` | edit | `track`; `device`; `source` (a track, or `"none"`); `tap` (`preFx`, `postFx` or `postFader`, optional, default `postFx`); `gain` (dB, -150 to +24, optional, default 0); `port` (text, optional, default `"key"`) | Makes the device read the track's signal, replacing a key it had. Refused for a device that reads no key, for a device inside a device group, for a track without a mixer channel and when the edge would close a loop (the reader's own track is a loop after its devices). For a built-in with its own external-sidechain switch (`sidechainOn`), turning it on follows a manual edit (the last stored entry, an enabled lane turned off, and `"automation": "off"` in the answer when a lane was turned off). `"none"` is `device.clearKey`. One undo step. |
 | `device.clearKey` | edit | `track`; `device` | Removes the key. One undo step. |
-| `device.setKeyEnabled` | edit | `track`; `device`; `enabled` (bool) | Switches the key off (the device hears its own input) or on again, keeping its source, tap and gain. Refused for a device that reads no key. Answers whether it changed. One undo step. `device.setKey` switches a key it sets on. |
+| `device.setKeyEnabled` | edit | `track`; `device`; `enabled` (bool) | Switches the key off (the device hears its own input) or on again, keeping its source, tap and gain. Refused for a device that reads no key or is inside a device group. Answers whether it changed, including turning a built-in's `sidechainOn` switch on; when a lane for that switch was turned off the answer carries `"automation": "off"` as `device.setKey` does. One undo step. `device.setKey` switches a key it sets on. |
 | `track.devices` | read | `track` | Lists each device; a device with a key gains `key: { channel, tap, gain (dB), port, enabled }`. |
 
 The command is the only way a key is made: the UI, the CLI and MCP all dispatch it. `device.add` never adds one,

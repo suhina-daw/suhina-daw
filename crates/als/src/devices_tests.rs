@@ -804,6 +804,243 @@ fn automated_parameters_at_the_limit_do_not_trigger_the_interaction_cutoff() {
 }
 
 #[test]
+fn roar_takes_its_parameters_in_our_units() {
+    let mut xml = vec![
+        manual_xml("Input_InputGain", "0.2511886358"),
+        manual_xml("Input_ToneAmount", "0.5"),
+        manual_xml("Input_ToneFrequency", "180"),
+        manual_xml("Input_ColorOn", "true"),
+        manual_xml("Input_Blend", "0.25"),
+        manual_xml("Input_LowMidCrossover", "200"),
+        manual_xml("Input_MidHighCrossover", "2000"),
+        "<Input_RoutingMode Value=\"3\" />".to_owned(),
+        "<HiQuality Value=\"true\" />".to_owned(),
+        manual_xml("Feedback_FeedbackAmount", "0.5"),
+        manual_xml("Feedback_FeedbackTimeMode", "0"),
+        manual_xml("Feedback_FeedbackTime", "0.01818181947"),
+        manual_xml("Feedback_FeedbackSyncedRate", "-4"),
+        manual_xml("Feedback_FeedbackNote", "45"),
+        manual_xml("Feedback_FeedbackFrequency", "1000"),
+        manual_xml("Feedback_FeedbackBandwidth", "8"),
+        manual_xml("Feedback_FeedbackInvert", "true"),
+        manual_xml("Feedback_FeedbackGateOn", "true"),
+        manual_xml("Output_CompressionAmount", "0.25"),
+        manual_xml("Output_CompressorHighpassFilterOn", "true"),
+        manual_xml("Output_OutputGain", "0.5"),
+        manual_xml("Output_DryWet", "1"),
+        manual_xml("GlobalModulationAmount", "1.5"),
+        format!(
+            "<AudioSideChain><RoutedInput>{}</RoutedInput>{}</AudioSideChain>",
+            manual_xml("Volume", "0.5011872336"),
+            manual_xml("DryWet", "0.25")
+        ),
+        manual_xml("ModulationSources_Lfo1_RateMode", "1"),
+        manual_xml("ModulationSources_Lfo1_Rate", "1"),
+        manual_xml("ModulationSources_Lfo1_SyncedRate", "0"),
+        manual_xml("ModulationSources_Lfo1_Sixteenth", "8"),
+        manual_xml("ModulationSources_Lfo1_Waveform", "1"),
+        manual_xml("ModulationSources_Lfo1_Morph", "-0.25"),
+        manual_xml("ModulationSources_Lfo1_SmoothingAmount", "0.05"),
+        manual_xml("ModulationSources_Lfo2_RateMode", "0"),
+        manual_xml("ModulationSources_Lfo2_Rate", "2"),
+        manual_xml("ModulationSources_Lfo2_SyncedRate", "3"),
+        manual_xml("ModulationSources_Lfo2_Sixteenth", "4"),
+        manual_xml("ModulationSources_Lfo2_Waveform", "4"),
+        manual_xml("ModulationSources_Lfo2_Morph", "0.5"),
+        manual_xml("ModulationSources_Lfo2_SmoothingAmount", "0.5"),
+        manual_xml("ModulationSources_Envelope_Attack", "0.001"),
+        manual_xml("ModulationSources_Envelope_Release", "0.1"),
+        manual_xml("ModulationSources_Envelope_HoldOn", "true"),
+        manual_xml("ModulationSources_Envelope_Threshold", "0.5"),
+        manual_xml("ModulationSources_Envelope_Amount", "1"),
+        manual_xml("ModulationSources_Envelope_Frequency", "1000"),
+        manual_xml("ModulationSources_Envelope_Width", "8"),
+        manual_xml("ModulationSources_Noise_RateMode", "1"),
+        manual_xml("ModulationSources_Noise_Rate", "1"),
+        manual_xml("ModulationSources_Noise_SyncedRate", "-2"),
+        manual_xml("ModulationSources_Noise_Sixteenth", "4"),
+        manual_xml("ModulationSources_Noise_Type", "2"),
+        manual_xml("ModulationSources_Noise_SmoothingAmount", "0.05"),
+        "<ModulationMatrix_Output_Lfo1 Value=\"0.5\" />".to_owned(),
+        "<ModulationMatrix_Stage2Amount_Env Value=\"-0.25\" />".to_owned(),
+    ];
+    for n in 1..=3 {
+        let p = format!("Stage{n}_");
+        xml.extend([
+            manual_xml(&format!("{p}On"), "true"),
+            manual_xml(&format!("{p}Shaper_On"), "false"),
+            manual_xml(&format!("{p}Shaper_Type"), "11"),
+            manual_xml(&format!("{p}Shaper_Amount"), "0.5"),
+            manual_xml(&format!("{p}Shaper_Bias"), "-0.5"),
+            manual_xml(&format!("{p}Shaper_Trim"), "0.5011872336"),
+            manual_xml(&format!("{p}Filter_On"), "true"),
+            manual_xml(&format!("{p}Filter_Type"), "8"),
+            manual_xml(&format!("{p}Filter_Frequency"), "1200"),
+            manual_xml(&format!("{p}Filter_Resonance"), "0.25"),
+            manual_xml(&format!("{p}Filter_Morph"), "0.75"),
+            manual_xml(&format!("{p}Filter_PeakGain"), "0.5011872336"),
+            manual_xml(&format!("{p}Filter_PreOn"), "true"),
+        ]);
+    }
+    let (id, params, warnings) = mapped("Roar", &xml.concat());
+    assert_eq!(id, "lion");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let near = |id: &str, expected: f64| {
+        let got = param(&params, id);
+        assert!((got - expected).abs() < 1e-4, "{id}: {got} against {expected}");
+    };
+    near("drive", -12.0);
+    near("toneAmount", 0.5);
+    near("toneFrequency", 180.0);
+    near("color", 1.0);
+    near("blend", 0.75);
+    for (stored, expected) in [("0", 1.0), ("0.25", 0.75), ("1", 0.0), ("2", 0.0), ("-1", 1.0)] {
+        let (_, params, warnings) = mapped("Roar", &manual_xml("Input_Blend", stored));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let got = param(&params, "blend");
+        assert!((got - expected).abs() < 1e-6, "Input_Blend {stored}: {got} against {expected}");
+    }
+    near("lowCrossover", 200.0);
+    near("highCrossover", 2000.0);
+    near("routing", 3.0);
+    near("hiQuality", 1.0);
+    for n in 1..=3 {
+        let p = format!("stage{n}");
+        near(&format!("{p}On"), 1.0);
+        near(&format!("{p}ShaperOn"), 0.0);
+        near(&format!("{p}ShaperType"), 11.0);
+        near(&format!("{p}ShaperAmount"), 0.5);
+        near(&format!("{p}ShaperBias"), -0.5);
+        near(&format!("{p}ShaperLevel"), -6.0);
+        near(&format!("{p}FilterOn"), 1.0);
+        near(&format!("{p}FilterType"), 8.0);
+        near(&format!("{p}FilterFrequency"), 1200.0);
+        near(&format!("{p}FilterResonance"), 0.25);
+        near(&format!("{p}FilterMorph"), 0.75);
+        near(&format!("{p}FilterPeak"), -6.0);
+        near(&format!("{p}FilterPre"), 1.0);
+    }
+    near("feedbackAmount", 0.5);
+    near("feedbackTimeMode", 0.0);
+    near("feedbackTime", 0.01818181947);
+    near("feedbackSynced", 3.0);
+    near("feedbackNote", 45.0);
+    near("feedbackFrequency", 1000.0);
+    near("feedbackWidth", 8.0);
+    near("feedbackInvert", 1.0);
+    near("feedbackGate", 1.0);
+    near("compAmount", 0.25);
+    near("compHighPass", 1.0);
+    near("output", -6.0206);
+    near("mix", 1.0);
+    near("globalModAmount", 1.5);
+    near("sidechainGain", -6.0);
+    near("sidechainMix", 0.25);
+    near("lfo1RateMode", 1.0);
+    near("lfo1Rate", 1.0);
+    near("lfo1Synced", 6.0);
+    near("lfo1Sixteenth", 8.0);
+    near("lfo1Wave", 1.0);
+    near("lfo1Morph", -0.25);
+    near("lfo1Smooth", 0.05);
+    near("lfo2RateMode", 0.0);
+    near("lfo2Rate", 2.0);
+    near("lfo2Synced", 9.0);
+    near("lfo2Sixteenth", 4.0);
+    near("lfo2Wave", 4.0);
+    near("lfo2Morph", 0.5);
+    near("lfo2Smooth", 0.5);
+    near("envAttack", 0.001);
+    near("envRelease", 0.1);
+    near("envHold", 1.0);
+    near("envThreshold", 40.0 * 0.5f64.log10());
+    assert!(
+        (param(&params, "envThreshold") + 12.041_199_826_559_248).abs() < 1e-4,
+        "observed half-amplitude threshold is -12 dB"
+    );
+    near("envGain", 0.0);
+    near("envFrequency", 1000.0);
+    near("envWidth", 8.0);
+    near("noiseRateMode", 1.0);
+    near("noiseRate", 1.0);
+    near("noiseSynced", 4.0);
+    near("noiseSixteenth", 4.0);
+    near("noiseType", 2.0);
+    near("noiseSmooth", 0.05);
+    near("modOutputLfo1", 0.5);
+    near("modStage2AmountEnv", -0.25);
+}
+
+#[test]
+fn roar_rounds_shifted_synced_rates_after_the_shift() {
+    let xml = [
+        manual_xml("Feedback_FeedbackSyncedRate", "-4.5"),
+        manual_xml("ModulationSources_Lfo1_SyncedRate", "-0.5"),
+        manual_xml("ModulationSources_Noise_SyncedRate", "-0.5"),
+    ]
+    .concat();
+    let (id, params, warnings) = mapped("Roar", &xml);
+    assert_eq!(id, "lion");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(param(&params, "feedbackSynced"), 3.0);
+    assert_eq!(param(&params, "lfo1Synced"), 6.0);
+    assert_eq!(param(&params, "noiseSynced"), 6.0);
+}
+
+#[test]
+fn roar_notes_the_parts_it_does_not_map() {
+    let xml = [
+        manual_xml("Input_InputGain", "lots"),
+        manual_xml("Stage1_Shaper_Type", "12"),
+        manual_xml("Stage2_Filter_Type", "-1"),
+        manual_xml("Feedback_FeedbackSyncedRate", "1"),
+        manual_xml("ModulationSources_Lfo1_SyncedRate", "4"),
+        manual_xml("ModulationSources_Noise_SyncedRate", "-7"),
+        "<Input_RoutingMode Value=\"9\" />".to_owned(),
+        "<Feedback_FeedbackNoteSource Value=\"1\" />".to_owned(),
+        "<AudioSideChain><OnOff><Manual Value=\"true\" /></OnOff></AudioSideChain>".to_owned(),
+    ]
+    .concat();
+    let (id, params, warnings) = mapped("Roar", &xml);
+    assert_eq!(id, "lion");
+    assert_eq!(params.len(), 0, "{params:?}");
+    assert_eq!(warnings.len(), 8, "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("side-chain")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("MIDI feedback pitch")), "{warnings:?}");
+}
+
+#[test]
+fn roar_converts_envelope_gain_and_maps_every_matrix_cell() {
+    let gain = |stored: &str| {
+        let (_, params, warnings) = mapped("Roar", &manual_xml("ModulationSources_Envelope_Amount", stored));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        param(&params, "envGain")
+    };
+    assert_eq!(gain("0"), 0.0);
+    assert_eq!(gain("0.5"), 0.0, "below unity clamps to the 0 dB floor");
+    assert!((gain("2") - 6.020_599_913_279_624).abs() < 1e-4);
+
+    let mut xml = String::new();
+    let mut expected = Vec::new();
+    for (target_index, target) in ROAR_MATRIX_TARGETS.iter().enumerate() {
+        for (source_index, source) in ROAR_MATRIX_SOURCES.iter().enumerate() {
+            let value = ((target_index * 4 + source_index + 1) as f64) / 200.0;
+            xml.push_str(&format!("<ModulationMatrix_{target}_{source} Value=\"{value}\" />"));
+            expected.push((format!("mod{target}{source}"), if *target == "Blend" { -value } else { value }));
+        }
+    }
+    let (id, params, warnings) = mapped("Roar", &xml);
+    assert_eq!(id, "lion");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(params.len(), expected.len());
+    let info = suhina_device_registry::info("lion").expect("Lion is registered");
+    for (id, value) in expected {
+        assert!(info.params.iter().any(|p| p.id == id), "{id} is not a Lion parameter");
+        assert!((param(&params, &id) - value).abs() < 1e-6, "{id}");
+    }
+}
+
+#[test]
 fn glue_compressor_takes_every_parameter_in_our_units() {
     let xml = [
         manual_xml("Threshold", "-23.8"),

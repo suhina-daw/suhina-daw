@@ -152,16 +152,14 @@ pub fn from_json(text: &str) -> Result<Project, ProjectFileError> {
     Ok(project)
 }
 
-/// Whether a file of `version` may hold buses, and with them tracks in the order they show in and
-/// only the sends they were given. That came with version 37; version 30 is the one the first test
-/// builds of buses wrote, and versions 31 to 36, written without them, have none of it.
+/// Version 37 stores buses, track order and explicit sends. The first bus test builds
+/// used the reserved version 30.
 fn holds_buses(version: u64) -> bool {
     version >= 37 || version == 30
 }
 
-/// Whether `project`, read from a file of `version`, was written by a test build of buses from
-/// before they were merged, which called its files version 32, 33 or 35 too: only those have a
-/// bus or an FX track among the others. Each was built before next's version of that number was.
+/// Later bus test builds shared version numbers with files on `next`. Only the test builds
+/// could write a bus or an FX track marked to stay among the other tracks.
 fn from_a_bus_test_build(version: u64, project: &Project) -> bool {
     matches!(version, 32 | 33 | 35) && project.tracks.iter().any(|t| t.bus || t.among_tracks)
 }
@@ -557,11 +555,11 @@ fn track_value(t: &Track) -> Value {
         if t.frozen {
             map.insert("frozen".into(), json!(true));
         }
-        // Version 33: only a bus says so (`docs/spec/buses.md`).
+        // Version 37: only a bus says so (`docs/spec/buses.md`).
         if t.bus {
             map.insert("bus".into(), json!(true));
         }
-        // Version 33: only an FX track put among the others says so (`docs/spec/fx-tracks.md`).
+        // Version 37: only an FX track put among the others says so (`docs/spec/fx-tracks.md`).
         if t.among_tracks {
             map.insert("among_tracks".into(), json!(true));
         }
@@ -1971,7 +1969,8 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
         }
     }
     // Older projects moved the formants with the pitch. Include takes, which have no clip IDs.
-    if version < 35 || from_a_bus_test_build(version, &project) {
+    // The version 35 bus build already had compact string controls but predated Formants.
+    if version < 35 || (version == 35 && from_a_bus_test_build(version, &project)) {
         let lanes = project.arrangement.lanes.iter_mut().flat_map(|lane| &mut lane.clips);
         let takes = project.arrangement.takes.iter_mut().flat_map(|take| &mut take.clips);
         let slots = project.launcher.columns.iter_mut().flat_map(|c| &mut c.slots).filter_map(|s| s.clip.as_mut());

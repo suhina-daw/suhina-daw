@@ -2091,7 +2091,7 @@ fn without_buses(project: &mut Project) {
 fn a_damaged_bus_refuses_the_file() {
     let read = |bus: &str, more_tracks: &str, more: &str| {
         from_json(&format!(
-            r#"{{ "format": "suhina", "version": 37, "project": {{
+            r#"{{ "format": "suhina", "version": {VERSION}, "project": {{
                 "channels": [ {{ "id": 1, "role": "submix" }}, {{ "id": 2, "role": "regular" }}, {{ "id": 3, "role": "submix" }} ],
                 "tracks": [ {{ "id": 1, "name": "Bus", "bus": true{bus} }}, {{ "id": 3, "name": "Group", "channel": 3 }}{more_tracks} ]{more} }} }}"#
         ))
@@ -2489,6 +2489,9 @@ fn strings_before_version_33_take_the_compact_controls() {
         from_json(&file(33, 2, 4).replacen(r#""channels": [ "#, bus, 1)).expect("a test build's file reads");
     let violin = &test_build.channels[1].devices[0];
     assert_eq!((violin.params[0].value, violin.params[1].value), (1.0, 1.0), "Martele and harmonics on");
+    // The bus build that wrote version 35 already used the compact choices.
+    let later = from_json(&file(35, 2, 1).replacen(r#""channels": [ "#, bus, 1)).unwrap();
+    assert_eq!(later.channels[1].devices[0], current.channels[0].devices[0]);
 }
 
 /// A project never holds the EQ's audition: a file that does (written by hand or by another

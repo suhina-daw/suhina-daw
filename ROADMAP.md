@@ -65,8 +65,8 @@ its copyright notices kept and credited in [`ATTRIBUTION.md`](ATTRIBUTION.md).
   most used ones. Which stored device lands in which Suhina device, and how each mapping is learnt
   and tested: [`docs/spec/device-import.md`](docs/spec/device-import.md). The sampler and drum kit
   as import targets: [#101](https://github.com/suhina-daw/suhina-daw/issues/101).
-- **Order:** EQ and filter first, then the modulation delay (the bus compressor, delay, reverb
-  and multiband dynamics are done); saturation and the sampler later
+- **Order:** EQ and filter first, then the modulation delay (the bus compressor, delay, reverb,
+  multiband dynamics and saturation are done); the sampler later
   ([ADR 0016](docs/decisions/0016-scope.md)).
 
 ### The devices
@@ -95,7 +95,7 @@ exists in `devices/`, passes its tests and runs in track chains.
 | convolution reverb | own convolution | planned |
 | saturator: eight curves, Color filters and their inverse, post clip, waveshaper, dry/wet | own, oversampled | done |
 | Drum Enhancer: input trim, fixed compressor, three Drive types with fixed tone curve and Hard's bass lift, Crunch, Damp, transient shaper, Boom resonator with Decay and Audition, dry/wet and output; imported from Live Sets ([spec](docs/spec/drum-enhancer.md)) | own, no oversampling | done |
-| multi-stage saturation | own, oversampled | planned |
+| Lion: multi-stage saturation with three shaper-and-filter stages in seven routings, tilt tone and color compensation, feedback, LFO/env/noise modulation matrix, compressor and output clip; imported from Live Sets ([spec](docs/spec/lion.md)) | own; optional 4× shaper oversampling | done |
 | EQ: up to 24 bands of eight types (cuts of 6 to 96 dB/octave, tilt shelf and flat tilt among them), each placed Stereo, Left, Right, Mid or Side and Static, Dynamic or Spectral, Scale, Adaptive Q | own (`dsp` state-variable filters) | done, with Dynamic and Spectral bands (three ways of making the cuts), Audition, draw mode, typed values, the band column, the response display, its analyser (input, output and another EQ's spectrum), a band list, an expanded strip and eight stock presets |
 | filter | own (`dsp` filters) | planned |
 | FM synth: six operators, 43 algorithms, waveforms and drawn partials, DX7 and time envelopes, filter and shaper, two LFOs, modulation matrix, spread, randomizer ([spec](docs/spec/fm-synth.md)) | MSFA (Apache-2.0) via Dexed, own parts around it | done; import from Live Sets planned |
@@ -461,6 +461,8 @@ refused or suspended, never by losing its edits.
 - A device added from a preset, stock preset or plug-in preset file shows the preset's name in
   its header instead of the device's own name, and hovering the title says "Preset of <device>";
   a device added without a preset keeps its own name.
+
+- Lion, a multi-stage saturation and coloring effect: three shaper-and-filter stages in seven routings, tilt tone with color compensation, feedback delay, two LFOs, envelope follower and noise through a 36 by 4 modulation matrix, compressor and output clip; a Live Set's multi-stage saturation device imports into it ([spec](docs/spec/lion.md)).
 
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and

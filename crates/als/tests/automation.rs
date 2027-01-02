@@ -7,7 +7,7 @@
 
 use suhina_als::read_xml;
 use suhina_model::automation::Curve;
-use suhina_model::{AutomationLane, Channel, Project};
+use suhina_model::{AutomationLane, Channel, DeviceKind, Project};
 
 /// An automatable parameter as Live stores it: its value and the id its envelope names it by.
 fn param(name: &str, manual: &str, target: u32) -> String {
@@ -121,6 +121,79 @@ fn a_curve_becomes_the_points_curve() {
     assert_eq!(volume.points[0].curve, Curve { x1: 0.1015625, y1: 0.6953125, x2: 0.3046875, y2: 0.8984375 });
     assert_eq!(volume.points[0].curve, Curve::bend(volume.points[0].curve.bend_of().unwrap_or(f64::NAN)));
     assert!(volume.points[1].curve.is_straight());
+}
+
+/// A Roar in an imported set is a Lion device, its values mapped and its envelope on the
+/// corresponding Lion lane.
+#[test]
+fn roar_becomes_lion_with_its_values_and_lanes() {
+    let roar = format!(
+        r#"<Roar Id="0"><On><Manual Value="true"/></On><UserName Value=""/>{}{}{}</Roar>"#,
+        param("Input_Blend", "0.25", 9001),
+        param("Input_ToneAmount", "0.5", 9002),
+        param("Output_DryWet", "0.8", 9003),
+    );
+    let envelopes = envelope(9001, &[float("0", "0.25"), float("8", "0.75")].concat());
+    let (project, warnings) = import(&set(&roar, &envelopes, ""));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(project.validate(), Ok(()));
+    let device = &channel(&project, "Audio").devices[0];
+    assert_eq!(device.kind, DeviceKind::Builtin("lion".into()));
+    assert_eq!(device.name, "Lion");
+    let value = |id: &str| device.params.iter().find(|p| p.id == id).map(|p| p.value);
+    assert_eq!(value("blend"), Some(0.75));
+    assert_eq!(value("toneAmount"), Some(0.5));
+    assert_eq!(value("mix"), Some(0.8));
+    assert_eq!(points(lane(&device.automation, "blend")), [(0.0, 0.75), (8.0, 0.25)]);
+}
+
+/// Roar's nested AudioSideChain controls map to Lion's sidechain parameters and lanes.
+#[test]
+fn roar_sidechain_gain_and_mix_import_with_their_lanes() {
+    let roar = r#"<Roar Id="0"><On><Manual Value="true"/></On><UserName Value=""/>
+           <AudioSideChain><OnOff><Manual Value="false"/></OnOff>
+             <RoutedInput><Volume><Manual Value="1"/><AutomationTarget Id="9101"/></Volume></RoutedInput>
+             <DryWet><Manual Value="0.5"/><AutomationTarget Id="9102"/></DryWet>
+           </AudioSideChain></Roar>"#;
+    let envelopes = [
+        envelope(9101, &[float("0", "1"), float("8", "0.5011872336")].concat()),
+        envelope(9102, &[float("0", "0.5"), float("8", "0.75")].concat()),
+    ]
+    .concat();
+    let (project, warnings) = import(&set(roar, &envelopes, ""));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let device = &channel(&project, "Audio").devices[0];
+    assert_eq!(device.kind, DeviceKind::Builtin("lion".into()));
+    let value = |id: &str| device.params.iter().find(|p| p.id == id).map(|p| p.value);
+    assert_eq!(value("sidechainGain"), Some(0.0));
+    assert_eq!(value("sidechainMix"), Some(0.5));
+    let gain = points(lane(&device.automation, "sidechainGain"));
+    assert!((gain[0].1).abs() < 1e-9);
+    assert!((gain[1].1 + 6.0).abs() < 1e-4);
+    assert_eq!(points(lane(&device.automation, "sidechainMix")), [(0.0, 0.5), (8.0, 0.75)]);
+}
+
+/// A long Roar envelope reuses the indexed device mapping instead of rescanning the whole
+/// device node for every point.
+#[test]
+fn a_long_roar_envelope_imports_every_point() {
+    let mut events = String::new();
+    for i in 0..2_000 {
+        events.push_str(&float(&format!("{}", i as f64 * 0.125), &format!("{}", 0.25 + (i % 100) as f64 / 200.0)));
+    }
+    let roar = format!(
+        r#"<Roar Id="0"><On><Manual Value="true"/></On><UserName Value=""/>{}</Roar>"#,
+        param("Input_ToneAmount", "0.25", 9002),
+    );
+    let envelopes = envelope(9002, &events);
+    let (project, warnings) = import(&set(&roar, &envelopes, ""));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let device = &channel(&project, "Audio").devices[0];
+    let lane = points(lane(&device.automation, "toneAmount"));
+    assert_eq!(lane.len(), 2_000);
+    assert_eq!(lane[0], (0.0, 0.25));
+    assert_eq!(lane[1], (0.125, 0.255));
+    assert_eq!(lane[1_999], (249.875, 0.25 + 99.0 / 200.0));
 }
 
 /// Files 307 to 309: a built-in device's lanes, each point converted as the device's value is,

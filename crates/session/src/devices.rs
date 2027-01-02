@@ -992,7 +992,7 @@ fn gain_db(gain: f64) -> f64 {
 }
 
 /// The built-in devices that read a key; a plug-in reads one through its first auxiliary input.
-pub(crate) const KEYED_BUILTINS: [&str; 3] = ["compressor", "bus-compressor", "eq"];
+pub(crate) const KEYED_BUILTINS: [&str; 4] = ["compressor", "bus-compressor", "eq", "lion"];
 
 /// Whether `device` has a sidechain input to read a key with.
 pub fn reads_a_key(device: &Device) -> bool {
@@ -1000,6 +1000,32 @@ pub fn reads_a_key(device: &Device) -> bool {
         DeviceKind::Builtin(id) => KEYED_BUILTINS.contains(&id.as_str()),
         kind => is_plugin(kind),
     }
+}
+
+/// Switches on a built-in's own external-sidechain control when it has one, so choosing a key
+/// on the standard command makes the device read it. Behaves like a manual parameter edit: the
+/// last stored entry is updated and an enabled automation lane for the switch is turned off.
+/// Returns whether the stored parameter changed and whether an automation lane was turned off.
+fn engage_sidechain_switch(device: &mut Device) -> (bool, bool) {
+    let DeviceKind::Builtin(id) = &device.kind else { return (false, false) };
+    let Some(info) = suhina_device_registry::info(id) else { return (false, false) };
+    let Some(parameter) = info.params.iter().find(|parameter| parameter.id == "sidechainOn") else {
+        return (false, false);
+    };
+    let value = parameter.clamp(1.0);
+    let changed = match device.params.iter_mut().rev().find(|param| param.id == "sidechainOn") {
+        Some(existing) if existing.value != value => {
+            existing.value = value;
+            true
+        }
+        Some(_) => false,
+        None => {
+            device.params.push(DeviceParam::new("sidechainOn", value));
+            true
+        }
+    };
+    let off = crate::automation::override_lane(&mut device.automation, |lane| lane.param == "sidechainOn");
+    (changed, off)
 }
 
 /// `device.setKey {track, device, source, tap?, gain?, port?}`: the device reads `source`'s
@@ -1056,10 +1082,14 @@ pub(crate) fn set_key(session: &mut Session, params: &Value) -> Result<Value, Co
         return Err(format!("{} is inside a device group, where a sidechain is not read yet", device.name).into());
     }
     device.inputs = vec![suhina_model::DeviceInput { port: port.clone(), source: point, gain, enabled: true }];
-    Ok(json!({
-        "device": path_value(&path),
-        "key": { "track": source_track.0, "channel": source.0, "tap": tap.name(), "gain": db, "port": port },
-    }))
+    let (_, off) = engage_sidechain_switch(device);
+    Ok(with_override(
+        json!({
+            "device": path_value(&path),
+            "key": { "track": source_track.0, "channel": source.0, "tap": tap.name(), "gain": db, "port": port },
+        }),
+        off,
+    ))
 }
 
 /// `device.clearKey {track, device}`: the device reads its own input again. One undo step.
@@ -1079,10 +1109,27 @@ pub(crate) fn set_key_enabled(session: &mut Session, params: &Value) -> Result<V
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
     let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
-    let input = device.inputs.first_mut().ok_or_else(|| format!("{} reads no key", device.name))?;
-    let changed = input.enabled != enabled;
-    input.enabled = enabled;
-    Ok(json!({ "device": path_value(&path), "enabled": enabled, "changed": changed }))
+    if !reads_a_key(device) {
+        return Err(format!("{} has no sidechain input", device.name).into());
+    }
+    if path.len() > 1 {
+        return Err(format!("{} is inside a device group, where a sidechain is not read yet", device.name).into());
+    }
+    let input_changed = {
+        let input = device.inputs.first_mut().ok_or_else(|| format!("{} reads no key", device.name))?;
+        let changed = input.enabled != enabled;
+        input.enabled = enabled;
+        changed
+    };
+    let (switch_changed, lane_off) = if enabled { engage_sidechain_switch(device) } else { (false, false) };
+    Ok(with_override(
+        json!({
+            "device": path_value(&path),
+            "enabled": enabled,
+            "changed": input_changed || switch_changed || lane_off,
+        }),
+        lane_off,
+    ))
 }
 
 pub(crate) fn is_plugin(kind: &DeviceKind) -> bool {

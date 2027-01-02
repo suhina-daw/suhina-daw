@@ -105,10 +105,11 @@ What comes next, and in what order: [`ROADMAP.md`](ROADMAP.md) and
 - **Instruments and effects.** FM Synth (six operators, reads DX7 voices), Subtractive (two
   oscillators, sub oscillator, 24 dB low-pass, two LFOs, envelopes, modulation matrix and MPE), Drum Synth (one-shot Kick, Snare, Hi-hat, Clap, Tom and Cymbal voices), Violin, Viola, Cello and Double Bass (bowed-string instruments powered by the vendored Spectral FFT engine, with always-on simple four-voice polyphony, sounding point, bow noise, vibrato, articulation, harmonics, mute, expression and room/finish), Sampler (sample, slice
   and grain playback), EQ, Compressor, Bus Compressor, Drum Enhancer, Multiband, Limiter, Delay,
-  Reverb, Saturator, Overdrive,
-  Vinyl Distortion, DJ EQ, Auto Pan, Utility, LFO with up to eight parameter mappings, NAM Amp
-  Modeler, NAM Cab Loader and the Pitch MIDI effect. Every change to a control is one undo step,
-  and automation can take it over.
+  Reverb, Saturator, Overdrive, Vinyl Distortion, Lion (three shaper-and-filter stages in seven
+  routings, tilt tone with color compensation, feedback, modulation matrix and compressor), DJ EQ,
+  Auto Pan, Utility, LFO with up to eight parameter mappings, NAM Amp Modeler, NAM Cab Loader and
+  the Pitch MIDI effect. Every change to a control is one undo step, and automation can take it
+  over.
 - **Plug-ins.** CLAP, VST3 and VST2 instruments and effects run in a plug-in host process of their
   own: a plug-in that crashes or hangs never takes the project down. Experimental ARA support.
 - **Sample map.** Your sample library laid out by sound, as a cloud or a grid: similar sounds

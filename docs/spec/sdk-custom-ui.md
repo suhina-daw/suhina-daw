@@ -3,7 +3,7 @@ description: Self-contained device canvases, image assets, drawing expressions a
 read_when: custom SDK control, device background, icon, photo, texture, XY pad, drawing API, image asset
 type: spec
 status: current
-last_verified: 2026-12-31
+last_verified: 2027-01-02
 covers:
   - crates/device-sdk/src/builtin.rs
   - crates/device-registry/src/lib.rs
@@ -278,12 +278,21 @@ parameter in semitones (unit `st`, a pitch or a transpose) an arrow steps one se
 with it an octave. A value control takes the keys once clicked, as every value control in the
 window does, until a click elsewhere: in a docked panel too, where the window keeps egui's focus
 for its shortcuts. A number typed then and Enter sets its value; what is typed shows on the
-control's value text (its readout, the text drawing bound to its parameter, such as a knob's
-`0 st` under it), so a knob stays in sight, and over the whole control when it has no readout or
-is its own text (a button, a number). The number is read in the unit the value is shown in (the
-number field's format, else its readout's): a percentage or a balance in hundredths (50 is 50 %),
-seconds shown as milliseconds in milliseconds, anything else as it is. A knob in the generated
-parameter list shows it on the value beside or under it in the same way;
+control's value text (its readout, a text drawing bound to its parameter or the value drawing tied
+to its primary parameter, such as a knob's `0 st` under it), so a knob stays in sight, and over
+the whole control when it has no readout or is its own text (a button, a number). The number is
+read in the unit the value is shown in: a dial with a computed readout, or a control's sole value
+drawing tied to its parameter, inverts its displayed expression when that expression is monotonic
+over the parameter's range, evaluated with the canvas's other values as drawn (including `#time`,
+pages and readouts), so typing the shown value (degrees, hertz, milliseconds or any other) sets
+what is displayed; when the inversion fails a dial falls back to its format and a value drawing
+reads the typed number as the raw parameter value. A control with several value drawings tied to
+its parameter (such as a meter's scale ticks) has no single readout to invert, so the format
+fallbacks below apply. Otherwise the number field's, dial's or text readout's format applies: a
+percentage or a balance in hundredths (50 is 50 %), seconds shown as milliseconds in
+milliseconds, and a percent parameter's own unit in hundredths; other units are read as they are.
+A knob in the generated parameter list shows it on the value beside or under it
+in the same way;
 Space/Enter activate buttons. A gesture `{"set": 3}` sets the X parameter to the literal integer 3; its value must be inside the declared range. The control name and values are exposed to accessibility.
 A `{"tab": 2}` gesture selects value 2, or returns to zero when already selected. A segmented `set` or `tab` button is drawn on while its parameter holds that value.
 A `graphic` widget (`{"kind": "graphic", "drawing": [...]}`) draws its own drawings and takes no
@@ -292,11 +301,12 @@ their live effective value when LFO modulation publishes one, so graphs and disp
 time. Drawings of a control without a
 widget are not resolved against the theme as widgets' are; they name the theme's palette as
 `[3, 1, 1]` text, `[3, 1, 2]` panel, `[3, 1, 3]` control, `[3, 1, 4]` border and `[3, 1, 5]`
-accent (any alpha). A drawing colored `[3, 0, 1]` … `[3, 0, 6]` (any alpha) takes a theme token: `--device-display`
-(a display's dark ground, default `#0a1117`) and `--device-series-1` … `5` (a device's series of
+accent (any alpha). A drawing colored `[3, 0, 1]` … `[3, 0, 7]` (any alpha) takes a theme token: `--device-display`
+(a display's dark ground, default `#0a1117`), `--device-series-1` … `5` (a device's series of
 colors, such as its bands or its operators; defaults `#f2a65a`, `#5fd3c0`, `#9fb4ff`, `#ffcf7a`,
-`#3fc4e4`), from the custom property of that name as the panel's element sees it (any CSS color:
-`#rrggbb`, `rgb()`, a named color, `color-mix()` …), or the default.
+`#3fc4e4`) and `--device-display-ink` (the text and icons on that ground; default `#f0f0ee`), from
+the custom property of that name as the panel's element sees it (any CSS color: `#rrggbb`, `rgb()`,
+a named color, `color-mix()` …), or the default.
 A rule on `:root` or `.device-panel` sets a token for every device, one on `#device-<id>` (such as
 `#device-multiband`) for one; the panel works its tokens out once a frame, in its own scope, and the
 expanded panel in the device's too. A token's color keeps its own alpha, multiplied by the

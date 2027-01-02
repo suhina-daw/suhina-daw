@@ -4,9 +4,9 @@
 agent-dialog suhina-sheet 4968deb30c2714aa
 arrangement suhina-sheet d5d926467216fb4d
 arrangement-scrolled suhina-sheet 259fd726b2364e91
-browser suhina-sheet edf51e8446753d3d
+browser suhina-sheet a5cc1ec62526224b
 browser-plug-ins suhina-sheet 36ee298ab6dc60cc
-browser-search suhina-sheet f288fbe73ac16e07
+browser-search suhina-sheet 2e6f8358309e3d0d
 clip-audio suhina-sheet 2ec7701ebeec8deb
 clip-midi suhina-sheet 0d299b7e5f2200cc
 color-menu-saved suhina-sheet c962762dc9121f15
@@ -18,7 +18,7 @@ count-in-menu suhina-sheet 6d02e05aff45f859
 cpu suhina-sheet d12c1cb6eb38d225
 detail-beside suhina-sheet a18982ff3b1650e1
 device-group suhina-sheet 7d2c54cc143726be
-devices suhina-sheet 89ebdfa7699836c5
+devices suhina-sheet 1ac1de6ec9ede7f2
 empty-space-menu suhina-sheet 6377a5b3b0d35fcd
 expanded-bus-compressor suhina-sheet ac867eb8e33f85a2
 expanded-cello suhina-sheet 3e2144ac0e77110f
@@ -30,6 +30,7 @@ expanded-instrument suhina-sheet cc6ddfe46bd0b3f2
 expanded-instrument-keys suhina-sheet f09b8b9d359ca0c9
 expanded-instrument-sample suhina-sheet 20b617b49c003666
 expanded-lfo suhina-sheet f9634fdd24cc48c5
+expanded-lion suhina-sheet 14c263dc08c87b72
 expanded-multiband suhina-sheet a843ecfcfb62f35a
 expanded-reverb suhina-sheet 136e5fb98b634a87
 expanded-subtractive suhina-sheet dc92f2ef9e4e1c7f
@@ -52,7 +53,7 @@ new-theme-dialog suhina-sheet b6cd71f6b2d8ea5f
 piano-roll suhina-sheet 506bfd60a8d22c04
 project-dialog suhina-sheet b4c53d498aa00208
 quantize-menu suhina-sheet 0bfcba3b1b254e3a
-quick-add suhina-sheet 635f50702ece9d90
+quick-add suhina-sheet f3dbe76aaef950b9
 sample-map suhina-sheet 8ab201c8cd26ae3e
 save-dialog suhina-sheet d50ce613778a84c9
 settings suhina-sheet 2413e47bc185ec3b
