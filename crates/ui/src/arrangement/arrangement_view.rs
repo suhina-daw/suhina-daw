@@ -1107,12 +1107,12 @@ fn show_lanes(
             state.marker_menu_beat = beat_at(pointer.x, free, state);
             state.signature_menu_beat = f64::from((pointer.x - time.left() + state.scroll.x) / state.beat_width);
         }
-        response.context_menu(|ui| {
-            if on_ruler && menu::entry(ui, "Show all clips", None, true).clicked() {
+        menu::context(response, |ui| {
+            if on_ruler && menu::command(ui, menu::icons::FIT, "Show all clips", None, true).clicked() {
                 fit_song = true;
                 ui.close();
             }
-            if menu::entry(ui, "Add marker here", None, true).clicked() {
+            if menu::command(ui, menu::icons::START, "Add marker here", None, true).clicked() {
                 actions.push(Action::new("marker.add", json!({ "beat": state.marker_menu_beat })));
                 ui.close();
             }
@@ -1126,22 +1126,24 @@ fn show_lanes(
             // A click into its field must not close it, as a click on any item of a menu does;
             // its list's picks and Enter close it themselves.
             menu::Entry::new(&format!("Time signature from bar {shown}"))
+                .icon(menu::icons::METER)
                 .keep_open()
                 .submenu(ui, |ui| menus::time_signature_menu(ui, shown, current, same, actions));
             let remove = format!("Remove the time-signature change at bar {shown}");
-            if changed && menu::entry(ui, &remove, None, true).clicked() {
+            if changed && menu::command(ui, menu::icons::DELETE, &remove, None, true).clicked() {
                 actions.push(Action::new("timeSignature.delete", json!({ "bar": shown })));
                 ui.close();
             }
             // Empty time as long as the time selection, at its start; what comes after moves
             // later (#713).
             if let Some(selection) = state.time_selection.as_ref()
-                && menu::entry(ui, "Add section", None, true).clicked()
+                && menu::command(ui, menu::icons::INSERT_TIME, "Add section", None, true).clicked()
             {
                 actions
                     .push(Action::new("range.insertTime", json!({ "start": selection.start, "end": selection.end })));
                 ui.close();
             }
+            lane_menu::grid_section(ui, state);
         });
     }
     loop_brace(ui, timeline, state, actions, loop_row, &x_of, previous);
@@ -1186,12 +1188,21 @@ fn show_lanes(
     let corner = Rect::from_x_y_ranges(headers, egui::Rangef::new(ruler.top(), marker_row.bottom()));
     painter.rect_filled(corner, 0.0, panel_surface());
     let corner_response = ui.interact(corner, Id::unique("arrangement-header-corner"), Sense::click());
-    corner_response.context_menu(|ui| {
+    menu::context(&corner_response, |ui| {
         let text = if state.headers_left { "Track headers on the right" } else { "Track headers on the left" };
-        if menu::entry(ui, text, None, true).clicked() {
+        if menu::command(
+            ui,
+            if state.headers_left { menu::icons::PANEL_RIGHT } else { menu::icons::PANEL_LEFT },
+            text,
+            None,
+            true,
+        )
+        .clicked()
+        {
             state.headers_left = !state.headers_left;
             ui.close();
         }
+        lane_menu::grid_section(ui, state);
     });
     // A named, shared resize control beside returns and waveform zoom.
     let resize_x =
@@ -1603,7 +1614,7 @@ fn show_lanes(
             let grid = arrangement_grid(state.grid, state.beat_width, bar_beats);
             state.menu_beat = Some(grid.place(raw, ui.input(|i| i.modifiers.alt), true));
         }
-        body.context_menu(|ui| {
+        menu::context(&body, |ui| {
             let has_takes = timeline.takes.iter().any(|t| t.track == clips_lane.track);
             empty_lane_menu(ui, clips_lane.track, clips_lane.notes, has_takes, state, actions);
         });

@@ -1005,10 +1005,20 @@ the sample map's layouts and its list, quick add's filters, a device's radio par
 menu or of a drop-down's list is `list-row[kind="menu"]`, `[selected]` for the chosen one, which a
 rule for every `button` does not reach), and a button that removes or discards
 something has its words in `label[kind="error"]`'s `color`. Scope them to one place with its element: `settings button`, `dialog text-input`.
+
 `border-width: 0` removes egui's own outline. egui draws one outline all round, so sides of
 different widths (`border-width: 0 0 2px`) give these widgets only the `border-color`; the
 browser's search field and Settings' theme swatches draw each side. Settings' choices of several parts (Ask, Panel,
 On) are `button` parts too, the chosen one `[checked]`.
+
+The status bar mixer symbol uses `icon[kind="mixer"]` for its color and size,
+with `[checked]` when the mixer is visible.
+
+In right-click menus and the menu bar's, `icon[kind="menu"]` sets the leading symbol’s `color` and `font-size`
+(13 px by default, up to 16 px within the row). Without a color it follows the row, including
+disabled text. Every check box in a menu shows its state in that column
+(`icon[kind="menu"][checked]` when on) and leaves the row unfilled. The grid
+sizes still use `button[kind="entry"][checked]` for the chosen value.
 
 A rule that is not scoped reaches egui's own widgets everywhere, wherever a view draws one
 outside a style scope: `button` (`:hover`, `:active`) their states, `button[checked]`
@@ -1117,7 +1127,8 @@ default for every element but a region, lets them pass. Regions (the bars, the p
 views, dialogs) are `hidden`. The cut is square: a panel with a `border-radius` does not round
 its children's corners, so pad it and round the children too. It cuts painting only: a control
 cut off still takes the pointer. Menus, tooltips and dragged items are drawn above the views,
-and no region cuts them; a menu's or popup's own `padding` is not used yet. A toolbar control's
+and no region cuts them. With `popup { padding: 8px; border-width: 2px; }`, the first row
+starts 10 points inside the frame. Use `menu` for a different inset on the menu bar's lists. A toolbar control's
 glow passes the edge of its section (`toolbar-module`) and stops at the toolbar's. A list
 scrolled so that a control is partly out of view cuts its glow and outline at the list's edge
 too: they never cover what is beyond the scrolled list.

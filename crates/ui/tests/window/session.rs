@@ -85,6 +85,12 @@ fn a_scene_menu_inserts_duplicates_and_deletes_scenes() {
         harness.state_mut().actions.clear();
         harness.get_by_label("Launch scene 3 Build").click_secondary();
         harness.run();
+        let name = harness.get_by_label("Scene name").rect();
+        let tempo = harness.get_by_label("Scene tempo").rect();
+        let signature = harness.get_by_label("Scene time signature").rect();
+        assert_eq!(name.left(), tempo.left());
+        assert_eq!(name.left(), signature.left());
+        assert!(harness.get_by_label(entry).rect().width() <= 210.0);
         harness.get_by_label(entry).click();
         harness.run();
         assert_eq!(harness.state().actions, [action], "{entry}");

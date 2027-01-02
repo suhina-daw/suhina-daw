@@ -16,6 +16,7 @@ use crate::app::project_dialog::{BUTTON, LINE, Lists, heading, kind, row, scroll
 use crate::kit::element::{
     EDITOR_TAB, NOTICE_BAR, PROGRESS, PROGRESS_FILL, caption_ink, error_ink, hint_ink, name_ink, row_line,
 };
+use crate::kit::menu::icons;
 use crate::kit::theme::{self, PAD};
 use crate::kit::widgets::{self, button};
 
@@ -312,7 +313,7 @@ fn projects(ui: &mut Ui, area: Rect, state: &mut StartState, lists: &Lists, now:
                             choice = Some(StartChoice::Open(path.clone()));
                         }
                         response.context_menu(|ui| {
-                            if crate::kit::menu::entry(ui, "Remove from list", None, true).clicked() {
+                            if crate::kit::menu::command(ui, icons::CLOSE, "Remove from list", None, true).clicked() {
                                 choice = Some(StartChoice::Forget(path.clone()));
                                 ui.close();
                             }

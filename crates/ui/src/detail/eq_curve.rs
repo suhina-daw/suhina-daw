@@ -36,6 +36,7 @@ use suhina_engine::model::TrackId;
 use suhina_engine::spectrum::{self, RING};
 
 use crate::detail::detail_view::{DeviceAt, GraphParameter};
+use crate::kit::menu::icons;
 use crate::kit::theme;
 use crate::kit::widgets::{Action, fixed};
 
@@ -1943,7 +1944,7 @@ fn place_menu(panel: &mut Panel<'_>, response: &Response, slot: usize, band: Ban
         }
         crate::kit::menu::separator(ui);
         for (label, pair) in [("Split into L/R", (1usize, 2usize)), ("Split into M/S", (3, 4))] {
-            if crate::kit::menu::entry(ui, label, None, free).clicked() {
+            if crate::kit::menu::command(ui, icons::SPLIT_BAND, label, None, free).clicked() {
                 split = Some(pair);
             }
         }
@@ -1993,9 +1994,10 @@ fn band_menu_items(ui: &mut egui::Ui, panel: &Panel<'_>, band: Band) -> Option<B
             chosen = Some(BandChoice::Place(place));
         }
     }
+    crate::kit::menu::separator(ui);
     let free = panel.bands.iter().any(|b| !b.in_use);
     for (label, pair) in [("Split into L/R", (1usize, 2usize)), ("Split into M/S", (3, 4))] {
-        if crate::kit::menu::entry(ui, label, None, free).clicked() {
+        if crate::kit::menu::command(ui, icons::SPLIT_BAND, label, None, free).clicked() {
             chosen = Some(BandChoice::Split(pair));
         }
     }
@@ -2007,10 +2009,10 @@ fn band_menu_items(ui: &mut egui::Ui, panel: &Panel<'_>, band: Band) -> Option<B
         }
     }
     crate::kit::menu::separator(ui);
-    if crate::kit::menu::entry(ui, "Copy", None, true).clicked() {
+    if crate::kit::menu::command(ui, icons::COPY, "Copy", None, true).clicked() {
         chosen = Some(BandChoice::Copy);
     }
-    if crate::kit::menu::entry(ui, "Delete", None, true).clicked() {
+    if crate::kit::menu::command(ui, icons::DELETE, "Delete", None, true).clicked() {
         chosen = Some(BandChoice::Delete);
     }
     chosen
@@ -3393,11 +3395,13 @@ fn draw_display(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, lane: f
         let free = panel.bands.iter().filter(|b| !b.in_use).count();
         let pasting = copied.as_ref().map_or(0, |c| c.len());
         let label = if pasting == 1 { "Paste band".to_string() } else { format!("Paste {pasting} bands") };
-        if crate::kit::menu::entry(ui, &label, None, pasting > 0 && free > 0).clicked() {
+        if crate::kit::menu::command(ui, icons::PASTE, &label, None, pasting > 0 && free > 0).clicked() {
             asked = Some(true);
             ui.close();
         }
-        if crate::kit::menu::entry(ui, "Copy all bands", None, panel.bands.iter().any(|b| b.in_use)).clicked() {
+        if crate::kit::menu::command(ui, icons::COPY, "Copy all bands", None, panel.bands.iter().any(|b| b.in_use))
+            .clicked()
+        {
             asked = Some(false);
             ui.close();
         }

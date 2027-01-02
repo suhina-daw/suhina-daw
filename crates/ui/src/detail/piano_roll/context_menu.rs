@@ -11,6 +11,7 @@ use egui::{Layout as EguiLayout, PopupKind, SetOpenCommand};
 
 use super::*;
 use crate::detail::piano_roll_ruler::Part as RulerPart;
+use crate::kit::menu::{Entry, icons};
 
 /// Where the menu was opened: the point on the screen, the beat under it, and the note it was
 /// opened on, if any. `opened` once the popup has been told to open. `serial` tells this opening
@@ -171,7 +172,7 @@ impl MenuCx<'_> {
                 spacing.item_spacing.y = 0.0;
                 spacing.button_padding.y = 1.0;
                 spacing.interact_size.y = MENU_ROW;
-                picked = self.entries(ui, state, at);
+                picked = crate::kit::menu::scrolled(ui, |ui| self.entries(ui, state, at));
             });
         if shown.is_none() && at.opened {
             state.menu = None;
@@ -193,53 +194,68 @@ impl MenuCx<'_> {
         let acting = !state.acting().is_empty();
         let notes = !clip.notes.is_empty();
         let mut picked = None;
-        // The kit's compact rows (`kit::menu::action`), each with its key.
-        let mut item = |ui: &mut Ui, name: &str, key: Option<&str>, enabled: bool, pick: Pick| {
+        // Keep a single icon column even when a command is disabled.
+        let mut item = |ui: &mut Ui, icon: &'static str, name: &str, key: Option<&str>, enabled: bool, pick: Pick| {
             let shown = key.and_then(|k| self.keymap.label(k));
-            if crate::kit::menu::action(ui, name, shown.as_deref(), enabled).clicked() {
+            if Entry::new(name).icon(icon).key(shown.as_deref()).enabled(enabled).compact().show(ui).clicked() {
                 picked = Some(pick);
                 ui.close();
             }
         };
-        item(ui, "Cut", Some("selection.cut"), acting, Pick::Key("selection.cut"));
-        item(ui, "Copy", Some("selection.copy"), acting, Pick::Key("selection.copy"));
+        item(ui, icons::CUT, "Cut", Some("selection.cut"), acting, Pick::Key("selection.cut"));
+        item(ui, icons::COPY, "Copy", Some("selection.copy"), acting, Pick::Key("selection.copy"));
         let pastes = self.copied.is_some_and(|n| n > 0);
-        item(ui, "Paste", Some("selection.paste"), pastes, Pick::Key("selection.paste"));
-        item(ui, "Duplicate", Some("selection.duplicate"), acting, Pick::Key("selection.duplicate"));
-        item(ui, "Delete", Some("selection.delete"), acting, Pick::Delete);
+        item(ui, icons::PASTE, "Paste", Some("selection.paste"), pastes, Pick::Key("selection.paste"));
+        item(ui, icons::DUPLICATE, "Duplicate", Some("selection.duplicate"), acting, Pick::Key("selection.duplicate"));
+        item(ui, icons::DELETE, "Delete", Some("selection.delete"), acting, Pick::Delete);
         crate::kit::menu::separator(ui);
         // No Select all: Ctrl+A is quicker.
-        item(ui, "Invert selection", None, notes, Pick::InvertSelection);
+        item(ui, icons::INVERT, "Invert selection", None, notes, Pick::InvertSelection);
         crate::kit::menu::separator(ui);
         let quantizes = notes && !(state.acting().is_empty() && state.span.is_some());
-        item(ui, "Quantize", Some("pianoRoll.quantize"), quantizes, Pick::Key("pianoRoll.quantize"));
-        item(ui, "Quantize settings…", None, true, Pick::QuantizeSettings);
+        item(ui, icons::QUANTIZE, "Quantize", Some("pianoRoll.quantize"), quantizes, Pick::Key("pianoRoll.quantize"));
+        item(ui, icons::SETTINGS, "Quantize settings…", None, true, Pick::QuantizeSettings);
         let muted = self.acting_notes(state).all(|n| n.muted);
         let (word, mute) = if acting && muted { ("Unmute", false) } else { ("Mute", true) };
-        item(ui, word, Some("selection.mute"), acting, Pick::Mute(mute));
-        item(ui, "Split here", None, !self.split_notes(state, at).is_empty(), Pick::Split);
-        item(ui, "Chop on grid", None, acting, Pick::Key("pianoRoll.chopNotes"));
+        item(
+            ui,
+            if mute { icons::MUTE } else { icons::UNMUTE },
+            word,
+            Some("selection.mute"),
+            acting,
+            Pick::Mute(mute),
+        );
+        item(ui, icons::SPLIT, "Split here", None, !self.split_notes(state, at).is_empty(), Pick::Split);
+        item(ui, icons::CHOP, "Chop on grid", None, acting, Pick::Key("pianoRoll.chopNotes"));
         // Reverse turns the notes round in time (the Notes tab's Reverse); Invert selection above
         // changes what is selected, not the notes.
-        item(ui, "Reverse", None, acting, Pick::Reverse);
+        item(ui, icons::REVERSE, "Reverse", None, acting, Pick::Reverse);
         crate::kit::menu::separator(ui);
-        item(ui, "Loop selection", None, self.selection_span(state).is_some(), Pick::LoopSelection);
+        item(ui, icons::LOOP, "Loop selection", None, self.selection_span(state).is_some(), Pick::LoopSelection);
         // The start marker and the loop's start only: their ends are dragged on the ruler, and
         // Loop selection sets both of the loop's ends.
-        item(ui, "Set start here", None, true, Pick::Marker(RulerPart::StartMarker));
-        item(ui, "Set loop start here", None, true, Pick::Marker(RulerPart::LoopStart));
+        item(ui, icons::START, "Set start here", None, true, Pick::Marker(RulerPart::StartMarker));
+        item(ui, icons::LOOP_START, "Set loop start here", None, true, Pick::Marker(RulerPart::LoopStart));
         crate::kit::menu::separator(ui);
         let span = state.span.is_some();
         item(
             ui,
+            icons::JOIN,
             "Join notes",
             Some("pianoRoll.join"),
             PianoRollState::joins(&clip.notes, state.acting()),
             Pick::Key("pianoRoll.join"),
         );
         let fits = span && acting;
-        item(ui, "Fit to time selection", Some("pianoRoll.fitToTime"), fits, Pick::Key("pianoRoll.fitToTime"));
-        item(ui, "Crop clip to time selection", Some("pianoRoll.crop"), span, Pick::Key("pianoRoll.crop"));
+        item(
+            ui,
+            icons::FIT,
+            "Fit to time selection",
+            Some("pianoRoll.fitToTime"),
+            fits,
+            Pick::Key("pianoRoll.fitToTime"),
+        );
+        item(ui, icons::CROP, "Crop clip to time selection", Some("pianoRoll.crop"), span, Pick::Key("pianoRoll.crop"));
         let arranged = clip.address.get("scene").is_none();
         let (name, pick) = if span {
             ("Split clip at the time selection", Pick::SplitClipSpan)
@@ -247,18 +263,18 @@ impl MenuCx<'_> {
             ("Split clip here", Pick::SplitClipHere)
         };
         let splits = arranged && (span || self.split_here(at).is_some());
-        item(ui, name, None, splits, pick);
-        item(ui, "Set the clip's first beat here", None, self.origin_ok(at), Pick::Origin);
+        item(ui, icons::SPLIT, name, None, splits, pick);
+        item(ui, icons::ORIGIN, "Set the clip's first beat here", None, self.origin_ok(at), Pick::Origin);
         crate::kit::menu::separator(ui);
         let mpe = if state.expression.is_some() { "Hide MPE" } else { "Show MPE" };
-        item(ui, mpe, None, true, Pick::Expression);
+        item(ui, icons::EXPRESSION, mpe, None, true, Pick::Expression);
         if state.expression.is_some() {
             let targets = if state.mpe.bend_targets { "Hide bend targets" } else { "Show bend targets" };
-            item(ui, targets, None, true, Pick::BendTargets);
+            item(ui, icons::TARGETS, targets, None, true, Pick::BendTargets);
             let bends = if self.bent { "Draw bends as lines" } else { "Draw bends as bent notes" };
-            item(ui, bends, None, true, Pick::BentNotes);
+            item(ui, icons::BENDS, bends, None, true, Pick::BentNotes);
             let curved = state.acting().iter().any(|i| clip.notes.get(*i).is_some_and(|n| n.expression().is_some()));
-            item(ui, "Clear expression", None, curved, Pick::ClearExpression);
+            item(ui, icons::ERASE, "Clear expression", None, curved, Pick::ClearExpression);
         }
         // No zoom items: Z and Shift+Z are quicker than the menu, which the grid already makes long.
         crate::kit::menu::separator(ui);

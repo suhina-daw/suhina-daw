@@ -1390,21 +1390,37 @@ fn plugin_button(
 /// Native editors sit above egui. Reserve the popup bounds in the same pixels
 /// as the placement without changing the size requested from the plug-in.
 pub(crate) fn make_room_for_menus(ctx: &egui::Context, places: &mut [EditorPlace]) {
-    if places.is_empty() || !egui::Popup::is_any_open(ctx) {
+    if places.is_empty() {
         return;
     }
+    // Visible area ids also include the previous pass. Only a frame actually painted in
+    // this pass may cover an editor. Tooltips and explicitly opened lists need no popup id.
     let scale = ctx.pixels_per_point();
-    ctx.memory(|memory| {
-        for layer in memory.areas().visible_layer_ids() {
-            if layer.order != egui::Order::Foreground {
-                continue;
-            }
-            let Some(rect) = memory.area_rect(layer.id) else { continue };
-            for place in &mut *places {
-                clip_for_menu(&mut place.placement, Rect::from_min_max(rect.min * scale, rect.max * scale));
-            }
-        }
+    let declared = crate::kit::floating::declared(ctx);
+    let layers = ctx.memory(|memory| memory.areas().visible_layer_ids());
+    let mut bounds = ctx.graphics(|graphics| {
+        layers
+            .into_iter()
+            .filter_map(|layer| {
+                if !matches!(layer.order, egui::Order::Foreground | egui::Order::Tooltip)
+                    || matches!(declared.get(&layer.id), Some(crate::kit::floating::Kind::Own))
+                {
+                    return None;
+                }
+                let (_, frame) = crate::kit::floating::find_frame(graphics.get(layer)?)?;
+                Some(Rect::from_min_max(frame.rect.min * scale, frame.rect.max * scale))
+            })
+            .collect::<Vec<_>>()
     });
+    // The rectangular fallback is order-sensitive. Clip larger surfaces first.
+    bounds.sort_by(|a, b| {
+        b.area().total_cmp(&a.area()).then(a.left().total_cmp(&b.left())).then(a.top().total_cmp(&b.top()))
+    });
+    for rect in bounds {
+        for place in &mut *places {
+            clip_for_menu(&mut place.placement, rect);
+        }
+    }
     for place in places {
         settle_menus(&mut place.placement);
     }
@@ -1426,7 +1442,12 @@ fn clip_for_menu(p: &mut Placement, menu: Rect) {
     }
     #[cfg(target_os = "windows")]
     {
-        let Some(slot) = p.menus.iter_mut().find(|r| **r == [0; 4]) else { return };
+        let Some(slot) = p.menus.iter_mut().find(|r| **r == [0; 4]) else {
+            // A deeper submenu than the native region can hold must still be clickable.
+            p.clip_width = 0;
+            p.clip_height = 0;
+            return;
+        };
         let r = visible.intersect(menu).translate(-visible.min.to_vec2());
         if r.is_positive() {
             *slot =
@@ -2504,17 +2525,26 @@ pub(crate) fn show_ara_steps(
         }
         egui::Popup::context_menu(&response).align(egui::RectAlign::TOP_START).align_alternatives(&[]).show(|ui| {
             use crate::kit::menu;
-            if menu::entry(ui, "Open editor", None, true).clicked() {
+            if menu::command(ui, menu::icons::WINDOW, "Open editor", None, true).clicked() {
                 actions.push(Action::new("view.araStage", params(*device)));
                 ui.close();
             }
-            if menu::entry(ui, "Render", None, !rendering && (printed || info.live == Some(*device))).clicked() {
+            if menu::command(
+                ui,
+                menu::icons::AUDIO,
+                "Render",
+                None,
+                !rendering && (printed || info.live == Some(*device)),
+            )
+            .clicked()
+            {
                 actions.push(Action::new("view.araRender", params(*device)));
                 ui.close();
             }
             if printed
-                && menu::entry(
+                && menu::command(
                     ui,
+                    if info.preview == Some(*device) { menu::icons::MUTE } else { menu::icons::UNMUTE },
                     if info.preview == Some(*device) { "End preview" } else { "Listen live" },
                     None,
                     !rendering,
@@ -2526,9 +2556,9 @@ pub(crate) fn show_ara_steps(
                 ui.close();
             }
             menu::separator(ui);
-            menu::submenu(ui, "Delete from track", false, |ui| {
+            menu::Entry::new("Delete from track").icon(menu::icons::DELETE).submenu(ui, |ui| {
                 menu::hint(ui, "Removes this editor for all clips. Printed audio stays.");
-                if menu::entry(ui, "Delete", None, !rendering).clicked() {
+                if menu::command(ui, menu::icons::DELETE, "Delete", None, !rendering).clicked() {
                     actions.push(Action::new("device.remove", json!({"track":track.0,"device":device})));
                     ui.close();
                 }

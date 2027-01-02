@@ -6,6 +6,7 @@
 //! the browser turns them into its own selection, previews and drags.
 
 use crate::kit::controls;
+use crate::kit::menu::icons;
 use std::collections::HashSet;
 
 use egui::{Color32, CornerRadius, Key, PointerButton, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -900,17 +901,25 @@ fn map_area(ui: &mut Ui, rect: Rect, view: &mut MapView, content: &Content<'_>, 
             return;
         };
         {
-            if crate::kit::menu::entry(ui, "Show similar", None, true).clicked() {
+            if crate::kit::menu::command(ui, icons::FIND, "Show similar", None, true).clicked() {
                 events.push(MapEvent::Similar(i));
                 ui.close();
             }
             let pinned = points.get(i).is_some_and(|p| p.pinned);
-            if crate::kit::menu::entry(ui, if pinned { "Unpin" } else { "Pin" }, None, true).clicked() {
+            if crate::kit::menu::command(
+                ui,
+                if pinned { icons::UNPIN } else { icons::PIN },
+                if pinned { "Unpin" } else { "Pin" },
+                None,
+                true,
+            )
+            .clicked()
+            {
                 events.push(MapEvent::Pin(i));
                 ui.close();
             }
             if !tags.is_empty() {
-                crate::kit::menu::submenu(ui, "Tag", false, |ui| {
+                crate::kit::menu::Entry::new("Tag").icon(icons::TAG).submenu(ui, |ui| {
                     for tag in tags {
                         let on = points.get(i).is_some_and(|p| p.tags.contains(tag));
                         if crate::kit::menu::toggle(ui, tag.as_str(), on).clicked() {
@@ -921,13 +930,15 @@ fn map_area(ui: &mut Ui, rect: Rect, view: &mut MapView, content: &Content<'_>, 
                 });
             }
             if let Some(point) = points.get(i) {
-                crate::kit::menu::submenu(ui, "Kind", false, |ui| kind_menu(ui, i, point, events));
+                crate::kit::menu::Entry::new("Kind")
+                    .icon(icons::AUDIO)
+                    .submenu(ui, |ui| kind_menu(ui, i, point, events));
             }
-            if crate::kit::menu::entry(ui, "Show in folder", None, true).clicked() {
+            if crate::kit::menu::command(ui, icons::FOLDER_OPEN, "Show in folder", None, true).clicked() {
                 events.push(MapEvent::ShowInFolder(i));
                 ui.close();
             }
-            if crate::kit::menu::entry(ui, "Copy to folder…", None, true).clicked() {
+            if crate::kit::menu::command(ui, icons::COPY, "Copy to folder…", None, true).clicked() {
                 events.push(MapEvent::CopyTo(i));
                 ui.close();
             }

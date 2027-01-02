@@ -31,6 +31,7 @@ use super::edits::Effect;
 use super::{Layout, PianoClip, PianoRollState, Tool, nearest_line};
 use crate::interaction::key_name::key_name;
 use crate::interaction::timeline_grid::TimelineGrid;
+use crate::kit::menu::icons;
 use crate::kit::widgets::Action;
 
 /// How far from a point or a line, in points, a press takes it.
@@ -1568,10 +1569,10 @@ fn lfo_menu(cx: &Cx<'_>, state: &mut PianoRollState, actions: &mut Vec<Action>) 
         .show(cx.ui.ctx(), |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.set_min_width(140.0);
-                if crate::kit::menu::action(ui, "Bake into points", None, true).clicked() {
+                if crate::kit::menu::Entry::new("Bake into points").icon(icons::POINT).compact().show(ui).clicked() {
                     picked = Some("bake");
                 }
-                if crate::kit::menu::action(ui, "Delete LFO", None, true).clicked() {
+                if crate::kit::menu::Entry::new("Delete LFO").icon(icons::DELETE).compact().show(ui).clicked() {
                     picked = Some("delete");
                 }
             });
@@ -1940,10 +1941,12 @@ fn point_menu(cx: &Cx<'_>, state: &mut PianoRollState, actions: &mut Vec<Action>
                 ui.set_min_width(120.0);
                 match &mut typed {
                     None => {
-                        if crate::kit::menu::action(ui, "Edit value…", None, true).clicked() {
+                        if crate::kit::menu::Entry::new("Edit value…").icon(icons::RENAME).compact().show(ui).clicked()
+                        {
                             picked = Some("edit");
                         }
-                        if crate::kit::menu::action(ui, "Delete point", None, true).clicked() {
+                        if crate::kit::menu::Entry::new("Delete point").icon(icons::DELETE).compact().show(ui).clicked()
+                        {
                             picked = Some("delete");
                         }
                     }

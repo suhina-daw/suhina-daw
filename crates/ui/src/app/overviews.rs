@@ -431,12 +431,14 @@ impl App {
         let lit = widgets::lit_toggle(ui, &response, BUTTON.id("mixer-toggle"), &[Checked], on);
         let (fill, ink) = lit.colors();
         widgets::toggle_surface(painter, button, &lit.el, &response, fill, lit.toggle.image(lit.lit), 2.0);
-        // Three faders, their caps at different heights.
-        for (x, cap) in [(-5.0, 2.0), (0.0, -2.5), (5.0, 0.5)] {
-            let at = button.center() + Vec2::new(x, 0.0);
-            painter.vline(at.x, at.y - 5.0..=at.y + 5.0, egui::Stroke::new(1.0, ink));
-            painter.rect_filled(Rect::from_center_size(at + Vec2::new(0.0, cap), Vec2::new(4.0, 2.5)), 0.5, ink);
-        }
+        let mixer = crate::kit::element::ICON.attribute("kind", "mixer").attr(Checked, on).look();
+        let size = mixer.font_size_or(18.0).clamp(1.0, button.width().min(button.height()).max(1.0));
+        crate::kit::skin::paint_icon(
+            painter,
+            Rect::from_center_size(button.center(), Vec2::splat(size)),
+            include_str!("../../../../assets/icons/status/mixer.svg"),
+            mixer.own_color_or(ink),
+        );
         drop(lit);
         if response.clicked() {
             self.toggle_mixer();
@@ -454,15 +456,15 @@ impl App {
         let mut numbers = view.mixer_insert_numbers;
         let mut toggled = false;
         egui::Popup::menu(&options).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            toggled = crate::kit::menu::toggle(ui, "Mixer", on).clicked();
+            toggled = crate::kit::menu::Entry::new("Mixer").check(on).show(ui).clicked();
             crate::kit::menu::separator(ui);
             for (words, shown) in ["Inputs and outputs", "Inserts", "Sends"].into_iter().zip(&mut shown) {
-                if crate::kit::menu::toggle(ui, words, *shown).clicked() {
+                if crate::kit::menu::Entry::new(words).check(*shown).show(ui).clicked() {
                     *shown = !*shown;
                 }
             }
             crate::kit::menu::separator(ui);
-            if crate::kit::menu::toggle(ui, "Insert numbers", numbers).clicked() {
+            if crate::kit::menu::Entry::new("Insert numbers").check(numbers).show(ui).clicked() {
                 numbers = !numbers;
             }
         });

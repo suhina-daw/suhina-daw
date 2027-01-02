@@ -111,10 +111,15 @@ pub struct ModulatedParamBox {
     pub monitor_index: Option<usize>,
     /// The LFO device driving it, where it sits on the track.
     pub source: DeviceAt,
+    /// The LFO device's stable id, which Map mode is started with.
+    pub source_id: suhina_engine::model::DeviceId,
     /// The LFO device's shown name.
     pub source_name: String,
     /// The LFO's mapping slot, 1 to 8.
     pub slot: u8,
+    /// The mapping's range on the parameter's 0 to 1 travel (`min > max` inverts).
+    pub min: f64,
+    pub max: f64,
     /// Whether the mapping swings bipolar around the base or adds its span unipolar.
     pub bipolar: bool,
     /// The target parameter's bounds, for the secondary modulation indicator.
@@ -1525,8 +1530,11 @@ fn annotate_lfo(
                     param: param.clone(),
                     monitor_index,
                     source: DeviceAt::at(source_index),
+                    source_id: mapping.source,
                     source_name,
                     slot: mapping.slot,
+                    min: mapping.min,
+                    max: mapping.max,
                     bipolar: mapping.bipolar,
                     min_bound,
                     max_bound,

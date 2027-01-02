@@ -56,7 +56,7 @@ pub(super) fn send_knob(
         committed = frame.committed;
         actions.extend(frame.action);
     }
-    response.context_menu(|ui| {
+    crate::kit::menu::context(&response, |ui| {
         for (pre, label) in [(true, "Before the fader (pre)"), (false, "After the fader (post)")] {
             if crate::kit::menu::item(ui, label, send.pre_fader == pre).clicked() {
                 let mode = if pre { "pre" } else { "post" };
@@ -68,6 +68,7 @@ pub(super) fn send_knob(
             }
         }
         crate::interaction::outputs::remove_send_entry(ui, track, send.target, actions);
+        super::lane_menu::grid_section(ui, state);
     });
     let shown = match state.gesture.send().copied() {
         Some((t, r, v)) if t == track && r == send.target => v,

@@ -11,6 +11,7 @@ use serde_json::json;
 
 use crate::detail::detail_view::{DeviceAt, GraphParameter, ParamModulation};
 use crate::detail::device_widgets::PanelState;
+use crate::kit::menu::icons;
 use crate::kit::theme;
 use crate::kit::widgets::{self, Action};
 
@@ -252,8 +253,91 @@ pub(crate) fn target_click(
     }
 }
 
-/// The menu a click on a mapped parameter opens: who drives it, and a Delete button that
-/// unmaps it. A control moving several mapped parameters offers one entry for each.
+/// One LFO mapping as its menu shows and edits it.
+struct MappingMenu<'a> {
+    track: suhina_engine::model::TrackId,
+    source: &'a DeviceAt,
+    source_id: suhina_engine::model::DeviceId,
+    slot: u8,
+    param_name: &'a str,
+    min: f64,
+    max: f64,
+    bipolar: bool,
+}
+
+impl MappingMenu<'_> {
+    /// The `lfo.setRange` that gives the mapping this range and polarity.
+    fn set_range(&self, min: f64, max: f64, bipolar: bool) -> Action {
+        Action::new(
+            "lfo.setRange",
+            json!({
+                "track": self.track.0,
+                "device": self.source.value(),
+                "slot": self.slot,
+                "min": min,
+                "max": max,
+                "bipolar": bipolar,
+            }),
+        )
+    }
+
+    /// The mapping's rows: its range and polarity, which leave the menu open, then a new target
+    /// for the slot and Delete, which close it.
+    fn show(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        use crate::kit::menu;
+        let of = format!("{} from LFO slot {}", self.param_name, self.slot);
+        for (caption, word, end, low) in [("Min", "Minimum", self.min, true), ("Max", "Maximum", self.max, false)] {
+            let mut percent = (end * 100.0).clamp(0.0, 100.0) as f32;
+            let name = format!("{word} of {of}");
+            let shown = |v: f32| format!("{v:.0} %");
+            let response = menu::named_slider(ui, (caption, name.as_str()), &mut percent, 0.0..=100.0, 1.0, shown)
+                .on_hover_text(
+                    "How far along the parameter's travel the LFO reaches. Min above Max turns it upside down.",
+                );
+            if response.changed() {
+                let set = (f64::from(percent) / 100.0).clamp(0.0, 1.0);
+                // Only the end that moved is written, so the other keeps what it holds between steps.
+                let (min, max) = if low { (set, self.max) } else { (self.min, set) };
+                let mut action = self.set_range(min, max, self.bipolar);
+                // A drag is one undo step, which the window ends when the button is let go of.
+                if response.dragged() {
+                    action.params["gesture"] =
+                        json!(format!("lfo-menu-range:{}:{}:{}:{word}", self.track.0, self.source.value(), self.slot));
+                }
+                actions.push(action);
+            }
+        }
+        let bipolar =
+            menu::Entry::new("Bipolar").check(self.bipolar).named(&format!("Bipolar modulation of {of}")).show(ui);
+        if bipolar
+            .on_hover_text("On: the LFO swings around the parameter's own value. Off: it adds the range to it.")
+            .clicked()
+        {
+            actions.push(self.set_range(self.min, self.max, !self.bipolar));
+        }
+        menu::separator(ui);
+        let target = menu::Entry::new("Choose another target")
+            .icon(icons::MAP)
+            .named(&format!("Choose another target for LFO slot {}", self.slot))
+            .show(ui)
+            .on_hover_text("Click another parameter to move the mapping to it. Esc cancels.");
+        if target.clicked() {
+            arm(ui.ctx(), self.track, self.source, self.source_id, self.slot);
+            ui.close();
+        }
+        if menu::Entry::new("Delete").icon(icons::DELETE).named(&format!("Unmap {of}")).show(ui).clicked() {
+            actions.push(Action::new(
+                "lfo.unmap",
+                json!({ "track": self.track.0, "device": self.source.value(), "slot": self.slot }),
+            ));
+            ui.close();
+        }
+    }
+}
+
+/// The menu a click on a mapped parameter opens: who drives it, the mapping's range and polarity,
+/// another target for its slot, and Delete. A control moving several mapped parameters shows the
+/// rows of each.
 pub(crate) fn mapped_popups(
     response: &egui::Response,
     mappings: &[(&crate::detail::detail_view::ModulatedParamBox, &str)],
@@ -263,7 +347,8 @@ pub(crate) fn mapped_popups(
     if mappings.is_empty() {
         return;
     }
-    egui::Popup::menu(response).gap(4.0).show(|ui| {
+    let popup = egui::Popup::menu(response).gap(4.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    crate::kit::menu::show(popup, |ui| {
         ui.set_min_width(190.0);
         for (index, (mapping, param_name)) in mappings.iter().enumerate() {
             if index > 0 {
@@ -272,18 +357,17 @@ pub(crate) fn mapped_popups(
             crate::kit::menu::heading(ui, &format!("{} · LFO slot {}", mapping.source_name, mapping.slot));
             crate::kit::menu::hint(ui, &format!("{param_name} is driven by the LFO"));
             crate::kit::menu::separator(ui);
-            let label = format!("Unmap {param_name} from LFO slot {}", mapping.slot);
-            if crate::kit::menu::Entry::new("Delete").named(&label).show(ui).clicked() {
-                actions.push(Action::new(
-                    "lfo.unmap",
-                    json!({
-                        "track": track.0,
-                        "device": mapping.source.value(),
-                        "slot": mapping.slot,
-                    }),
-                ));
-                ui.close();
+            MappingMenu {
+                track,
+                source: &mapping.source,
+                source_id: mapping.source_id,
+                slot: mapping.slot,
+                param_name,
+                min: mapping.min,
+                max: mapping.max,
+                bipolar: mapping.bipolar,
             }
+            .show(ui, actions);
         }
     });
 }
@@ -1003,8 +1087,27 @@ pub(crate) fn show_mappings(
             let response = ui.interact(
                 text_rect,
                 ui.scope_id().with(("lfo-slot-target", track.0, &source_at.0, ordinal)),
-                Sense::hover(),
+                Sense::click(),
             );
+            let name = format!("LFO slot {ordinal} drives {} of {}", mapping.param_name, mapping.target_name);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, name.as_str()));
+            let popup =
+                egui::Popup::context_menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            crate::kit::menu::show(popup, |ui| {
+                ui.set_min_width(190.0);
+                crate::kit::menu::heading(ui, &format!("{} · {}", mapping.target_name, mapping.param_name));
+                MappingMenu {
+                    track,
+                    source: source_at,
+                    source_id: state.device,
+                    slot: ordinal,
+                    param_name: &mapping.param_name,
+                    min: mapping.min,
+                    max: mapping.max,
+                    bipolar: mapping.bipolar,
+                }
+                .show(ui, actions);
+            });
             let clamp = match mapping.clamped {
                 1 => " · clamped at minimum",
                 2 => " · clamped at maximum",

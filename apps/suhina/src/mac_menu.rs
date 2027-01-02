@@ -127,7 +127,7 @@ fn append(parent: &Submenu, entries: &[Entry], lines: &mut Vec<Line>, items: &mu
                 items.push((line.id().clone(), item.id.clone()));
                 lines.push(Line::Item(line));
             }
-            Entry::Submenu { label, enabled, entries } => {
+            Entry::Submenu { label, enabled, entries, .. } => {
                 let submenu = Submenu::new(label, *enabled);
                 lines.push(Line::Submenu(submenu.clone()));
                 append(&submenu, entries, lines, items)?;
@@ -168,7 +168,7 @@ fn states(menus: &[menus::Menu]) -> Vec<(String, bool)> {
             match entry {
                 Entry::Separator => {}
                 Entry::Item(item) => out.push((item.label.clone(), item.enabled)),
-                Entry::Submenu { label, enabled, entries } => {
+                Entry::Submenu { label, enabled, entries, .. } => {
                     out.push((label.clone(), *enabled));
                     lines(entries, out);
                 }
@@ -249,6 +249,7 @@ mod tests {
                 Entry::Separator,
                 Entry::Submenu {
                     label: "Open recent".into(),
+                    icon: suhina_ui::kit::menu::icons::CLOCK,
                     enabled: recent > 0,
                     entries: (0..recent).map(|i| Item::new(format!("menu.recent.{i}"), "A").into()).collect(),
                 },

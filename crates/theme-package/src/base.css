@@ -401,7 +401,8 @@ fader-rail[kind="clip"] { background-color: var(--control-background); }
    entries of a list and its field, and the MIDI tools' tabs. */
 list-row[kind="menu"], button[kind="entry"] { background-color: transparent; color: var(--text-primary); }
 list-row[kind="menu"]:hover, button[kind="entry"]:hover { background-color: var(--control-hoverBackground); }
-list-row[kind="menu"][selected], button[kind="entry"][checked] { background-color: var(--control-selectedBackground); color: var(--text-inverse); }
+/* The chosen one is tinted, not filled as a lit switch is: a menu is mostly words. */
+list-row[kind="menu"][selected], button[kind="entry"][checked] { background-color: color-mix(in srgb, var(--accent) 26%, transparent); color: var(--text-primary); }
 list-row[kind="menu"]:disabled, button[kind="entry"]:disabled { color: var(--text-hint); }
 dropdown[kind="panel"] { background-color: var(--control-background); color: var(--text-value); }
 dropdown[kind="panel"]:hover { background-color: var(--control-hoverBackground); }

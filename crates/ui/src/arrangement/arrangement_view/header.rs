@@ -304,41 +304,45 @@ pub(super) fn track_header(
     let selection = state.selected_tracks.clone();
     // Open until a click outside: its items close it themselves, and a color dragged in its
     // picker does not (#712).
-    egui::Popup::context_menu(&body).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        let into: Vec<(TrackId, String)> = nesting::move_targets(nest.places, lane.track)
-            .into_iter()
-            .filter_map(|g| nest.groups.iter().find(|(t, _)| *t == g).cloned())
-            .collect();
-        let frozen = |track: TrackId| {
-            let lane = timeline.lanes.iter().find(|l| l.track == track)?;
-            (lane.kind == ColumnKind::Track && !lane.folder).then_some(lane.frozen.is_some())
-        };
-        let freeze_with = menus::freeze_with(lane.track, &selection, frozen);
-        let menu = TrackMenu {
-            track: lane.track,
-            name: &lane.name,
-            color: lane.color,
-            is_group: lane.kind == ColumnKind::Group,
-            folder: lane.folder,
-            sends: (lane.kind != ColumnKind::Return && !lane.folder)
-                .then_some((lane.sends.as_slice(), timeline.send_targets.as_slice())),
-            selection: &selection,
-            into: &into,
-            out: nesting::out_of_group(nest.places, lane.track),
-            midi: lane.plays_notes.then_some((&lane.midi_input, timeline.midi_ports.as_slice())),
-            midi_out: lane.plays_notes.then_some(menus::MidiTo {
-                output: &lane.midi_output,
-                ports: timeline.midi_output_ports.as_slice(),
-                tracks: &lane.midi_targets,
-            }),
-            audio: lane.plays_audio.then_some((&lane.audio_input, timeline.input_channels)),
-            tracks_copied: state.tracks_copied,
-            key_readers: &timeline.key_readers,
-            frozen: frozen(lane.track),
-            freeze_with: &freeze_with,
-        };
-        menus::track_menu(ui, &menu, actions);
-    });
+    crate::kit::menu::show(
+        egui::Popup::context_menu(&body).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+        |ui| {
+            let into: Vec<(TrackId, String)> = nesting::move_targets(nest.places, lane.track)
+                .into_iter()
+                .filter_map(|g| nest.groups.iter().find(|(t, _)| *t == g).cloned())
+                .collect();
+            let frozen = |track: TrackId| {
+                let lane = timeline.lanes.iter().find(|l| l.track == track)?;
+                (lane.kind == ColumnKind::Track && !lane.folder).then_some(lane.frozen.is_some())
+            };
+            let freeze_with = menus::freeze_with(lane.track, &selection, frozen);
+            let menu = TrackMenu {
+                track: lane.track,
+                name: &lane.name,
+                color: lane.color,
+                is_group: lane.kind == ColumnKind::Group,
+                folder: lane.folder,
+                sends: (lane.kind != ColumnKind::Return && !lane.folder)
+                    .then_some((lane.sends.as_slice(), timeline.send_targets.as_slice())),
+                selection: &selection,
+                into: &into,
+                out: nesting::out_of_group(nest.places, lane.track),
+                midi: lane.plays_notes.then_some((&lane.midi_input, timeline.midi_ports.as_slice())),
+                midi_out: lane.plays_notes.then_some(menus::MidiTo {
+                    output: &lane.midi_output,
+                    ports: timeline.midi_output_ports.as_slice(),
+                    tracks: &lane.midi_targets,
+                }),
+                audio: lane.plays_audio.then_some((&lane.audio_input, timeline.input_channels)),
+                tracks_copied: state.tracks_copied,
+                key_readers: &timeline.key_readers,
+                frozen: frozen(lane.track),
+                freeze_with: &freeze_with,
+            };
+            menus::track_menu(ui, &menu, actions);
+            super::lane_menu::grid_section(ui, state);
+        },
+    );
     work_trace.mark("interaction");
     let selected = state.selected_tracks.contains(&lane.track) || state.focus == Some(lane.track);
     // A selected track's header is filled with the one selection color every selected header

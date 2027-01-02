@@ -494,7 +494,7 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
 
     // Name: edited in place, applied with Enter.
     let id = Id::unique(("rename", track));
-    let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| menu.name.to_string());
+    let mut text = menu::draft(ui, id, menu.name);
     let response = crate::kit::widgets::text_input(
         ui,
         egui::TextEdit::singleline(&mut text)
@@ -507,11 +507,10 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
         if !name.is_empty() && name != menu.name {
             actions.push(Action::new("track.rename", json!({ "track": track, "name": name })));
         }
-        ui.data_mut(|d| d.remove::<String>(id));
         ui.close();
         return;
     }
-    ui.data_mut(|d| d.insert_temp(id, text));
+    menu::keep_draft(ui, id, menu.name, text);
 
     // Color: the palette every color choice offers.
     // A color picked with several tracks selected colors them all.
@@ -520,7 +519,7 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
     color_picker::track_row(ui, menu.color, selected, actions);
     // A group's tracks, at any depth, and their clips: its color, so the group reads as one in
     // every view.
-    if menu.is_group && menu::entry(ui, "Recolor group", None, true).clicked() {
+    if menu.is_group && menu::command(ui, menu::icons::COLOR, "Recolor group", None, true).clicked() {
         // The color the group shows: one it was never given is worked out from its place.
         let params = json!({ "track": track, "color": color_picker::hex(menu.color), "clips": true });
         actions.push(Action::new("track.colorGroup", params));
@@ -539,11 +538,11 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
             actions.push(Action::new(id, own));
         }
     };
-    if menu::entry(ui, "Assign track color to all clips", None, true).clicked() {
+    if menu::command(ui, menu::icons::COLOR, "Assign track color to all clips", None, true).clicked() {
         each("clip.setColor", &|t| json!({ "track": t, "color": "none" }), actions);
         ui.close();
     }
-    if menu::entry(ui, "Assign track name to clips", None, true).clicked() {
+    if menu::command(ui, menu::icons::RENAME, "Assign track name to clips", None, true).clicked() {
         each("track.renameClips", &|t| json!({ "track": t }), actions);
         ui.close();
     }
@@ -554,28 +553,38 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
             (true, true) => ("Unfreeze", "track.unfreeze"),
             (true, false) => ("Unfreeze selected tracks", "track.unfreeze"),
         };
-        if menu::entry(ui, label, None, true).clicked() {
+        if menu::command(ui, if frozen { menu::icons::UNFREEZE } else { menu::icons::FREEZE }, label, None, true)
+            .clicked()
+        {
             let tracks: Vec<u32> = std::iter::once(track).chain(menu.freeze_with.iter().map(|t| t.0)).collect();
             actions.push(Action::new(command, json!({ "tracks": tracks })));
             ui.close();
         }
     }
     if let Some((input, channels)) = menu.audio {
-        menu::submenu(ui, &format!("Audio input: {}", audio_input_text(input)), false, |ui| {
-            audio_input_choices(ui, menu.track, input, channels, actions);
-        });
+        menu::Entry::new(&format!("Audio input: {}", audio_input_text(input))).icon(menu::icons::INPUT).submenu(
+            ui,
+            |ui| {
+                audio_input_choices(ui, menu.track, input, channels, actions);
+            },
+        );
     }
     if let Some((input, ports)) = menu.midi {
-        menu::submenu(ui, &format!("MIDI input: {}", midi_input_text(input)), false, |ui| {
-            midi_input_choices(ui, menu.track, input, ports, actions);
-        });
+        menu::Entry::new(&format!("MIDI input: {}", midi_input_text(input))).icon(menu::icons::INPUT).submenu(
+            ui,
+            |ui| {
+                midi_input_choices(ui, menu.track, input, ports, actions);
+            },
+        );
     }
     if let Some(to) = menu.midi_out {
-        menu::submenu(ui, &format!("MIDI To: {}", midi_output_text(to.output, to.tracks)), false, |ui| {
-            midi_output_choices(ui, menu.track, to, actions);
-        });
+        menu::Entry::new(&format!("MIDI To: {}", midi_output_text(to.output, to.tracks)))
+            .icon(menu::icons::OUTPUT)
+            .submenu(ui, |ui| {
+                midi_output_choices(ui, menu.track, to, actions);
+            });
     }
-    if menu::entry(ui, "Add Faust device…", Some(&shown("Ctrl+Shift+F")), true).clicked() {
+    if menu::command(ui, menu::icons::ADD, "Add Faust device…", Some(&shown("Ctrl+Shift+F")), true).clicked() {
         actions.push(Action::new("ui.addFaust", json!({ "track": track })));
         ui.close();
     }
@@ -584,7 +593,7 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
     let readers: Vec<&KeyReader> =
         menu.key_readers.iter().filter(|r| !r.refused.contains(&menu.track) && !menu.is_group).collect();
     if !readers.is_empty() {
-        menu::submenu(ui, "Sidechain to", false, |ui| {
+        menu::Entry::new("Sidechain to").icon(menu::icons::KEY).submenu(ui, |ui| {
             ui.set_min_width(240.0);
             // A search field over a list that scrolls, as the parameter chooser has: a project
             // with many keyed devices listed them all, taller than the screen.
@@ -655,13 +664,13 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
     let tracks: Vec<u32> = if selected { menu.selection.iter().map(|t| t.0).collect() } else { vec![track] };
     gather_items(ui, menu, selected, &tracks, actions);
     if let Some((sends, targets)) = menu.sends {
-        menu::submenu(ui, "Send to", !sends.is_empty(), |ui| {
+        menu::Entry::new("Send to").icon(menu::icons::SEND).marked(!sends.is_empty()).submenu(ui, |ui| {
             let of = crate::interaction::outputs::SendsOf { track: menu.track, sends, selection: menu.selection };
             crate::interaction::outputs::send_list(ui, &of, targets, actions);
         });
     }
     // A bus of its own for the tracks, which stay where they are (`docs/spec/buses.md`).
-    if !menu.folder && menu::entry(ui, "Route to new bus", None, true).clicked() {
+    if !menu.folder && menu::command(ui, menu::icons::BUS, "Route to new bus", None, true).clicked() {
         actions.push(Action::new("bus.add", json!({ "tracks": tracks })));
         ui.close();
     }
@@ -669,21 +678,23 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
     insert_items(ui, Some(menu.track), actions);
     menu::separator(ui);
     // Cut, copy and duplicate take the selected tracks when this one is among them (#919).
-    for (label, keys, command) in
-        [("Cut", "Ctrl+X", "track.cut"), ("Copy", "Ctrl+C", "track.copy"), ("Duplicate", "Ctrl+D", "track.duplicate")]
-    {
-        if menu::entry(ui, label, Some(&shown(keys)), true).clicked() {
+    for (icon, label, keys, command) in [
+        (menu::icons::CUT, "Cut", "Ctrl+X", "track.cut"),
+        (menu::icons::COPY, "Copy", "Ctrl+C", "track.copy"),
+        (menu::icons::DUPLICATE, "Duplicate", "Ctrl+D", "track.duplicate"),
+    ] {
+        if menu::command(ui, icon, label, Some(&shown(keys)), true).clicked() {
             actions.push(Action::new(command, json!({ "tracks": tracks })));
             ui.close();
         }
     }
-    if menu::entry(ui, "Paste", Some(&shown("Ctrl+V")), menu.tracks_copied).clicked() {
+    if menu::command(ui, menu::icons::PASTE, "Paste", Some(&shown("Ctrl+V")), menu.tracks_copied).clicked() {
         actions.push(Action::new("track.paste", json!({ "after": track })));
         ui.close();
     }
     menu::separator(ui);
     // On a selected track it deletes the selection, as Cut does, in one undo step (#1188).
-    if menu::entry(ui, "Delete track", None, true).clicked() {
+    if menu::command(ui, menu::icons::DELETE, "Delete track", None, true).clicked() {
         actions.push(Action::new("track.delete", json!({ "tracks": tracks })));
         ui.close();
     }
@@ -694,22 +705,22 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
 fn gather_items(ui: &mut Ui, menu: &TrackMenu<'_>, selected: bool, tracks: &[u32], actions: &mut Vec<Action>) {
     let track = menu.track.0;
     let group_label = if selected { "Group selected tracks" } else { "Group" };
-    if menu::entry(ui, group_label, Some(&shown("Ctrl+G")), true).clicked() {
+    if menu::command(ui, menu::icons::GROUP, group_label, Some(&shown("Ctrl+G")), true).clicked() {
         actions.push(Action::new("track.group", json!({ "tracks": tracks })));
         ui.close();
     }
     // A folder only gathers the tracks in view; they play as before (#1416).
     let folder_label = if selected { "Put selected tracks in a folder" } else { "Put in a folder" };
-    if menu::entry(ui, folder_label, None, true).clicked() {
+    if menu::command(ui, menu::icons::FOLDER, folder_label, None, true).clicked() {
         actions.push(Action::new("track.folder", json!({ "tracks": tracks })));
         ui.close();
     }
-    if menu.is_group && menu::entry(ui, "Ungroup", None, true).clicked() {
+    if menu.is_group && menu::command(ui, menu::icons::UNGROUP, "Ungroup", None, true).clicked() {
         actions.push(Action::new("track.ungroup", json!({ "track": track })));
         ui.close();
     }
     if !menu.into.is_empty() {
-        menu::submenu(ui, "Move into group", false, |ui| {
+        menu::Entry::new("Move into group").icon(menu::icons::INDENT).submenu(ui, |ui| {
             for (group, name) in menu.into {
                 if menu::entry(ui, name, None, true).clicked() {
                     actions.push(Action::new("track.setGroup", json!({ "track": track, "group": group.0 })));
@@ -719,7 +730,7 @@ fn gather_items(ui: &mut Ui, menu: &TrackMenu<'_>, selected: bool, tracks: &[u32
         });
     }
     if let Some(out) = &menu.out
-        && menu::entry(ui, "Move out of group", None, true).clicked()
+        && menu::command(ui, menu::icons::OUTDENT, "Move out of group", None, true).clicked()
     {
         actions.push(out.clone());
         ui.close();
@@ -729,10 +740,11 @@ fn gather_items(ui: &mut Ui, menu: &TrackMenu<'_>, selected: bool, tracks: &[u32
 /// Insert audio track, Insert MIDI track (after `after`, or after the regular tracks), Insert
 /// FX track and Insert bus, as the track menus and the empty space's menu offer them.
 pub fn insert_items(ui: &mut Ui, after: Option<TrackId>, actions: &mut Vec<Action>) {
-    for (kind, label, keys) in
-        [("audio", "Insert audio track", "Ctrl+T"), ("midi", "Insert MIDI track", "Ctrl+Shift+T")]
-    {
-        if menu::entry(ui, label, Some(&shown(keys)), true).clicked() {
+    for (icon, kind, label, keys) in [
+        (menu::icons::AUDIO, "audio", "Insert audio track", "Ctrl+T"),
+        (menu::icons::MIDI, "midi", "Insert MIDI track", "Ctrl+Shift+T"),
+    ] {
+        if menu::command(ui, icon, label, Some(&shown(keys)), true).clicked() {
             let mut params = json!({ "kind": kind });
             if let Some(after) = after {
                 params["after"] = json!(after.0);
@@ -741,11 +753,11 @@ pub fn insert_items(ui: &mut Ui, after: Option<TrackId>, actions: &mut Vec<Actio
             ui.close();
         }
     }
-    if menu::entry(ui, "Insert FX track", None, true).clicked() {
+    if menu::command(ui, menu::icons::FX, "Insert FX track", None, true).clicked() {
         actions.push(Action::new("return.add", json!({})));
         ui.close();
     }
-    if menu::entry(ui, "Insert bus", None, true).clicked() {
+    if menu::command(ui, menu::icons::BUS, "Insert bus", None, true).clicked() {
         actions.push(Action::new("bus.add", json!({})));
         ui.close();
     }
@@ -761,7 +773,7 @@ fn name_field_on(ui: &Ui) -> bool {
 
 /// The Rename item: the window asks for the clip's new name (`ui.renameClip`), as Ctrl+R does.
 fn rename_item(ui: &mut Ui, target: serde_json::Value, name: &str, actions: &mut Vec<Action>) {
-    if menu::entry(ui, "Rename", Some(&shown("Ctrl+R")), true).clicked() {
+    if menu::command(ui, menu::icons::RENAME, "Rename", Some(&shown("Ctrl+R")), true).clicked() {
         let mut params = target;
         params["name"] = json!(name);
         actions.push(Action::new("ui.renameClip", params));
@@ -804,7 +816,7 @@ pub fn clip_menu(
     // color. One command for them all: one undo step, and a large selection takes it at once.
     let ids: Vec<_> = clips.iter().map(|(_, clip)| *clip).collect();
     color_picker::clip_row(ui, None, &ids, actions);
-    if menu::entry(ui, "Track color", None, true).clicked() {
+    if menu::command(ui, menu::icons::COLOR, "Track color", None, true).clicked() {
         actions.push(Action::new("clip.setColorMany", json!({ "clips": list.clone(), "color": "none" })));
         ui.close();
     }
@@ -826,7 +838,7 @@ pub fn clip_menu(
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         // An empty draft clears the name: the command takes it.
         // Drawn every frame, Enter or not, so the rows under it keep their place.
-        let clicked = menu::entry(ui, "Rename", None, true).clicked();
+        let clicked = menu::command(ui, menu::icons::RENAME, "Rename", None, true).clicked();
         if (enter || clicked) && draft.trim() != name.trim() {
             actions.push(Action::new("clip.rename", json!({ "clip": clip.0, "name": draft.trim() })));
             ui.ctx().data_mut(|d| d.remove::<String>(id));
@@ -834,11 +846,11 @@ pub fn clip_menu(
         }
         menu::separator(ui);
     }
-    if menu::entry(ui, "Copy", Some(&shown("Ctrl+C")), true).clicked() {
+    if menu::Entry::new("Copy").icon(menu::icons::COPY).key(Some(&shown("Ctrl+C"))).show(ui).clicked() {
         actions.push(Action::new("clip.copy", json!({ "clips": list.clone() })));
         ui.close();
     }
-    if menu::entry(ui, "Duplicate", Some(&shown("Ctrl+D")), true).clicked() {
+    if menu::Entry::new("Duplicate").icon(menu::icons::DUPLICATE).key(Some(&shown("Ctrl+D"))).show(ui).clicked() {
         let mut params = json!({ "clips": list.clone() });
         if stack {
             params["stack"] = json!(true);
@@ -846,7 +858,7 @@ pub fn clip_menu(
         actions.push(Action::new("clip.duplicate", params));
         ui.close();
     }
-    if menu::entry(ui, "Duplicate linked", None, true).clicked() {
+    if menu::Entry::new("Duplicate linked").icon(menu::icons::LINKED_COPY).show(ui).clicked() {
         let mut params = json!({ "clips": list.clone(), "linked": true });
         if stack {
             params["stack"] = json!(true);
@@ -855,25 +867,31 @@ pub fn clip_menu(
         ui.close();
     }
     // Clips that play the same notes or audio, not yet linked: one content from now on.
-    if linkable && menu::entry(ui, "Link", None, true).clicked() {
+    if linkable && menu::Entry::new("Link").icon(menu::icons::LINK).show(ui).clicked() {
         actions.push(Action::new("clip.link", json!({ "clips": list.clone() })));
         ui.close();
     }
-    if linked && menu::entry(ui, "Unlink", None, true).clicked() {
+    if linked && menu::Entry::new("Unlink").icon(menu::icons::UNLINK).show(ui).clicked() {
         actions.push(Action::new("clip.unlink", json!({ "clips": list.clone() })));
         ui.close();
     }
     let mute = if enabled { "Mute" } else { "Unmute" };
-    if menu::entry(ui, mute, Some("0"), true).clicked() {
+    if menu::Entry::new(mute)
+        .icon(if enabled { menu::icons::MUTE } else { menu::icons::UNMUTE })
+        .key(Some("0"))
+        .show(ui)
+        .clicked()
+    {
         actions.push(Action::new("clip.setEnabled", json!({ "clips": list.clone(), "enabled": !enabled })));
         ui.close();
     }
     menu::separator(ui);
-    if menu::entry(ui, "Add Faust device…", Some(&shown("Ctrl+Shift+F")), true).clicked() {
+    if menu::Entry::new("Add Faust device…").icon(menu::icons::ADD).key(Some(&shown("Ctrl+Shift+F"))).show(ui).clicked()
+    {
         actions.push(Action::new("ui.addFaust", json!({ "track": track.0 })));
         ui.close();
     }
-    if menu::entry(ui, "Delete", Some("Del"), true).clicked() {
+    if menu::Entry::new("Delete").icon(menu::icons::DELETE).key(Some("Del")).show(ui).clicked() {
         actions.push(Action::new("clip.delete", json!({ "clips": list })));
         ui.close();
     }
@@ -895,13 +913,13 @@ pub fn clip_edit_menu(
     let (start, length) = span;
     menu::separator(ui);
     let inside = at.filter(|beat| *beat > start && *beat < start + length);
-    if menu::entry(ui, "Split here", None, inside.is_some()).clicked()
+    if menu::Entry::new("Split here").icon(menu::icons::SPLIT).enabled(inside.is_some()).show(ui).clicked()
         && let Some(beat) = inside
     {
         actions.push(Action::new("clip.split", json!({ "clip": clip.0, "at": beat })));
         ui.close();
     }
-    if menu::entry(ui, "Consolidate", Some(&shown("Ctrl+J")), true).clicked() {
+    if menu::Entry::new("Consolidate").icon(menu::icons::JOIN).key(Some(&shown("Ctrl+J"))).show(ui).clicked() {
         actions.push(Action::new("clip.consolidate", json!({ "track": track.0, "start": joined.0, "end": joined.1 })));
         ui.close();
     }
@@ -910,7 +928,7 @@ pub fn clip_edit_menu(
 /// An audio clip's **Reverse audio**: `clips`, the audio clips the menu acts on, play backwards,
 /// or forwards again when they are reversed, in one undo step.
 pub fn reverse_item(ui: &mut Ui, clips: &[ClipId], actions: &mut Vec<Action>) {
-    if menu::entry(ui, "Reverse audio", None, !clips.is_empty()).clicked() {
+    if menu::command(ui, menu::icons::REVERSE, "Reverse audio", None, !clips.is_empty()).clicked() {
         let list: Vec<_> = clips.iter().map(|clip| json!({ "clip": clip.0 })).collect();
         actions.push(Action::new("clip.reverse", json!({ "clips": list })));
         ui.close();
@@ -939,12 +957,12 @@ pub fn ara_menu(
     };
     menu::separator(ui);
     if let Some((plugin, _)) = edited {
-        if menu::entry(ui, &format!("Open in {plugin}"), Some("Alt+M"), true).clicked() {
+        if menu::command(ui, menu::icons::WINDOW, &format!("Open in {plugin}"), Some("Alt+M"), true).clicked() {
             actions.push(Action::new("view.araEditor", json!({ "track": track.0, "clip": clip.0 })));
             ui.close();
         }
         if plugins.iter().any(|(name, spec)| !same_editor(name, spec)) {
-            menu::submenu(ui, &format!("Render {plugin} into"), false, |ui| {
+            menu::Entry::new(&format!("Render {plugin} into")).icon(menu::icons::AUDIO).submenu(ui, |ui| {
                 for (name, spec) in plugins.iter().filter(|(name, spec)| !same_editor(name, spec)) {
                     if menu::item(ui, name, false).clicked() {
                         actions.push(Action::new(
@@ -956,12 +974,12 @@ pub fn ara_menu(
                 }
             });
         }
-        if menu::entry(ui, &format!("Stop editing with {plugin}"), None, true).clicked() {
+        if menu::command(ui, menu::icons::CLOSE, &format!("Stop editing with {plugin}"), None, true).clicked() {
             actions.push(Action::new("clip.setAra", json!({ "clips": [{ "clip": clip.0 }], "on": false })));
             ui.close();
         }
     }
-    menu::submenu(ui, "ARA", edited.is_some(), |ui| {
+    menu::Entry::new("ARA").icon(menu::icons::RENAME).marked(edited.is_some()).submenu(ui, |ui| {
         if plugins.is_empty() {
             menu::hint(ui, "No ARA plug-in is installed; Settings › Plug-ins scans for them");
         }
@@ -993,45 +1011,48 @@ pub struct SceneMenu<'a> {
 /// The menu of a scene's launch button: name, tempo, time signature, insert, duplicate, delete.
 pub fn scene_menu(ui: &mut Ui, menu: &SceneMenu<'_>, actions: &mut Vec<Action>) {
     let scene = menu.number;
-    // The text fields fill the menu, so it has a width of its own.
+    // Bound the text edits even if the popup is offered the width of the window.
     ui.set_width(200.0);
     let tempo = menu.tempo_bpm.map(|bpm| format!("{bpm}")).unwrap_or_default();
     let signature = menu.time_signature.map(|ts| format!("{}/{}", ts.numerator, ts.denominator)).unwrap_or_default();
     let fields = [
-        ("name", menu.name.to_string(), "Name"),
-        ("tempo", tempo, "Tempo (bpm), empty for none"),
-        ("signature", signature, "Time signature, such as 3/4"),
+        ("name", menu.name.to_string(), "Name", "Scene name", ""),
+        ("tempo", tempo, "Tempo (BPM)", "Scene tempo", "No change"),
+        ("signature", signature, "Time signature", "Scene time signature", "No change"),
     ];
-    for (key, current, hint) in fields {
+    for (key, current, label, name, hint) in fields {
         let id = Id::unique(("scene-field", key, scene));
-        let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| current.clone());
-        let response = crate::kit::widgets::text_input(
-            ui,
-            egui::TextEdit::singleline(&mut text).hint_text(hint).desired_width(f32::INFINITY),
-        );
+        let mut text = menu::draft(ui, id, &current);
+        let edit = egui::TextEdit::singleline(&mut text).id(id).hint_text(hint);
+        let response = menu::field(ui, Some(label), 90.0, edit);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name));
+        if key == "signature" {
+            response.clone().on_hover_text("For example, 3/4. Clear to leave the time signature unchanged on launch.");
+        } else if key == "tempo" {
+            response.clone().on_hover_text("Clear to leave the tempo unchanged on launch.");
+        }
         if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             if text.trim() != current {
                 actions.extend(scene_field_action(key, scene - 1, &text));
             }
-            ui.data_mut(|d| d.remove::<String>(id));
             ui.close();
             return;
         }
-        ui.data_mut(|d| d.insert_temp(id, text));
+        menu::keep_draft(ui, id, &current, text);
     }
-    menu::separator(ui);
-    if menu::entry(ui, "Insert scene below", None, true).clicked() {
+    menu::gap(ui);
+    if menu::Entry::new("Insert scene below").icon(menu::icons::ADD).show(ui).clicked() {
         actions.push(Action::new("scene.insert", json!({ "scene": scene })));
         ui.close();
     }
-    if menu::entry(ui, "Duplicate scene", None, true).clicked() {
+    if menu::Entry::new("Duplicate scene").icon(menu::icons::DUPLICATE).show(ui).clicked() {
         actions.push(Action::new("scene.duplicate", json!({ "scene": scene - 1 })));
         ui.close();
     }
     let several = menu.picked.len() > 1;
     let deleted = menu.picked.len().max(1);
     let label = if several { format!("Delete {deleted} scenes") } else { "Delete scene".to_owned() };
-    if menu::entry(ui, &label, None, menu.count > deleted).clicked() {
+    if menu::Entry::new(&label).icon(menu::icons::DELETE).enabled(menu.count > deleted).show(ui).clicked() {
         actions.push(if several {
             delete_scenes(menu.picked)
         } else {
@@ -1151,27 +1172,19 @@ pub fn time_signature_menu(
     actions: &mut Vec<Action>,
 ) {
     ui.set_min_width(160.0);
-    // Keyed by the signature too, so text left in a menu closed without Enter is not shown
-    // once the signature has changed.
-    let id = Id::unique(("time-signature-field", bar, current.numerator, current.denominator));
+    let id = Id::unique(("time-signature-field", bar));
     let shown = format!("{}/{}", current.numerator, current.denominator);
-    let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| shown.clone());
-    let response = crate::kit::widgets::text_input(
-        ui,
-        egui::TextEdit::singleline(&mut text).hint_text("Such as 6/8").desired_width(f32::INFINITY),
-    );
+    let mut text = menu::draft(ui, id, &shown);
+    let response = menu::field(ui, None, 0.0, egui::TextEdit::singleline(&mut text).hint_text("Such as 6/8"));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Type a time signature"));
     if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
         actions.extend(typed_time_signature_action(bar, current, same, &text));
-        ui.data_mut(|d| d.remove::<String>(id));
         ui.close();
         return;
     }
-    ui.data_mut(|d| d.insert_temp(id, text));
-    menu::separator(ui);
-    if time_signature_list(ui, bar, current, same, actions) {
-        ui.data_mut(|d| d.remove::<String>(id));
-    }
+    menu::keep_draft(ui, id, &shown, text);
+    menu::gap(ui);
+    time_signature_list(ui, bar, current, same, actions);
 }
 
 /// The common time signatures for the signature from `bar` (counted from 1), `current` ticked:
@@ -1195,6 +1208,9 @@ pub fn time_signature_list(
     }
     false
 }
+
+/// Where the fields of a device's menu start after their labels.
+const DEVICE_FIELDS: f32 = 82.0;
 
 /// A clip slot's right-click menu: copy its clip, or paste the copied clip into it (`scene`
 /// from 1). Copy is grayed out on an empty slot, Paste while nothing has been copied.
@@ -1220,80 +1236,76 @@ pub fn device_menu(
     let device = at.value();
     // Its name: edited in place, applied with Enter (`device.rename`), as a track's is.
     let id = Id::unique(("device-rename", track, device.to_string()));
-    let mut text = ui
-        .data(|d| d.get_temp::<(String, String)>(id))
-        .filter(|(from, _)| from.as_str() == name)
-        .map_or_else(|| name.to_string(), |(_, text)| text);
-    let response = crate::kit::widgets::text_input(
-        ui,
-        egui::TextEdit::singleline(&mut text).hint_text("Name").desired_width(140.0),
-    );
+    let mut text = menu::draft(ui, id, name);
+    let edit = egui::TextEdit::singleline(&mut text).id(id).hint_text("Name");
+    let response = menu::field(ui, Some("Device name"), DEVICE_FIELDS, edit);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("Rename {name}")));
     if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
         let renamed = text.trim();
         if !renamed.is_empty() && renamed != name {
             actions.push(Action::new("device.rename", json!({ "track": track.0, "device": device, "name": renamed })));
         }
-        ui.data_mut(|d| d.remove::<(String, String)>(id));
         ui.close();
         return;
     }
-    ui.data_mut(|d| d.insert_temp(id, (name.to_string(), text)));
-    menu::separator(ui);
-    // The key it reads (sidechain), as the panel's Sidechain button chooses it.
-    if let Some(side) = sidechain {
-        let label = side.key.as_ref().map_or("Sidechain: none".to_owned(), |k| format!("Sidechain: {}", k.name));
-        menu::submenu(ui, &label, false, |ui| sidechain_choices(ui, track, &device, side, actions));
-        menu::separator(ui);
-    }
+    menu::keep_draft(ui, id, name, text);
     // Save as preset (`device.savePreset`, docs/decisions/0036-library-and-shipped-content.md ›
     // 5): the menu stays open while the name is typed, as a rename's field does.
     if is_builtin {
         let id = Id::unique(("save-preset", track, device.clone()));
-        let mut draft: String = ui
-            .ctx()
-            .data(|d| d.get_temp::<(String, String)>(id))
-            .filter(|(from, _)| from.as_str() == name)
-            .map_or_else(|| name.to_string(), |(_, draft)| draft);
-        let field = crate::kit::widgets::text_input(ui, egui::TextEdit::singleline(&mut draft).desired_width(140.0));
-        ui.ctx().data_mut(|d| d.insert_temp(id, (name.to_string(), draft.clone())));
+        let mut draft: String = menu::draft(ui, id, "");
+        let edit = egui::TextEdit::singleline(&mut draft).id(id).hint_text("New preset");
+        let field = menu::field(ui, Some("Preset name"), DEVICE_FIELDS, edit);
+        menu::keep_draft(ui, id, "", draft.clone());
         field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("Preset name for {name}")));
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         // Drawn every frame, Enter or not, so the rows under it keep their place.
-        let clicked = menu::entry(ui, "Save as preset…", None, true).clicked();
-        let collect = collect_instrument && menu::entry(ui, "Save collected preset…", None, true).clicked();
-        if (enter || clicked || collect) && !draft.trim().is_empty() {
+        let named = !draft.trim().is_empty();
+        let clicked = menu::command(ui, menu::icons::SAVE, "Save as preset…", None, named).clicked();
+        let collect = collect_instrument
+            && menu::command(ui, menu::icons::IMPORT, "Save collected preset…", None, named).clicked();
+        if (enter || clicked || collect) && named {
             actions.push(Action::new(
                 "device.savePreset",
                 json!({ "track": track.0, "device": device, "name": draft.trim(), "collect": collect }),
             ));
-            ui.ctx().data_mut(|d| d.remove::<(String, String)>(id));
             ui.close();
         }
+        menu::separator(ui);
+    } else {
+        menu::gap(ui);
     }
-    if faust && menu::entry(ui, "Edit Faust source…", None, true).clicked() {
+    // The key it reads (sidechain), as the panel's Sidechain button chooses it.
+    if let Some(side) = sidechain {
+        let label = side.key.as_ref().map_or("Sidechain: none".to_owned(), |k| format!("Sidechain: {}", k.name));
+        menu::Entry::new(&label)
+            .icon(menu::icons::KEY)
+            .submenu(ui, |ui| sidechain_choices(ui, track, &device, side, actions));
+        menu::separator(ui);
+    }
+    if faust && menu::command(ui, menu::icons::CODE, "Edit Faust source…", None, true).clicked() {
         actions.push(Action::new("ui.editFaustSource", json!({ "track": track.0, "device": device })));
         ui.close();
     }
-    if menu::entry(ui, "Group", Some(&shown("Ctrl+G")), true).clicked() {
+    if menu::command(ui, menu::icons::GROUP, "Group", Some(&shown("Ctrl+G")), true).clicked() {
         actions.push(Action::new("device.group", json!({ "track": track.0, "device": device })));
         ui.close();
     }
     if let Some(branches) = branches {
-        if menu::entry(ui, "Ungroup", Some(&shown("Ctrl+Shift+G")), branches == 1).clicked() {
+        if menu::command(ui, menu::icons::UNGROUP, "Ungroup", Some(&shown("Ctrl+Shift+G")), branches == 1).clicked() {
             actions.push(Action::new("device.ungroup", json!({ "track": track.0, "device": device })));
             ui.close();
         }
-        if menu::entry(ui, "Add branch", None, true).clicked() {
+        if menu::command(ui, menu::icons::BRANCH, "Add branch", None, true).clicked() {
             actions.push(Action::new("branch.add", json!({ "track": track.0, "device": device })));
             ui.close();
         }
     }
-    if menu::entry(ui, "Duplicate device", None, true).clicked() {
+    if menu::command(ui, menu::icons::DUPLICATE, "Duplicate device", None, true).clicked() {
         actions.push(Action::new("device.duplicate", json!({ "track": track.0, "device": device })));
         ui.close();
     }
-    if menu::entry(ui, "Remove device", None, true).clicked() {
+    if menu::command(ui, menu::icons::DELETE, "Remove device", None, true).clicked() {
         actions.push(Action::new("device.remove", json!({ "track": track.0, "device": device })));
         ui.close();
     }
@@ -1316,7 +1328,7 @@ pub fn slot_menu(
     ui.set_min_width(140.0);
     if let Some((clip, color)) = clip {
         color_picker::clip_row(ui, color, &[clip], actions);
-        if menu::entry(ui, "Track color", None, true).clicked() {
+        if menu::command(ui, menu::icons::COLOR, "Track color", None, true).clicked() {
             actions.push(Action::new("clip.setColor", json!({ "clip": clip.0, "color": "none" })));
             ui.close();
         }
@@ -1336,23 +1348,23 @@ pub fn slot_menu(
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         // An empty draft clears the name: the command takes it.
         // Drawn every frame, Enter or not, so the rows under it keep their place.
-        let clicked = menu::entry(ui, "Rename", None, true).clicked();
+        let clicked = menu::command(ui, menu::icons::RENAME, "Rename", None, true).clicked();
         if (enter || clicked) && draft.trim() != name.trim() {
             actions.push(Action::new("clip.rename", json!({ "track": track.0, "scene": scene, "name": draft.trim() })));
             ui.ctx().data_mut(|d| d.remove::<String>(id));
             ui.close();
         }
     }
-    if menu::entry(ui, "Copy", Some(&shown("Ctrl+C")), has_clip).clicked() {
+    if menu::command(ui, menu::icons::COPY, "Copy", Some(&shown("Ctrl+C")), has_clip).clicked() {
         actions.push(Action::new("clip.copy", json!({ "track": track.0, "scene": scene })));
         ui.close();
     }
-    if menu::entry(ui, "Paste", Some(&shown("Ctrl+V")), can_paste).clicked() {
+    if menu::command(ui, menu::icons::PASTE, "Paste", Some(&shown("Ctrl+V")), can_paste).clicked() {
         actions.push(Action::new("clip.paste", json!({ "track": track.0, "scene": scene })));
         ui.close();
     }
     // A MIDI or an audio clip alike, as the Delete key takes a selected slot's (#842).
-    if menu::entry(ui, "Delete", Some("Del"), has_clip).clicked() {
+    if menu::command(ui, menu::icons::DELETE, "Delete", Some("Del"), has_clip).clicked() {
         actions.push(Action::new("clip.delete", json!({ "track": track.0, "scene": scene })));
         ui.close();
     }

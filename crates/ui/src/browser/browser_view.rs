@@ -22,6 +22,7 @@ use crate::kit::element::{
     BROWSER, BROWSER_FILL, BROWSER_PLACE, BROWSER_PLAY, BROWSER_ROW as BROWSER_ROW_ELEMENT, BUTTON, Checked, Entered,
     Native, Selected,
 };
+use crate::kit::menu::icons;
 use crate::kit::theme::{self, BROWSER_ROW as ROW, PAD};
 use crate::kit::widgets::play_glyph;
 use crate::kit::{motion, widgets};
@@ -946,16 +947,16 @@ fn sidebar_view(
                 }
             }
             crate::kit::menu::separator(ui);
-            if crate::kit::menu::entry(ui, "Refresh", None, true).clicked() {
+            if crate::kit::menu::command(ui, icons::REFRESH, "Refresh", None, true).clicked() {
                 run(projects, "library.refresh", json!({ "folder": path }), out);
                 state.relist();
                 ui.close();
             }
-            if crate::kit::menu::entry(ui, "Pin", None, true).clicked() {
+            if crate::kit::menu::command(ui, icons::PIN, "Pin", None, true).clicked() {
                 run(projects, "library.pin", json!({ "item": path }), out);
                 ui.close();
             }
-            if crate::kit::menu::entry(ui, "Remove from the browser", None, true).clicked() {
+            if crate::kit::menu::command(ui, icons::CLOSE, "Remove from the browser", None, true).clicked() {
                 if run(projects, "library.removeFolder", json!({ "folder": path }), out)
                     && state.place == Some(Place::Folder(folder.clone()))
                 {
@@ -1531,7 +1532,7 @@ fn tag_folder_menu(
     field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "New tag name".to_string()));
     ui.ctx().data_mut(|d| d.insert_temp(new_id, new_name.clone()));
     let with_enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-    let with_button = crate::kit::menu::entry(ui, "Add tag", None, true).clicked();
+    let with_button = crate::kit::menu::command(ui, icons::TAG, "Add tag", None, true).clicked();
     if (with_enter || with_button) && !new_name.trim().is_empty() {
         // The name one of the tags has: refused before the command, as the section's menus
         // do ([#1254] review: `setTag` would recolor and file that tag instead, and say it
@@ -1559,7 +1560,7 @@ fn tag_folder_menu(
             }
         }
     }
-    if crate::kit::menu::entry(ui, "Add folder", None, true).clicked()
+    if crate::kit::menu::command(ui, icons::FOLDER_ADD, "Add folder", None, true).clicked()
         && add_tag_folder(state, projects, json!({ "parent": my }), out)
     {
         // The branch itself opens, so the new folder shows wherever it sits
@@ -1573,7 +1574,7 @@ fn tag_folder_menu(
     let armed = state.tag_remove_confirm.as_deref() == Some(my.as_str());
     let label =
         if armed { format!("Remove folder {}? ({} move up)", store_name, carried) } else { "Remove".to_string() };
-    if crate::kit::menu::entry(ui, &label, None, true).clicked() {
+    if crate::kit::menu::command(ui, icons::DELETE, &label, None, true).clicked() {
         if !armed && carried > 0 {
             state.tag_remove_confirm = Some(my);
         } else {
@@ -1584,7 +1585,7 @@ fn tag_folder_menu(
             }
         }
     }
-    if armed && crate::kit::menu::entry(ui, "Keep", None, true).clicked() {
+    if armed && crate::kit::menu::command(ui, icons::ACCEPT, "Keep", None, true).clicked() {
         state.tag_remove_confirm = None;
     }
 }
@@ -1633,7 +1634,7 @@ fn picked_remove_menu(
     } else {
         format!("Remove {what}")
     };
-    if crate::kit::menu::entry(ui, &label, None, true).clicked() {
+    if crate::kit::menu::command(ui, icons::DELETE, &label, None, true).clicked() {
         if !armed && (items > 0 || moved > 0) {
             state.tag_remove_confirm = Some(PICK_REMOVE.to_string());
         } else {
@@ -1660,7 +1661,7 @@ fn picked_remove_menu(
             ui.close();
         }
     }
-    if armed && crate::kit::menu::entry(ui, "Keep", None, true).clicked() {
+    if armed && crate::kit::menu::command(ui, icons::ACCEPT, "Keep", None, true).clicked() {
         state.tag_remove_confirm = None;
     }
 }
@@ -2106,7 +2107,7 @@ fn tags_section(
                     .widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "New tag name".to_string()));
                 ui.ctx().data_mut(|d| d.insert_temp(new_id, new_name.clone()));
                 let with_enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                let with_button = crate::kit::menu::entry(ui, "Add tag", None, true).clicked();
+                let with_button = crate::kit::menu::command(ui, icons::TAG, "Add tag", None, true).clicked();
                 if (with_enter || with_button) && !new_name.trim().is_empty() {
                     let taken = projects.file_library_mut().tag_flat();
                     if taken.iter().any(|t| t.name == new_name.trim()) {
@@ -2128,7 +2129,7 @@ fn tags_section(
                 }
                 // A new folder beside the tag: the right-click on any tag offers the first
                 // folder too, at the tag's own level ([#1254] review › New folder on any tag).
-                if crate::kit::menu::entry(ui, "New folder", None, true).clicked() {
+                if crate::kit::menu::command(ui, icons::FOLDER_ADD, "New folder", None, true).clicked() {
                     let store = projects.file_library_mut().tags();
                     let parent = suhina_library::store::find_entry_parent(&store, row.entry.id()).and_then(|(p, _)| p);
                     let params = match parent {
@@ -2151,7 +2152,7 @@ fn tags_section(
                 } else {
                     format!("Remove tag {}", row.entry.name())
                 };
-                if crate::kit::menu::entry(ui, &label, None, true).clicked() {
+                if crate::kit::menu::command(ui, icons::DELETE, &label, None, true).clicked() {
                     if !armed && suhina_library::store::tag_count(std::slice::from_ref(&row.entry)) > 0 {
                         state.tag_remove_confirm = Some(row.entry.name().to_string());
                     } else {
@@ -2166,7 +2167,7 @@ fn tags_section(
                         ui.close();
                     }
                 }
-                if armed && crate::kit::menu::entry(ui, "Keep", None, true).clicked() {
+                if armed && crate::kit::menu::command(ui, icons::ACCEPT, "Keep", None, true).clicked() {
                     state.tag_remove_confirm = None;
                 }
             });
@@ -2466,7 +2467,8 @@ fn section_title(
     let popup =
         egui::Popup::context_menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             let label = if open { format!("Close {}", kind.title()) } else { format!("Open {}", kind.title()) };
-            if crate::kit::menu::entry(ui, &label, None, true).clicked()
+            if crate::kit::menu::command(ui, if open { icons::COLLAPSE } else { icons::EXPAND }, &label, None, true)
+                .clicked()
                 && run(projects, "library.setSectionOpen", json!({ "section": kind.name(), "open": !open }), out)
             {
                 state.relist();
@@ -2474,7 +2476,7 @@ fn section_title(
             }
             let order = sections_list.iter().map(|s| s.kind).collect::<Vec<SectionKind>>();
             let (up, down) = (at > 0, at + 1 < order.len());
-            if crate::kit::menu::entry(ui, "Move up", None, up).clicked() {
+            if crate::kit::menu::command(ui, icons::UP, "Move up", None, up).clicked() {
                 let mut moved = order.clone();
                 moved.swap(at - 1, at);
                 let params = json!({ "order": moved.iter().map(|k| json!(k.name())).collect::<Vec<_>>() });
@@ -2483,7 +2485,7 @@ fn section_title(
                     ui.close();
                 }
             }
-            if crate::kit::menu::entry(ui, "Move down", None, down).clicked() {
+            if crate::kit::menu::command(ui, icons::DOWN, "Move down", None, down).clicked() {
                 let mut moved = order.clone();
                 moved.swap(at, at + 1);
                 let params = json!({ "order": moved.iter().map(|k| json!(k.name())).collect::<Vec<_>>() });
@@ -2519,7 +2521,7 @@ fn section_title(
                     .widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "New tag name".to_string()));
                 ui.ctx().data_mut(|d| d.insert_temp(new_id, new_name.clone()));
                 let with_enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                let with_button = crate::kit::menu::entry(ui, "Add tag", None, true).clicked();
+                let with_button = crate::kit::menu::command(ui, icons::TAG, "Add tag", None, true).clicked();
                 if (with_enter || with_button) && !new_name.trim().is_empty() {
                     // The name one of the tags has: refused before the command, as the rows'
                     // menus do ([#1254] review: `setTag` would recolor that tag instead and say
@@ -2554,7 +2556,7 @@ fn section_title(
                 // The first folder still comes from here ([#1254] › Tag folders): a top-level
                 // one has no row's menu to come from. It shows itself as the tag's add does: a
                 // closed section opens for it ([#1254] review).
-                if crate::kit::menu::entry(ui, "New folder", None, true).clicked()
+                if crate::kit::menu::command(ui, icons::FOLDER_ADD, "New folder", None, true).clicked()
                     && add_tag_folder(state, projects, json!({}), out)
                 {
                     if !open {
@@ -2645,7 +2647,7 @@ fn row_menu(
         (true, true) => format!("Unpin {} items", targets.len()),
         (false, true) => format!("Pin {} items", targets.len()),
     };
-    if crate::kit::menu::entry(ui, &pin_label, None, true).clicked() {
+    if crate::kit::menu::command(ui, if pinned { icons::UNPIN } else { icons::PIN }, &pin_label, None, true).clicked() {
         let command = if pinned { "library.unpin" } else { "library.pin" };
         for key in &targets {
             run(projects, command, json!({ "item": key }), out);
@@ -2656,7 +2658,7 @@ fn row_menu(
     // A tag shows ticked when every target carries it; a click sets it on all of them, or
     // clears it from all when all carry it.
     let carried: Vec<Vec<u32>> = targets.iter().map(|key| projects.file_library_mut().item_tags(key)).collect();
-    crate::kit::menu::Entry::new("Tag").keep_open().submenu(ui, |ui| {
+    crate::kit::menu::Entry::new("Tag").icon(icons::TAG).keep_open().submenu(ui, |ui| {
         // A library wide in tags hides rows past the window: the rows scroll inside their
         // own room, as the footer's overflow does ([#1254] review), and the field below
         // stays fixed at the menu's end.
@@ -2705,7 +2707,7 @@ fn row_menu(
     if let Some(Item::File(path)) = item.item()
         && let Some(parent) = path.parent()
         && item.kind != ItemKind::Folder
-        && crate::kit::menu::entry(ui, "Go to folder", None, true).clicked()
+        && crate::kit::menu::command(ui, icons::FOLDER, "Go to folder", None, true).clicked()
     {
         state.search.clear();
         state.place = Some(Place::Folder(parent.to_path_buf()));
@@ -2714,7 +2716,14 @@ fn row_menu(
     // The file or folder in the system's file manager (Explorer, Finder, the desktop's own),
     // selected there where the system can do that.
     if let Some(Item::File(path) | Item::Voice(path, _)) = item.item()
-        && crate::kit::menu::item(ui, crate::kit::platform::current().show_in_folder_label(), false).clicked()
+        && crate::kit::menu::command(
+            ui,
+            icons::FOLDER_OPEN,
+            crate::kit::platform::current().show_in_folder_label(),
+            None,
+            true,
+        )
+        .clicked()
     {
         out.reveal = Some(path.to_path_buf());
         ui.close();
@@ -2722,7 +2731,7 @@ fn row_menu(
     // The row's file, or every selected file when the row is one of them, copied into a
     // folder; the originals stay (#865).
     let files = copy_files(item, state.selected());
-    if !files.is_empty() && crate::kit::menu::entry(ui, "Copy to folder…", None, true).clicked() {
+    if !files.is_empty() && crate::kit::menu::command(ui, icons::COPY, "Copy to folder…", None, true).clicked() {
         out.copy_to = files;
         ui.close();
     }
@@ -2731,7 +2740,7 @@ fn row_menu(
     if let Some(preset) = state.user_preset(item) {
         let confirming = state.preset_delete_confirm.as_deref() == Some(item.key.as_str());
         let label = if confirming { format!("Delete {}?", preset.name) } else { "Delete".to_string() };
-        if crate::kit::menu::entry(ui, &label, None, true).clicked() {
+        if crate::kit::menu::command(ui, icons::DELETE, &label, None, true).clicked() {
             if !confirming {
                 state.preset_delete_confirm = Some(item.key.clone());
             } else {
@@ -2744,11 +2753,11 @@ fn row_menu(
                 }
             }
         }
-        if confirming && crate::kit::menu::entry(ui, "Keep", None, true).clicked() {
+        if confirming && crate::kit::menu::command(ui, icons::ACCEPT, "Keep", None, true).clicked() {
             state.preset_delete_confirm = None;
         }
     }
-    if item.kind == ItemKind::Folder && crate::kit::menu::entry(ui, "Refresh", None, true).clicked() {
+    if item.kind == ItemKind::Folder && crate::kit::menu::command(ui, icons::REFRESH, "Refresh", None, true).clicked() {
         state.relist();
         ui.close();
     }
@@ -3349,7 +3358,7 @@ fn footer_view(ui: &mut Ui, area: Rect, state: &mut BrowserState, projects: &mut
                     .widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "New tag name".to_string()));
                 ui.ctx().data_mut(|d| d.insert_temp(new_id, new_name.clone()));
                 let with_enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                let with_button = crate::kit::menu::entry(ui, "Add tag", None, true).clicked();
+                let with_button = crate::kit::menu::command(ui, icons::TAG, "Add tag", None, true).clicked();
                 if (with_enter || with_button) && !new_name.trim().is_empty() {
                     let taken = projects.file_library_mut().tag_flat();
                     if taken.iter().any(|t| t.name == new_name.trim()) {
@@ -3386,7 +3395,7 @@ fn footer_view(ui: &mut Ui, area: Rect, state: &mut BrowserState, projects: &mut
                 } else {
                     format!("Remove tag {}", tag.name)
                 };
-                if crate::kit::menu::entry(ui, &label, None, true).clicked() {
+                if crate::kit::menu::command(ui, icons::DELETE, &label, None, true).clicked() {
                     if !armed && count > 0 {
                         state.tag_remove_confirm = Some(tag.name.clone());
                     } else {
@@ -3400,7 +3409,7 @@ fn footer_view(ui: &mut Ui, area: Rect, state: &mut BrowserState, projects: &mut
                         ui.close();
                     }
                 }
-                if armed && crate::kit::menu::entry(ui, "Keep", None, true).clicked() {
+                if armed && crate::kit::menu::command(ui, icons::ACCEPT, "Keep", None, true).clicked() {
                     state.tag_remove_confirm = None;
                 }
             });

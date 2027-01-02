@@ -1234,10 +1234,7 @@ fn stretch_slider(
     );
     // Around: the points' middle, or the bottom of the lane (a share of each value).
     let mut bottom = state.scale_bottom;
-    let around = ui.horizontal(|ui| {
-        crate::kit::controls::text(ui, "Around");
-        crate::kit::controls::options(ui, "Around", &[("Middle", false), ("Bottom", true)], bottom)
-    });
+    let around = menu::options(ui, "Around", &[("Middle", false), ("Bottom", true)], bottom);
     around.response.on_hover_text(
         "Middle: around half-way between the lowest and highest point, so the shape swings more or less. \
          Bottom: around the bottom of the lane, so 50 % halves every value.",
@@ -1286,18 +1283,30 @@ struct Simplified {
 
 /// The shapes' Rate: how long one cycle lasts, as a label and in beats (bars from the meter's
 /// bar). 1/4 is a quarter note, one beat in 4/4.
-const RATES: [(&str, Rate); 8] = [
+const RATES: [(&str, Rate); 12] = [
     ("4 bars", Rate::Bars(4.0)),
     ("2 bars", Rate::Bars(2.0)),
     ("1 bar", Rate::Bars(1.0)),
     ("1/2", Rate::Beats(2.0)),
+    ("1/2T", Rate::Beats(2.0 * 2.0 / 3.0)),
     ("1/4", Rate::Beats(1.0)),
+    ("1/4T", Rate::Beats(1.0 * 2.0 / 3.0)),
     ("1/8", Rate::Beats(0.5)),
+    ("1/8T", Rate::Beats(0.5 * 2.0 / 3.0)),
     ("1/16", Rate::Beats(0.25)),
+    ("1/16T", Rate::Beats(0.25 * 2.0 / 3.0)),
     ("1/32", Rate::Beats(0.125)),
 ];
 /// The Rate a shape takes until another is chosen: 1/4.
-const DEFAULT_RATE: usize = 4;
+const DEFAULT_RATE: usize = 5;
+
+fn parse_rate(text: &str) -> Option<f32> {
+    RATES
+        .iter()
+        .position(|(label, _)| label.eq_ignore_ascii_case(text))
+        .map(|index| index as f32)
+        .or_else(|| text.parse().ok())
+}
 
 /// One cycle's length: in bars of the meter, or in beats (quarter notes).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2558,18 +2567,18 @@ fn group_heading(
     if background.double_clicked() {
         state.renaming = Some((track, index, group.name.clone()));
     }
-    background.context_menu(|ui| {
+    menu::context(&background, |ui| {
         // The picked groups, this one among them; or this one alone.
         let mut picked: Vec<usize> = state.picked_groups.iter().filter(|(t, _)| *t == track).map(|(_, g)| *g).collect();
         if !picked.contains(&index) {
             picked = vec![index];
         }
-        if menu::entry(ui, "Rename", None, true).clicked() {
+        if menu::command(ui, menu::icons::RENAME, "Rename", None, true).clicked() {
             state.renaming = Some((track, index, group.name.clone()));
             ui.close();
         }
         let ungroup = if picked.len() > 1 { format!("Ungroup {} groups", picked.len()) } else { "Ungroup".into() };
-        if menu::entry(ui, &ungroup, None, true).clicked() {
+        if menu::command(ui, menu::icons::UNGROUP, &ungroup, None, true).clicked() {
             let mut changed = layout.clone();
             changed.ungroup(&picked);
             actions.push(changed.action(track));
@@ -2577,13 +2586,14 @@ fn group_heading(
             ui.close();
         }
         let delete = if picked.len() > 1 { format!("Delete {} groups", picked.len()) } else { "Delete group".into() };
-        if menu::entry(ui, &delete, None, true).clicked() {
+        if menu::command(ui, menu::icons::DELETE, &delete, None, true).clicked() {
             let mut changed = layout.clone();
             changed.remove(&[], &picked);
             actions.push(changed.action(track));
             state.picked_groups.clear();
             ui.close();
         }
+        grid_menu(ui, state, actions);
     });
     let fold = widgets::button_area(
         ui,
@@ -3157,13 +3167,13 @@ fn lane(
         state.menu_line = near_line(pos).then(|| geometry.snap(geometry.beat_of(pos.x), free));
     }
     // A click inside (Middle, Bottom, a slider) keeps the menu open; its commands close it.
-    egui::Popup::context_menu(&body).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+    menu::show(egui::Popup::context_menu(&body).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside), |ui| {
         let Some(beat) = state.menu_at.as_ref().filter(|(t, k, _)| *t == track && k == key).map(|(_, _, b)| *b) else {
             return;
         };
         // On the line: Add value puts a point on it there, on the grid, keeping its shape.
         if let Some(at) = state.menu_line {
-            if menu::entry(ui, "Add value", None, true).clicked() {
+            if menu::command(ui, menu::icons::POINT, "Add value", None, true).clicked() {
                 let mut params = key.params(track);
                 params["beat"] = json!(at);
                 // Without a value the command splits a bent segment so it plays as before; a lane
@@ -3198,7 +3208,9 @@ fn lane(
                     state.new_shape = (state.new_shape != Some(shape)).then_some(shape);
                     ui.close();
                 }
-                if state.new_shape.is_some() && menu::entry(ui, "Straight lines for new points", None, true).clicked() {
+                if state.new_shape.is_some()
+                    && menu::command(ui, menu::icons::LINE, "Straight lines for new points", None, true).clicked()
+                {
                     state.new_shape = None;
                     ui.close();
                 }
@@ -3579,43 +3591,54 @@ fn lane(
             }
         }
         let selected = state.is_selected(track, key, index);
-        egui::Popup::context_menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            // Edit value: a field beside the point takes the value typed, in the set command's unit.
-            if menu::entry(ui, "Edit value", None, true).clicked() {
-                state.editing = Some((track, key.clone(), index, param.scale.typed_text(point.value)));
-                ui.close();
-            }
-            menu::separator(ui);
-            let several = state.selection.as_ref().filter(|s| selected && s.points.len() > 1);
-            if let Some(selection) = several {
-                if menu::entry(ui, &format!("Delete {} points", selection.points.len()), None, true).clicked() {
-                    if let Some(action) = state.delete_selected() {
-                        actions.push(action);
-                    }
+        menu::show(
+            egui::Popup::context_menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+            |ui| {
+                // Edit value: a field beside the point takes the value typed, in the set command's unit.
+                if menu::command(ui, menu::icons::RENAME, "Edit value", None, true).clicked() {
+                    state.editing = Some((track, key.clone(), index, param.scale.typed_text(point.value)));
                     ui.close();
                 }
-            } else if menu::entry(ui, "Delete point", None, true).clicked() {
-                let mut params = key.params(track);
-                params["point"] = json!(index);
-                actions.push(Action::new("automation.deletePoint", params));
-                state.selection = None;
-                ui.close();
-            }
-            // The segment from the point before to this one takes a shape, between their heights.
-            if param.points.len() > 1 && !param.scale.stepped() {
                 menu::separator(ui);
-                if let Some(shape) = shape_menu(ui, "Shape to this point", None) {
+                let several = state.selection.as_ref().filter(|s| selected && s.points.len() > 1);
+                if let Some(selection) = several {
+                    if menu::command(
+                        ui,
+                        menu::icons::DELETE,
+                        &format!("Delete {} points", selection.points.len()),
+                        None,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        if let Some(action) = state.delete_selected() {
+                            actions.push(action);
+                        }
+                        ui.close();
+                    }
+                } else if menu::command(ui, menu::icons::DELETE, "Delete point", None, true).clicked() {
                     let mut params = key.params(track);
                     params["point"] = json!(index);
-                    params["shape"] = json!(shape);
-                    actions.push(Action::new("automation.insertShape", params));
+                    actions.push(Action::new("automation.deletePoint", params));
                     state.selection = None;
                     ui.close();
                 }
-            }
-            picked_menu(ui, state, (track, key, param), actions);
-            grid_menu(ui, state, actions);
-        });
+                // The segment from the point before to this one takes a shape, between their heights.
+                if param.points.len() > 1 && !param.scale.stepped() {
+                    menu::separator(ui);
+                    if let Some(shape) = shape_menu(ui, "Shape to this point", None) {
+                        let mut params = key.params(track);
+                        params["point"] = json!(index);
+                        params["shape"] = json!(shape);
+                        actions.push(Action::new("automation.insertShape", params));
+                        state.selection = None;
+                        ui.close();
+                    }
+                }
+                picked_menu(ui, state, (track, key, param), actions);
+                grid_menu(ui, state, actions);
+            },
+        );
         // The field Edit value opened, beside the point: Enter (or a click elsewhere) sets the
         // value typed, Escape leaves it.
         if let Some((_, _, _, text)) =
@@ -3685,7 +3708,9 @@ fn range_menu(
     let shown = if (bars - bars.round()).abs() < 1e-6 { format!("{}", bars.round()) } else { format!("{bars:.2}") };
     menu::heading(ui, &format!("{shown} bar{} selected", if (bars - 1.0).abs() < 1e-6 { "" } else { "s" }));
     // The range's span loops, over every lane it reaches, as Ctrl+L does.
-    if menu::entry(ui, "Loop selection", Some(&crate::settings::keymap::shown("Ctrl+L")), true).clicked() {
+    if menu::command(ui, menu::icons::LOOP, "Loop selection", Some(&crate::settings::keymap::shown("Ctrl+L")), true)
+        .clicked()
+    {
         actions.push(Action::new("transport.setLoop", json!({ "start": start, "end": end, "enabled": true })));
         ui.close();
     }
@@ -3733,11 +3758,12 @@ fn range_menu(
     }
     let mut rate = state.shape_rate.unwrap_or(DEFAULT_RATE).min(RATES.len() - 1) as f32;
     let rate_name = |v: f32| RATES.get(v.round() as usize).map_or_else(String::new, |(l, _)| (*l).to_owned());
-    let rate_slider = menu::slider(ui, "Rate", &mut rate, 0.0..=(RATES.len() - 1) as f32, 1.0, rate_name)
-        .on_hover_text(
-            "How long one cycle of a repeating shape lasts: 1 bar is once a bar, 1/4 once a quarter note \
+    let rate_slider =
+        menu::slider_with_parser(ui, "Rate", &mut rate, 0.0..=(RATES.len() - 1) as f32, 1.0, rate_name, parse_rate)
+            .on_hover_text(
+                "How long one cycle of a repeating shape lasts: 1 bar is once a bar, 1/4 once a quarter note \
              (a beat in 4/4), 1/16 four times a beat. Changing it puts the shape in again.",
-        );
+            );
     if rate_slider.changed() {
         state.shape_rate = Some(rate.round() as usize);
     }
@@ -4370,20 +4396,21 @@ fn lane_header(
         drag.pointer_y = pos.y;
     }
     let grouped = layout.groups.iter().position(|g| g.keys.contains(&param.key));
-    background.context_menu(|ui| {
+    menu::context(&background, |ui| {
         let tall = state.heights.contains_key(&(track, param.key.clone()));
-        if menu::entry(ui, "Reset height", None, tall).clicked() {
+        if menu::command(ui, menu::icons::RESET, "Reset height", None, tall).clicked() {
             state.set_lane_height(track, &param.key, LANE);
             ui.close();
         }
         if top {
+            grid_menu(ui, state, actions);
             return;
         }
         menu::separator(ui);
         // The picked lanes, or this one alone when it is not picked.
         let keys = state.dragged_with(track, &param.key, params);
         let label = if keys.len() > 1 { format!("Group {} lanes", keys.len()) } else { "Group lane".into() };
-        if menu::entry(ui, &label, None, true).clicked() {
+        if menu::command(ui, menu::icons::GROUP, &label, None, true).clicked() {
             let mut changed = layout.clone();
             changed.group(&keys);
             actions.push(changed.action(track));
@@ -4391,13 +4418,14 @@ fn lane_header(
             ui.close();
         }
         if let Some(index) = grouped
-            && menu::entry(ui, "Ungroup", None, true).clicked()
+            && menu::command(ui, menu::icons::UNGROUP, "Ungroup", None, true).clicked()
         {
             let mut changed = layout.clone();
             changed.ungroup(&[index]);
             actions.push(changed.action(track));
             ui.close();
         }
+        grid_menu(ui, state, actions);
     });
     let inner = rect.shrink2(Vec2::new(PAD, 5.0));
     let row = Rect::from_min_size(inner.min, Vec2::new(inner.width(), HEADER_ROW));

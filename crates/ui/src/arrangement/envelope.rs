@@ -975,7 +975,7 @@ fn paint_grid(painter: &egui::Painter, rect: Rect, visible: Rect, step: f64, top
 /// `clip.setEnvelope`, so the clip plays at its own level again; off while it has none.
 pub fn clear_item(ui: &mut Ui, clip: ClipId, envelope: &[GainPoint], actions: &mut Vec<Action>) {
     menu::separator(ui);
-    if menu::entry(ui, "Clear gain envelope", None, !envelope.is_empty()).clicked() {
+    if menu::command(ui, menu::icons::ERASE, "Clear gain envelope", None, !envelope.is_empty()).clicked() {
         actions.push(set(clip, &[]));
         ui.close();
     }
@@ -1018,7 +1018,7 @@ fn grid_menu(ui: &mut Ui) {
         set_free_move(ui.ctx(), !free);
         ui.close();
     }
-    menu::submenu(ui, "Envelope grid", false, |ui| {
+    menu::Entry::new("Envelope grid").icon(menu::icons::GRID).submenu(ui, |ui| {
         for (index, value) in GRID_VALUES.iter().enumerate() {
             let name = value.replace(" bars", " Bars").replace(" bar", " Bar");
             if menu::item(ui, &name, index == current).clicked() {

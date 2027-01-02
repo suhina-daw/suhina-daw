@@ -854,6 +854,11 @@ keys do.
 **Built ([#1283](https://github.com/suhina-daw/suhina-daw/issues/1283)):** the piano roll's own menu,
 at the pointer, with what the toolbar, the clip panel and the keys can do.
 
+The first column shows the action in miniature. Quantize points to a grid line, Split cuts
+once and Chop on grid divides a note into equal lengths. The words and shortcut stay visible.
+Snap and Triplet show a check box. Only the chosen size in the grid tables has a filled cell.
+The Arrangement uses the same grid rows, with arrows pointing in to narrow and out to widen.
+
 - **When it opens:** a right click in the grid (pressed and let go without a drag, and without the
   wheel turned while the button is held) opens it wherever the workflow setting *Right click on a
   note* does nothing: the Select-first and Draw-first defaults outside Draw and Paint. Where the

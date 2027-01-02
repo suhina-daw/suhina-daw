@@ -4,6 +4,7 @@
 //! The toolbar's right-click menu and its editor, which moves modules by an offset from where
 //! the toolbar's row puts them.
 use super::*;
+use crate::kit::menu::icons;
 use crate::kit::skin;
 use crate::settings::settings_view::ThemeRequest;
 
@@ -57,7 +58,7 @@ impl App {
         let mut theme_skin = skin::current();
         let mut changed = false;
         response.context_menu(|ui| {
-            if !editing && crate::kit::menu::entry(ui, "Edit toolbar", None, true).clicked() {
+            if !editing && crate::kit::menu::command(ui, icons::RENAME, "Edit toolbar", None, true).clicked() {
                 ui.ctx().data_mut(|d| {
                     d.insert_temp(
                         edit_id(),
@@ -70,7 +71,7 @@ impl App {
                 });
                 ui.close();
             }
-            if crate::kit::menu::entry(ui, "Restore default toolbar", None, true).clicked() {
+            if crate::kit::menu::command(ui, icons::RESET, "Restore default toolbar", None, true).clicked() {
                 std::sync::Arc::make_mut(&mut theme_skin).toolbar = None;
                 std::sync::Arc::make_mut(&mut theme_skin).toolbar_offsets.clear();
                 changed = true;

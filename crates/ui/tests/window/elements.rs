@@ -2249,3 +2249,29 @@ fn a_menu_title_on_the_bar_takes_its_fill_from_its_own_rule() {
     suhina_ui::kit::native_css::set_user_sheet(None);
     assert!(lit > 0, "the hovered title is filled with its rule's color");
 }
+
+#[test]
+fn file_menu_reserves_the_popup_padding_and_border() {
+    let mut h = window(demo_app());
+    suhina_ui::kit::native_css::set_user_sheet(Some("popup { padding: 8px; border-width: 2px; }".into()));
+    h.run_steps(4);
+    h.get_by_label("File").click();
+    h.run_steps(3);
+    let item = h.get_by_label("New or open…").rect();
+    let menu = h
+        .ctx
+        .memory(|m| {
+            m.areas()
+                .visible_layer_ids()
+                .iter()
+                .filter(|l| l.order == egui::Order::Foreground)
+                .filter_map(|l| m.area_rect(l.id))
+                .find(|r| r.contains(item.center()))
+        })
+        .unwrap();
+    h.run_steps(2);
+    suhina_ui::kit::native_css::set_user_sheet(None);
+    assert_eq!(item, h.get_by_label("New or open…").rect());
+    assert_eq!(item.min - menu.min, egui::vec2(10.0, 10.0));
+    assert_eq!(menu.width(), item.width() + 20.0);
+}

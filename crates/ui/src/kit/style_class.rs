@@ -473,6 +473,19 @@ impl WidgetRules {
     }
 }
 
+/// egui already reserves the frame stroke outside the inner margin. CSS insets include
+/// the border, so count it only once. Leave the default alone for paint-only themes.
+pub(crate) fn popup_margin(style: &super::native_css::Computed, stroke: f32) -> Option<egui::Margin> {
+    use suhina_style::property::Property::{PaddingBottom, PaddingLeft, PaddingRight, PaddingTop};
+    let padded =
+        [PaddingTop, PaddingRight, PaddingBottom, PaddingLeft].iter().any(|&p| style.authored_value(p).is_some());
+    if !padded && !style.authored.border_width {
+        return None;
+    }
+    let [top, right, bottom, left] = style.insets().map(|n| (n - stroke).round().clamp(0.0, 127.0) as i8);
+    Some(egui::Margin { top, right, bottom, left })
+}
+
 /// egui frames its menus and pop-ups with the window's fill and stroke: `menu`'s rules over them.
 pub(super) fn apply_menu(menu: &super::native_css::Computed, visuals: &mut egui::Visuals) {
     // From whichever sheet gives it, the user-agent's included (see `floating::frame`).
@@ -495,7 +508,8 @@ pub(super) fn apply_menu(menu: &super::native_css::Computed, visuals: &mut egui:
 /// does.
 pub(super) fn popup_in_scope() -> Option<super::native_css::Computed> {
     super::element::POPUP.builder().style().filter(|c| {
-        c.authored.background
+        popup_margin(c, 0.0).is_some()
+            || c.authored.background
             || c.authored.border
             || c.authored.border_width
             || c.authored.radius

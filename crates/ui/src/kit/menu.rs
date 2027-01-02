@@ -10,6 +10,9 @@
 //! `egui::Popup::menu`); a submenu opens with egui's own [`egui::containers::menu::SubMenu`]
 //! from the kit's row, so the keyboard and the pointer move between them as in any menu.
 
+pub mod icons;
+
+use egui::scroll_area::ScrollSource;
 use egui::{Align2, Pos2, Rect, Response, Role, Sense, Ui, Vec2, WidgetInfo};
 
 use crate::kit::element::{BUTTON, Checked, LABEL, LIST_ROW, SEPARATOR, Selected};
@@ -22,33 +25,72 @@ const ARROW: f32 = 14.0;
 /// How tall a line between groups is.
 const LINE: f32 = 7.0;
 
+/// Shows the menu `popup` with `content`, which scrolls where it is taller than the window: the wheel
+/// and the bar move it, and the keyboard brings the entry it goes to into view.
+pub fn show<R>(popup: egui::Popup<'_>, content: impl FnOnce(&mut Ui) -> R) -> Option<egui::InnerResponse<R>> {
+    popup.show(|ui| scrolled(ui, content))
+}
+
+/// The right-click menu of `response`, which scrolls as [`show`]'s does.
+pub fn context<R>(response: &Response, content: impl FnOnce(&mut Ui) -> R) -> Option<egui::InnerResponse<R>> {
+    show(egui::Popup::context_menu(response), content)
+}
+
+/// `content` at most as tall as the window has room for inside the menu's frame.
+pub(crate) fn scrolled<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    let frame = egui::Frame::popup(ui.style()).total_margin().sum().y;
+    let height = (ui.ctx().content_rect().height() - frame).max(theme::ROW);
+    egui::ScrollArea::vertical()
+        .id_salt("menu-scroll")
+        // The menu is as tall as its content up to the window: egui offers it only the room it had
+        // in the last frame, which would keep one that grows (its colors opened) at that height.
+        .max_height(height)
+        .min_scrolled_height(height)
+        .scroll_source(ScrollSource::SCROLL_BAR | ScrollSource::MOUSE_WHEEL)
+        .show(ui, |ui| {
+            let shown = content(ui);
+            // The keys moved to an entry outside what shows: a delta, which this menu's scroll area
+            // takes, where a target would reach the view behind the menu too.
+            // Not in the frame of a click: reading a widget that has the focus and is not under the
+            // pointer then takes the focus from it, as from the field an entry just gave it to.
+            let keys = ui.input(|i| !i.pointer.any_pressed() && !i.pointer.any_released());
+            let focused = ui.memory(|m| m.focused()).filter(|_| keys).and_then(|id| ui.ctx().read_response(id));
+            if let Some(entry) = focused.filter(|r| r.layer_id == ui.layer_id() && r.gained_focus()) {
+                let view = ui.clip_rect();
+                let past = (entry.rect.bottom() - view.bottom()).max(0.0) - (view.top() - entry.rect.top()).max(0.0);
+                if past != 0.0 {
+                    ui.scroll_with_delta(Vec2::new(0.0, -past));
+                }
+            }
+            shown
+        })
+        .inner
+}
+
 /// An entry of a menu, `text` on it, `checked` while it is the one chosen: the response, which
 /// the caller reads (`clicked()`, then `ui.close()`).
 pub fn item(ui: &mut Ui, text: &str, checked: bool) -> Response {
     Entry::new(text).chosen(checked).show(ui)
 }
 
-/// An entry of a menu that does something (not a choice): `text` on it, the key that does the
-/// same (`key`, as the keymap shows it) at its right end in the hint ink, grayed and taking no
-/// click while `enabled` is false. The response, which the caller reads (`clicked()`, then
-/// `ui.close()`).
+/// An entry of a menu that does something (not a choice): its `icon` ([`icons`]) in the leading
+/// column, `text` after it, the key that does the same (`key`, as the keymap shows it) at its right
+/// end in the hint ink, grayed and taking no click while `enabled` is false. The response, which
+/// the caller reads (`clicked()`, then `ui.close()`).
+pub fn command(ui: &mut Ui, icon: &'static str, text: &str, key: Option<&str>, enabled: bool) -> Response {
+    Entry::new(text).icon(icon).key(key).enabled(enabled).show(ui)
+}
+
+/// A [`command`] without artwork, for a list whose rows are names (the groups a track can move
+/// into, the devices to go to).
 pub fn entry(ui: &mut Ui, text: &str, key: Option<&str>, enabled: bool) -> Response {
     Entry::new(text).key(key).enabled(enabled).show(ui)
 }
 
-/// An entry that turns something on or off (a check box in a menu), checked while `on`: the
-/// response, which the caller reads (`clicked()` turns it the other way).
+/// An entry that turns something on or off, a check box in the icon column, checked while `on`:
+/// the response, which the caller reads (`clicked()` turns it the other way).
 pub fn toggle(ui: &mut Ui, text: &str, on: bool) -> Response {
     Entry::new(text).check(on).show(ui)
-}
-
-/// A compact entry of a context menu, as the piano roll's are: `text` in the small font, the key
-/// that does the same (`key`, as the keymap labels it) at its right end in the hint ink, grayed
-/// and taking no click while `enabled` is false. The response, which the caller reads
-/// (`clicked()`, then `ui.close()`). The menu sizes to its widest entry, so it goes in a popup
-/// with a justified layout.
-pub fn action(ui: &mut Ui, text: &str, key: Option<&str>, enabled: bool) -> Response {
-    Entry::new(text).key(key).enabled(enabled).compact().show(ui)
 }
 
 /// An entry that opens a submenu of `content` beside it, its arrow at its right end; `marked`
@@ -64,13 +106,13 @@ enum Mark {
     Action,
     /// One of a set of choices, chosen or not.
     Choice(bool),
-    /// A check box, on or off.
+    /// A check box, on or off, drawn in the icon column.
     Check(bool),
 }
 
 /// An entry of a menu, set up step by step and drawn with [`Entry::show`] (or
-/// [`Entry::submenu`], for one that opens a submenu): what [`item`], [`entry`], [`toggle`],
-/// [`action`] and [`submenu`] draw, for the rows that need more than one of them says (a grayed
+/// [`Entry::submenu`], for one that opens a submenu): what [`item`], [`command`], [`entry`], [`toggle`]
+/// and [`submenu`] draw, for the rows that need more than one of them says (a grayed
 /// choice, a key beside a check box, a value at the right end, a name read out that differs from
 /// the words shown).
 #[derive(Clone, Copy)]
@@ -79,6 +121,7 @@ pub struct Entry<'a> {
     name: Option<&'a str>,
     trailing: Option<(&'a str, bool)>,
     mark: Mark,
+    icon: Option<&'static str>,
     enabled: bool,
     small: bool,
     marked: bool,
@@ -93,6 +136,7 @@ impl<'a> Entry<'a> {
             name: None,
             trailing: None,
             mark: Mark::Action,
+            icon: None,
             enabled: true,
             small: false,
             marked: false,
@@ -119,7 +163,13 @@ impl<'a> Entry<'a> {
         self
     }
 
-    /// A check box, filled while `on`.
+    /// Artwork for the leading column. The label remains the accessible name.
+    pub fn icon(mut self, svg: &'static str) -> Self {
+        self.icon = Some(svg);
+        self
+    }
+
+    /// A check box in the leading column, ticked while `on`: the row's fill is left for the pointer.
     pub fn check(mut self, on: bool) -> Self {
         self.mark = Mark::Check(on);
         self
@@ -131,7 +181,7 @@ impl<'a> Entry<'a> {
         self
     }
 
-    /// In the small font and as tall as the menu's rows are set, as a compact context menu's.
+    /// In the small font and as tall as the menu's rows are set, as a compact context menu's (the piano roll's).
     pub fn compact(mut self) -> Self {
         self.small = true;
         self
@@ -158,7 +208,7 @@ impl<'a> Entry<'a> {
 
     /// Draws the entry: the response, which the caller reads (`clicked()`, then `ui.close()`).
     pub fn show(self, ui: &mut Ui) -> Response {
-        let checked = matches!(self.mark, Mark::Choice(true) | Mark::Check(true));
+        let checked = self.mark == Mark::Choice(true);
         let response = row(ui, self.text, checked, 0.0, self.face(ui));
         let (name, enabled) = (self.name.unwrap_or(self.text), self.enabled);
         response.widget_info(|| match self.mark {
@@ -216,7 +266,19 @@ impl<'a> Entry<'a> {
     fn face(&self, ui: &Ui) -> Face<'a> {
         // A compact row is as tall as the menu's rows are set (lower than a full row).
         let height = if self.small { ui.spacing().interact_size.y.max(1.0) } else { theme::ROW };
-        Face { small: self.small, height, trailing: self.trailing, enabled: self.enabled }
+        let icon = match self.mark {
+            Mark::Check(true) => Some(icons::CHECKED),
+            Mark::Check(false) => Some(icons::UNCHECKED),
+            _ => self.icon,
+        };
+        Face {
+            icon,
+            checked: self.mark == Mark::Check(true),
+            small: self.small,
+            height,
+            trailing: self.trailing,
+            enabled: self.enabled,
+        }
     }
 }
 
@@ -259,9 +321,89 @@ pub fn slider(
     step: f32,
     shown: impl Fn(f32) -> String,
 ) -> Response {
-    let width = across(ui, SLIDER);
-    ui.allocate_ui(Vec2::new(width, theme::ROW), |ui| controls::stepped_slider(ui, name, value, range, step, shown))
-        .inner
+    slider_row(ui, (name, name), value, range, step, shown, percent)
+}
+
+/// A slider as [`slider`] that draws `caption` and is read out as `name`, for a menu that holds
+/// several with the same caption.
+pub fn named_slider(
+    ui: &mut Ui,
+    (caption, name): (&str, &str),
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    shown: impl Fn(f32) -> String,
+) -> Response {
+    slider_row(ui, (caption, name), value, range, step, shown, percent)
+}
+
+/// A typed number, with or without a percent sign.
+fn percent(text: &str) -> Option<f32> {
+    text.strip_suffix('%').unwrap_or(text).trim().parse().ok()
+}
+
+/// A menu slider with its own notation for typed values, such as a note length.
+pub(crate) fn slider_with_parser(
+    ui: &mut Ui,
+    name: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    shown: impl Fn(f32) -> String,
+    parse: fn(&str) -> Option<f32>,
+) -> Response {
+    slider_row(ui, (name, name), value, range, step, shown, parse)
+}
+
+/// The row of [`slider`], [`named_slider`] and [`slider_with_parser`].
+fn slider_row(
+    ui: &mut Ui,
+    names: (&str, &str),
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    shown: impl Fn(f32) -> String,
+    parse: fn(&str) -> Option<f32>,
+) -> Response {
+    // Its name and its value as far from the menu's edges as the entries' words are.
+    let width = across(ui, SLIDER) - 2.0 * INSET;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(INSET);
+        let slider = ui.allocate_ui(Vec2::new(width, theme::ROW), |ui| {
+            controls::stepped_slider(ui, names, value, range, step, shown, parse)
+        });
+        ui.add_space(INSET);
+        slider.inner
+    })
+    .inner
+}
+
+/// A row of `options` (their words and values) after its `label`, drawn as the menu's other choices are
+/// ([`choice`]), each named "`label`: words". The value clicked, if it is not `current`.
+pub fn options<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    label: &str,
+    options: &[(&str, T)],
+    current: T,
+) -> egui::InnerResponse<Option<T>> {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.add_space(INSET - 2.0);
+        controls::text(ui, label);
+        ui.add_space(INSET);
+        let mut picked = None;
+        for (text, value) in options {
+            let width = widgets::text_width(ui, text, theme::ui_font(theme::TEXT_SMALL)) + 2.0 * INSET;
+            let size = Vec2::new(width, ui.spacing().interact_size.y);
+            let name = format!("{label}: {text}");
+            let option = ui.allocate_ui(size, |ui| choice(ui, text, &name, *value == current, true));
+            if option.inner.clicked() && *value != current {
+                picked = Some(*value);
+            }
+        }
+        picked
+    })
 }
 
 /// The ink of the chosen entry's words, on its chosen fill: for what a caller draws on a chosen
@@ -272,6 +414,62 @@ pub fn chosen_ink(response: &Response) -> egui::Color32 {
 
 /// How wide a slider in a menu is at least.
 const SLIDER: f32 = 240.0;
+
+/// How wide a menu's field is at least, while egui measures the menu.
+const FIELD: f32 = 110.0;
+
+/// A text field in a menu, on the line of its `label`, both as far from the menu's edges as the
+/// entries' words are. `column` is where the field starts after the label's left end, one for all the
+/// fields of a menu so they line up. A field without a label has the whole line. The field's
+/// response. Its underline ends the group: [`gap`] goes under it, not a [`separator`], which would
+/// read as a second underline.
+pub fn field(ui: &mut Ui, label: Option<&str>, column: f32, edit: egui::TextEdit<'_>) -> Response {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(INSET);
+        let start = ui.cursor().left();
+        let caption = label.map(|label| controls::text(ui, label).id);
+        if caption.is_some() {
+            ui.add_space((start + column - ui.cursor().left()).max(0.0));
+        }
+        let width = if ui.is_sizing_pass() { FIELD } else { (ui.available_width() - INSET).max(1.0) };
+        let response = widgets::text_input(ui, edit.desired_width(width).event_filter(field_keys()));
+        ui.add_space(INSET);
+        match caption {
+            Some(caption) => response.labelled_by(caption),
+            None => response,
+        }
+    })
+    .inner
+}
+
+/// What was typed into a menu's field while the menu has been open, and the value it started from.
+#[derive(Clone)]
+struct Draft {
+    pass: u64,
+    value: String,
+    text: String,
+}
+
+/// The text a menu's field `id` shows: what [`keep_draft`] kept in the last pass, while the menu
+/// is open and the field's own `value` stays as it was; else `value`. A menu opened again so
+/// starts from what is there now, after an undo too, not from what was typed the last time.
+pub fn draft(ui: &Ui, id: egui::Id, value: &str) -> String {
+    let pass = ui.ctx().cumulative_pass_nr();
+    let kept = ui.data(|d| d.get_temp::<Draft>(id)).filter(|kept| kept.pass + 1 >= pass && kept.value == value);
+    kept.map_or_else(|| value.to_owned(), |kept| kept.text)
+}
+
+/// Keeps `text`, typed into the menu's field `id` whose value is `value`, for the next pass.
+pub fn keep_draft(ui: &Ui, id: egui::Id, value: &str, text: String) {
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|d| d.insert_temp(id, Draft { pass, value: value.to_owned(), text }));
+}
+
+/// Room between groups of a menu without a line, as tall as a [`separator`]: under a [`field`].
+pub fn gap(ui: &mut Ui) {
+    ui.allocate_exact_size(Vec2::new(across(ui, 0.0), LINE), Sense::hover());
+}
 
 /// The keys a one-line field in a menu keeps: the up and down arrows go on to the menu's entries.
 pub fn field_keys() -> egui::EventFilter {
@@ -296,11 +494,19 @@ fn across(ui: &Ui, width: f32) -> f32 {
 /// menu's, how tall, the key that does the same at its right end, and whether it takes a click.
 #[derive(Clone, Copy)]
 struct Face<'a> {
+    checked: bool,
+    icon: Option<&'static str>,
     small: bool,
     height: f32,
     /// What its right end shows: a key (`true`, in the mono font) or a value (in the menu's).
     trailing: Option<(&'a str, bool)>,
     enabled: bool,
+}
+
+impl Face<'_> {
+    fn gutter(self) -> f32 {
+        if self.icon.is_some() { 20.0 } else { 0.0 }
+    }
 }
 
 /// The room between a row's words and its key.
@@ -324,7 +530,18 @@ fn row(ui: &mut Ui, text: &str, checked: bool, extra: f32, face: Face<'_>) -> Re
         let key_ink = if face.enabled { hint } else { hint.gamma_multiply(0.6) };
         widgets::text_in(ui.painter(), inside, Align2::RIGHT_CENTER, key, key_font, key_ink);
     }
-    let words = Rect::from_min_max(inside.min, inside.max - Vec2::new(key_width, 0.0));
+    if let Some(svg) = face.icon {
+        let icon = crate::kit::element::ICON
+            .attribute("kind", "menu")
+            .attr(Checked, face.checked)
+            .pointer(hot && face.enabled, false, !face.enabled)
+            .enter();
+        let size = icon.font_size_or(13.0).clamp(1.0, face.height.min(16.0));
+        let center = inside.left_center() + Vec2::new(7.0, 0.0);
+        let bounds = Rect::from_center_size(center, Vec2::splat(size));
+        crate::kit::skin::paint_icon(ui.painter(), bounds, svg, icon.own_color_or(ink));
+    }
+    let words = Rect::from_min_max(inside.min + Vec2::new(face.gutter(), 0.0), inside.max - Vec2::new(key_width, 0.0));
     widgets::text_in(ui.painter(), words, Align2::LEFT_CENTER, text, font, ink);
     response
 }
@@ -376,7 +593,7 @@ fn natural_width(ui: &Ui, text: &str, extra: f32, face: Face<'_>) -> (f32, f32) 
     let font = theme::ui_font(if face.small { theme::TEXT_SMALL } else { theme::TEXT });
     let key_font = key_font(face, &font);
     let key_width = face.trailing.map_or(0.0, |(key, _)| widgets::text_width(ui, key, key_font) + KEY_GAP);
-    (widgets::text_width(ui, text, font) + key_width + 2.0 * INSET + extra, key_width)
+    (widgets::text_width(ui, text, font) + face.gutter() + key_width + 2.0 * INSET + extra, key_width)
 }
 
 /// One line of `text` in `ink` that takes no click, as wide as it needs.

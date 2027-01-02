@@ -1523,9 +1523,7 @@ impl App {
             self.pick_device(track, at, false, false);
             self.pending_device_remove = None;
         }
-        // Native child windows otherwise cover egui menus, including nested ARA menus.
-        detail_view::make_room_for_menus(ui.ctx(), &mut places);
-        self.place_editors(&places);
+        self.editor_places = Some(places);
         // The toolbar's × hides the editor.
         if std::mem::take(&mut self.piano_roll.hide_requested) {
             self.hide_editor();

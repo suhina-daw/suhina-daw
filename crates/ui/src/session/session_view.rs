@@ -1433,36 +1433,39 @@ pub(super) fn select_header(
 fn track_menu_on(response: &Response, column: &Column, tracks: &TrackContext<'_>, actions: &mut Vec<Action>) {
     // Open until a click outside: its items close it themselves, and a color dragged in its
     // picker does not (#712).
-    egui::Popup::context_menu(response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        let into: Vec<(TrackId, String)> = nesting::move_targets(&tracks.places, column.track)
-            .into_iter()
-            .filter_map(|g| tracks.groups.iter().find(|(t, _)| *t == g).cloned())
-            .collect();
-        let menu = TrackMenu {
-            track: column.track,
-            name: &column.name,
-            color: column.color,
-            is_group: column.kind == ColumnKind::Group,
-            folder: column.folder,
-            sends: (column.kind != ColumnKind::Return && !column.folder)
-                .then_some((column.sends.as_slice(), tracks.send_targets)),
-            selection: &[],
-            into: &into,
-            out: nesting::out_of_group(&tracks.places, column.track),
-            midi: column.plays_notes.then_some((&column.midi_input, tracks.midi_ports)),
-            midi_out: column.plays_notes.then_some(menus::MidiTo {
-                output: &column.midi_output,
-                ports: tracks.midi_output_ports,
-                tracks: &column.midi_targets,
-            }),
-            audio: column.plays_audio.then_some((&column.audio_input, tracks.input_channels)),
-            tracks_copied: tracks.tracks_copied,
-            key_readers: tracks.key_readers,
-            frozen: (column.kind == ColumnKind::Track).then_some(column.frozen.is_some()),
-            freeze_with: &[],
-        };
-        menus::track_menu(ui, &menu, actions);
-    });
+    crate::kit::menu::show(
+        egui::Popup::context_menu(response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+        |ui| {
+            let into: Vec<(TrackId, String)> = nesting::move_targets(&tracks.places, column.track)
+                .into_iter()
+                .filter_map(|g| tracks.groups.iter().find(|(t, _)| *t == g).cloned())
+                .collect();
+            let menu = TrackMenu {
+                track: column.track,
+                name: &column.name,
+                color: column.color,
+                is_group: column.kind == ColumnKind::Group,
+                folder: column.folder,
+                sends: (column.kind != ColumnKind::Return && !column.folder)
+                    .then_some((column.sends.as_slice(), tracks.send_targets)),
+                selection: &[],
+                into: &into,
+                out: nesting::out_of_group(&tracks.places, column.track),
+                midi: column.plays_notes.then_some((&column.midi_input, tracks.midi_ports)),
+                midi_out: column.plays_notes.then_some(menus::MidiTo {
+                    output: &column.midi_output,
+                    ports: tracks.midi_output_ports,
+                    tracks: &column.midi_targets,
+                }),
+                audio: column.plays_audio.then_some((&column.audio_input, tracks.input_channels)),
+                tracks_copied: tracks.tracks_copied,
+                key_readers: tracks.key_readers,
+                frozen: (column.kind == ColumnKind::Track).then_some(column.frozen.is_some()),
+                freeze_with: &[],
+            };
+            menus::track_menu(ui, &menu, actions);
+        },
+    );
 }
 
 /// A track's header in `rect`: its name on its color, its fold arrow, its kind; a click selects the
@@ -1877,7 +1880,8 @@ fn column_body(
                 }
                 // The slot's menu, and a clip's launch settings under it.
                 // The menu stays open on a click inside: the rename's field and button live here.
-                egui::Popup::context_menu(response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(
+                crate::kit::menu::show(
+                    egui::Popup::context_menu(response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
                     |ui| {
                         let clip = slot.clip.filter(|_| has_clip).map(|id| (id, slot.color));
                         menus::slot_menu(ui, column.track, scene, &slot.name, clip, can_paste, actions);
@@ -2296,9 +2300,9 @@ fn scene_column(
         let picked = state.picked_scenes().contains(&scene.id);
         let with = if picked { state.picked_scenes() } else { &[] };
         // A click in the menu's text fields keeps it open; its buttons close it.
-        egui::Popup::context_menu(&response)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| menus::scene_menu(ui, &scene.menu(grid.scenes.len(), with), actions));
+        egui::Popup::context_menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            crate::kit::menu::scrolled(ui, |ui| menus::scene_menu(ui, &scene.menu(grid.scenes.len(), with), actions))
+        });
         // The scene's button `scene#scene-N`, `[playing]` while its row plays: its fill a step
         // brighter under the pointer and the playing one faded in, its glyph's ink likewise.
         // The name's ink, read outside the button, whose own `color` a label inside it would inherit.

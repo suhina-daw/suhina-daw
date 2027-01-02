@@ -383,3 +383,58 @@ fn ara_menu_chooses_by_spec_and_separates_same_names() {
     harness.run();
     assert_eq!(harness.state()[0].params["plugin"], "vst3:echo#a");
 }
+
+/// Every command of a track's and of a device's menu has an icon at its start.
+#[test]
+fn every_command_of_a_track_and_a_device_menu_has_an_icon() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 900.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            crate::kit::theme::install(ui.ctx());
+            let menu = TrackMenu {
+                track: TrackId(1),
+                name: "Keys",
+                color: Rgb(200, 100, 50),
+                is_group: false,
+                folder: false,
+                sends: None,
+                selection: &[],
+                into: &[],
+                out: None,
+                midi: None,
+                midi_out: None,
+                audio: None,
+                tracks_copied: false,
+                key_readers: &[],
+                frozen: Some(false),
+                freeze_with: &[],
+            };
+            ui.button("Keys").context_menu(|ui| track_menu(ui, &menu, actions));
+            let at = crate::detail::detail_view::DeviceAt(vec![0]);
+            ui.button("Utility").context_menu(|ui| {
+                device_menu(ui, TrackId(1), &at, None, true, false, false, "Utility", None, actions);
+            });
+        },
+        Vec::new(),
+    );
+    harness.run();
+    let track = ["Group", "Route to new bus", "Insert bus", "Cut", "Copy", "Paste", "Duplicate", "Delete track"];
+    let device = ["Group", "Duplicate device", "Remove device"];
+    for (button, commands) in [("Keys", track.as_slice()), ("Utility", device.as_slice())] {
+        harness.get_by_label(button).click_secondary();
+        harness.run();
+        harness.run();
+        for command in commands {
+            let row = harness.get_by_label(command).rect();
+            let icon = harness.output().shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Rect(rect)
+                    if rect.brush.is_some() && row.contains_rect(rect.rect) && rect.rect.right() < row.left() + 24.0)
+            });
+            assert!(icon, "{command} has an icon");
+        }
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        harness.run();
+    }
+}

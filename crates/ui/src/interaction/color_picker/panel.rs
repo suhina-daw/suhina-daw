@@ -455,22 +455,22 @@ impl Panel {
                     None
                 };
                 egui::Popup::menu(&response).open_memory(open).show(|ui| {
-                    use crate::kit::menu::item;
-                    if index > 0 && item(ui, "Move earlier", false).clicked() {
+                    use crate::kit::menu::{command, icons};
+                    if index > 0 && command(ui, icons::LEFT, "Move earlier", None, true).clicked() {
                         edits.push(Edit::Saved(Saved::Move(index, index - 1)));
                         focus_to = Some(index - 1);
                         ui.close();
                     }
-                    if index + 1 < count && item(ui, "Move later", false).clicked() {
+                    if index + 1 < count && command(ui, icons::RIGHT, "Move later", None, true).clicked() {
                         edits.push(Edit::Saved(Saved::Move(index, index + 2)));
                         focus_to = Some(index + 1);
                         ui.close();
                     }
-                    if !is_saved && item(ui, "Replace with current color", false).clicked() {
+                    if !is_saved && command(ui, icons::COLOR, "Replace with current color", None, true).clicked() {
                         edits.push(Edit::Saved(Saved::Replace(index, current)));
                         ui.close();
                     }
-                    if item(ui, "Remove", false).clicked() {
+                    if command(ui, icons::DELETE, "Remove", None, true).clicked() {
                         edits.push(Edit::Saved(Saved::Remove(index)));
                         self.removed = Some((index, color));
                         ui.close();

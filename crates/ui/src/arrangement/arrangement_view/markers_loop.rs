@@ -4,6 +4,7 @@
 //! The marker row and the loop brace above the lanes.
 
 use super::*;
+use crate::kit::menu::icons;
 
 /// The markers in the row under the ruler: each a line at its beat with its name beside it. A
 /// click jumps there, a drag moves it (on the clip grid; Alt: free), a right-click renames or
@@ -92,7 +93,7 @@ pub(super) fn marker_flags(
         let draft_id = Id::unique(("marker-rename", marker.id));
         let menu = egui::Popup::context_menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         let popup_id = menu.get_id();
-        menu.show(|ui| {
+        crate::kit::menu::show(menu, |ui| {
             state.marker_popup = Some((popup_id, draft_id));
             let mut draft: String = ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| marker.name.clone());
             let field = crate::kit::widgets::text_input(
@@ -104,7 +105,7 @@ pub(super) fn marker_flags(
             });
             ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let rename = crate::kit::menu::entry(ui, "Rename", None, true).clicked();
+            let rename = crate::kit::menu::command(ui, icons::RENAME, "Rename", None, true).clicked();
             let name = draft.trim().to_string();
             if entered || rename {
                 if !name.is_empty() && name != marker.name {
@@ -126,14 +127,15 @@ pub(super) fn marker_flags(
                     ui.close();
                 }
             }
-            if crate::kit::menu::entry(ui, "Jump to marker", None, true).clicked() {
+            if crate::kit::menu::command(ui, icons::RIGHT, "Jump to marker", None, true).clicked() {
                 actions.push(Action::new("marker.jump", json!({ "index": { "id": marker.id } })));
                 ui.close();
             }
-            if crate::kit::menu::entry(ui, "Delete marker", None, true).clicked() {
+            if crate::kit::menu::command(ui, icons::DELETE, "Delete marker", None, true).clicked() {
                 actions.push(Action::new("marker.delete", json!({ "index": { "id": marker.id } })));
                 ui.close();
             }
+            super::lane_menu::grid_section(ui, state);
         });
     }
     if let Some((popup, draft)) = previous.filter(|old| Some(*old) != state.marker_popup) {
@@ -309,12 +311,15 @@ pub(super) fn loop_brace(
             actions.push(Action::new("transport.setStart", json!({ "beats": brace.start })));
         }
     }
-    response.context_menu(|ui| {
+    crate::kit::menu::context(&response, |ui| {
         let on = timeline.loop_brace.is_some_and(|b| b.enabled);
-        if crate::kit::menu::entry(ui, if on { "Turn loop off" } else { "Turn loop on" }, None, true).clicked() {
+        if crate::kit::menu::command(ui, icons::LOOP, if on { "Turn loop off" } else { "Turn loop on" }, None, true)
+            .clicked()
+        {
             actions.push(Action::new("transport.setLoopEnabled", json!({ "enabled": !on })));
             ui.close();
         }
+        super::lane_menu::grid_section(ui, state);
     });
 
     let shown = dragged.or_else(|| timeline.loop_brace.map(|b| (b.start, b.end)));

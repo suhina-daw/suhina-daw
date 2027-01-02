@@ -176,7 +176,7 @@ pub(crate) fn menu_entries(
             } else {
                 format!("Unmap from {}", mapped.name)
             };
-            if menu::entry(ui, &label, None, true).clicked() {
+            if menu::command(ui, menu::icons::UNLINK, &label, None, true).clicked() {
                 actions.push(Action::new(
                     "macro.unmap",
                     json!({ "track": track.0, "device": mapped.group, "macro": mapped.number, "target": mapped.target, "param": param }),
@@ -185,7 +185,7 @@ pub(crate) fn menu_entries(
             }
         } else if let Some((group, target, names)) = &targets.group {
             let label = if named { format!("Map {name} to macro") } else { "Map to macro".to_owned() };
-            menu::submenu(ui, &label, false, |ui| {
+            menu::Entry::new(&label).icon(menu::icons::LINK).submenu(ui, |ui| {
                 for (index, macro_name) in names.iter().enumerate() {
                     if menu::item(ui, macro_name, false).clicked() {
                         actions.push(Action::new(

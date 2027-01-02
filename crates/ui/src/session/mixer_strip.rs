@@ -15,6 +15,7 @@ use crate::interaction::commands;
 use crate::interaction::grid::{Column, ColumnKind};
 use crate::interaction::menus;
 use crate::kit::element::{Checked, Muted, Selected};
+use crate::kit::menu::icons;
 use crate::kit::meter;
 use crate::kit::motion;
 use crate::kit::theme::{self, PAD};
@@ -1043,15 +1044,15 @@ fn inserts_heading(
             }
         }
         crate::kit::menu::separator(ui);
-        if crate::kit::menu::entry(ui, "Show the devices", None, true).clicked() {
+        if crate::kit::menu::command(ui, icons::DEVICES, "Show the devices", None, true).clicked() {
             state.open_devices = Some(track);
             ui.close();
         }
-        if crate::kit::menu::entry(ui, "Turn all on", None, on.len() < all.len()).clicked() {
+        if crate::kit::menu::command(ui, icons::POWER, "Turn all on", None, on.len() < all.len()).clicked() {
             actions.push(set(&all, true));
             ui.close();
         }
-        if crate::kit::menu::entry(ui, "Turn all off", None, any).clicked() {
+        if crate::kit::menu::command(ui, icons::POWER_OFF, "Turn all off", None, any).clicked() {
             actions.push(set(&all, false));
             ui.close();
         }

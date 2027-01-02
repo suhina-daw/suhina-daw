@@ -91,7 +91,7 @@ pub fn launch_menu(ui: &mut Ui, track: TrackId, scene: usize, launch: LaunchSett
         }
         params
     };
-    menu::submenu(ui, &format!("Launch mode: {}", mode_label(launch.mode)), false, |ui| {
+    menu::Entry::new(&format!("Launch mode: {}", mode_label(launch.mode))).icon(menu::icons::PLAY).submenu(ui, |ui| {
         for mode in LaunchMode::ALL {
             if menu::item(ui, mode_label(mode), launch.mode == mode).clicked() {
                 actions.push(Action::new("clip.setLaunchMode", slot(json!({ "mode": mode.name() }))));
@@ -99,14 +99,16 @@ pub fn launch_menu(ui: &mut Ui, track: TrackId, scene: usize, launch: LaunchSett
             }
         }
     });
-    menu::submenu(ui, &format!("Launch quantisation: {}", quantization_label(launch.quantization)), false, |ui| {
-        for quantization in LaunchQuantization::ALL {
-            if menu::item(ui, quantization_label(quantization), launch.quantization == quantization).clicked() {
-                actions.push(Action::new("clip.setQuantization", slot(json!({ "value": quantization.name() }))));
-                ui.close();
+    menu::Entry::new(&format!("Launch quantisation: {}", quantization_label(launch.quantization)))
+        .icon(menu::icons::QUANTIZE)
+        .submenu(ui, |ui| {
+            for quantization in LaunchQuantization::ALL {
+                if menu::item(ui, quantization_label(quantization), launch.quantization == quantization).clicked() {
+                    actions.push(Action::new("clip.setQuantization", slot(json!({ "value": quantization.name() }))));
+                    ui.close();
+                }
             }
-        }
-    });
+        });
     // Checked while on; a click turns it the other way.
     if menu::toggle(ui, "Legato", launch.legato).clicked() {
         actions.push(Action::new("clip.setLegato", slot(json!({ "on": !launch.legato }))));

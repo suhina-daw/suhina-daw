@@ -3982,6 +3982,18 @@ fn tall_tracks_scroll_on_to_the_empty_space_under_them() {
 }
 
 #[test]
+fn arrangement_menus_change_the_same_grid() {
+    for label in ["Clip Beat B on Drums at bar 17", "Ruler", "Track Drums"] {
+        let mut h = arrangement_app();
+        h.get_by_label(label).click_secondary();
+        h.run();
+        h.get_by_label("1/8").click_accesskit();
+        h.run();
+        assert_eq!(h.state().arrangement().grid.label(), "1/8", "{label}");
+    }
+}
+
+#[test]
 fn double_clicking_the_brace_disables_the_loop_and_keeps_the_range() {
     let mut h = window_with_step(demo_app(), 1.0 / 60.0);
     h.get_by_label("Arrangement view").click();

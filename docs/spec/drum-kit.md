@@ -283,6 +283,9 @@ because an instrument group has no dry signal.
 
 ## Presets
 
+The device menu separates **Device name** (Enter renames the kit) from **Preset name**
+(initially blank, Enter saves the preset). Built-in devices use the same fields.
+
 A kit is saved as a **drum kit preset** from its panel (**Save as preset…**) or with
 `device.savePreset {track, device, name}`. An MCP agent's read root covers the preset's
 samples, Faust sources and file-backed device files (NAM models and cab IRs), as it covers the

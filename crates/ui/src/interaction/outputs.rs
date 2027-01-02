@@ -187,7 +187,7 @@ pub fn send_list(ui: &mut Ui, of: &SendsOf<'_>, targets: &[SendTarget], actions:
         }
     }
     menu::separator(ui);
-    if menu::entry(ui, "New FX track", None, true).clicked() {
+    if menu::command(ui, menu::icons::FX, "New FX track", None, true).clicked() {
         actions.push(Action::new("return.add", json!({ "tracks": tracks })));
         ui.close();
     }
@@ -195,7 +195,7 @@ pub fn send_list(ui: &mut Ui, of: &SendsOf<'_>, targets: &[SendTarget], actions:
 
 /// The entry of a send's own menu that takes it away from its track.
 pub fn remove_send_entry(ui: &mut Ui, track: TrackId, target: TrackId, actions: &mut Vec<Action>) {
-    if menu::entry(ui, "Remove send", None, true).clicked() {
+    if menu::command(ui, menu::icons::CLOSE, "Remove send", None, true).clicked() {
         actions.push(Action::new("track.removeSend", json!({ "track": track.0, "return": target.0 })));
         ui.close();
     }
