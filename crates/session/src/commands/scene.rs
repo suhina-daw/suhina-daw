@@ -47,8 +47,15 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "scene.delete",
-        label: "Delete a scene and the clips in its row; the last scene left cannot be deleted",
-        params: &[SCENE],
+        label: "Delete a scene, or several, and the clips in their rows; at least one scene stays",
+        params: &[
+            optional(
+                "scene",
+                ParamType::Item,
+                "the scene: its number, from 0, or {\"id\": n} with its scene_id; or scenes",
+            ),
+            optional("scenes", ParamType::Items, "several scenes, by number from 0 or {\"id\": n}, as one undo step"),
+        ],
         kind: CommandKind::EDIT,
         run: delete_scene,
         policy: Policy::DEFAULT,
@@ -178,19 +185,48 @@ fn duplicate_scene(session: &mut Session, params: &Value) -> Result<Value, Comma
     Ok(json!({ "scene": scene + 1, "scene_id": scene_id(&session.project, scene + 1) }))
 }
 
+/// The scenes `params.scenes` names, by number or by id, each once, as indices in rising order;
+/// every one must exist.
+fn scene_indices(p: &Project, params: &Value) -> Result<Vec<usize>, CommandError> {
+    let list = Args::new(params).value("scenes").and_then(Value::as_array).filter(|list| !list.is_empty());
+    let list = list.ok_or("scenes must be a list of scene numbers, from 0, or {\"id\": n}")?;
+    let mut scenes =
+        list.iter().map(|item| scene_index(p, &json!({ "scene": item }))).collect::<Result<Vec<_>, _>>()?;
+    scenes.sort_unstable();
+    scenes.dedup();
+    Ok(scenes)
+}
+
 fn delete_scene(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
-    let scene = scene_index(&session.project, params)?;
+    let several = Args::new(params).has("scenes");
+    let scenes = match (several, Args::new(params).has("scene")) {
+        (true, true) => return Err("give scene or scenes, not both".into()),
+        (true, false) => scene_indices(&session.project, params)?,
+        (false, _) => vec![scene_index(&session.project, params)?],
+    };
     let p = &mut session.project;
-    if p.launcher.scenes.len() <= 1 {
-        return Err("the last scene cannot be deleted".into());
+    if p.launcher.scenes.len() <= scenes.len() {
+        return Err(if several {
+            "at least one scene stays: these are all the scenes there are".into()
+        } else {
+            "the last scene cannot be deleted".into()
+        });
     }
     even_slots(p);
-    let deleted = p.launcher.scenes.remove(scene);
-    crate::mapping::scene_deleted(p, scene);
-    for column in &mut p.launcher.columns {
-        column.slots.remove(scene);
+    let mut ids = Vec::with_capacity(scenes.len());
+    // From the last up, so the numbers of those still to go hold.
+    for &scene in scenes.iter().rev() {
+        ids.push(p.launcher.scenes.remove(scene).id.0);
+        crate::mapping::scene_deleted(p, scene);
+        for column in &mut p.launcher.columns {
+            column.slots.remove(scene);
+        }
     }
-    Ok(json!({ "deleted": scene, "scene_id": deleted.id.0 }))
+    ids.reverse();
+    if several {
+        return Ok(json!({ "deleted": scenes, "scene_ids": ids }));
+    }
+    Ok(json!({ "deleted": scenes.first(), "scene_id": ids.first() }))
 }
 
 fn rename_scene(session: &mut Session, params: &Value) -> Result<Value, CommandError> {

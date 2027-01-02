@@ -525,6 +525,30 @@ impl Renderer {
                 }
             }
         }
+        // What plays moves to the edit's levels as a fader does, from where they stand; a send added or
+        // taken away comes in and goes without a click. Stopped, the next start has them at once.
+        if self.transport.running {
+            // The main volume, when it is built into every chain's gains: its own fader glides it.
+            let mut main = 1.0;
+            if let (Some((is, fader)), Some((was, old_fader))) = (&mut self.graph.main_fader, &old.main_fader)
+                && let Some(from) = old_fader.carried(*was, *is)
+            {
+                main = (*was / *is) as f32;
+                fader.start_at(from);
+            }
+            let into =
+                |chains: &[crate::chain::Chain], target: Option<usize>| target.map(|i| chains.get(i).map(|c| c.track));
+            for i in 0..self.graph.chains.len() {
+                let Some((track, target)) = self.graph.chains.get(i).map(|c| (c.track, c.target)) else { continue };
+                let to = into(&self.graph.chains, target);
+                if let (Some(chain), Some(before)) =
+                    (self.graph.chains.get_mut(i), old.chains.iter().find(|c| c.track == track))
+                {
+                    chain.glide_from(before, (into(&old.chains, before.target) == to).then_some(main));
+                }
+            }
+            crate::sends::join(&mut self.graph.chains, &old.chains);
+        }
         // A MIDI output that changed lets go of what it held where it went (midi-output.md).
         self.midi_routes_changed(&old);
         // Running plug-ins carry over to their slots in the new graph wherever the chain around

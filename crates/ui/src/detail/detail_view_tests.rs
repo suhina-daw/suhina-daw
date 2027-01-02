@@ -214,6 +214,109 @@ fn lfo_project(mapped: bool) -> (Project, suhina_engine::model::DeviceId, suhina
     (project, source, target)
 }
 
+/// The status bar's picture of the devices leaves the rows the panels on show watch alone: an EQ's
+/// analyser and an LFO's scope keep what they have heard when an edit draws the picture again.
+#[test]
+fn the_picture_of_the_devices_takes_no_analyser_or_scope_row() {
+    use std::sync::Arc;
+    use suhina_engine::{MeterMonitor, model::DeviceId};
+    let (mut project, _, _) = lfo_project(true);
+    project.channels[0].devices.push(Device::new("EQ", DeviceKind::Builtin("eq".into())));
+    project.assign_ids().unwrap();
+    let monitor = Arc::new(MeterMonitor::default());
+    let eq = suhina_engine::spectrum::device_key(&[2]);
+    let row = eq % suhina_engine::spectrum::ROWS;
+    let analyser = monitor.spectrum().watch(row, TrackId(1), eq);
+    // Every scope row is taken, so one more LFO would have to take another's.
+    let watch_scopes = |monitor: &MeterMonitor| -> Vec<(usize, u32)> {
+        (0..suhina_engine::scope::ROWS).map(|n| monitor.scope().watch(TrackId(1), DeviceId(n as u32 + 1), n)).collect()
+    };
+    let scopes = watch_scopes(&monitor);
+    let given = Arc::clone(&monitor);
+    let mut harness = egui_kittest::Harness::builder().allow_missing_glyphs().build_ui_state(
+        move |ui, drawn: &mut Option<usize>| {
+            let _frame = crate::kit::native_css::frame(ui);
+            let _window = crate::kit::element::WINDOW.enter();
+            let ids = ["eq-spectrum", "lfo-scope-monitor"].map(Id::unique);
+            for id in ids {
+                ui.data_mut(|d| {
+                    d.insert_temp(id, Arc::clone(&given));
+                });
+            }
+            let picture = chain_picture(
+                ui,
+                &project,
+                TrackId(1),
+                &mut |_, _| None,
+                crate::detail::device_widgets::Lists::default(),
+            );
+            *drawn = picture.map(|picture| picture.panels.len());
+            for id in ids {
+                assert!(ui.data(|d| d.get_temp::<Arc<MeterMonitor>>(id)).is_some(), "the panels on show get it back");
+            }
+        },
+        None,
+    );
+    harness.run_steps(2);
+    assert_eq!(*harness.state(), Some(3), "the picture shows the LFO, the Utility and the EQ");
+    assert_eq!(monitor.spectrum().watch(row, TrackId(1), eq), analyser, "the EQ's row kept its owner");
+    assert_eq!(watch_scopes(&monitor), scopes, "every LFO kept its row");
+}
+
+/// The picture has a running plug-in's parameters in it, and its panel is as wide as the one on show.
+#[test]
+fn the_picture_of_the_devices_has_a_plug_ins_parameters() {
+    let (mut project, _, _) = lfo_project(false);
+    let plugin = suhina_engine::model::DeviceKind::Vst3 { id: "ABC".into() };
+    project.channels[0].devices = vec![Device::new("Verb", plugin)];
+    project.assign_ids().unwrap();
+    let words = |running: bool| {
+        let project = project.clone();
+        let mut harness = egui_kittest::Harness::builder().allow_missing_glyphs().build_ui_state(
+            move |ui, drawn: &mut Vec<String>| {
+                let _frame = crate::kit::native_css::frame(ui);
+                let _window = crate::kit::element::WINDOW.enter();
+                let report = || listing(if running { PluginStatus::Running } else { PluginStatus::Missing });
+                let nam = crate::detail::device_widgets::Lists::default();
+                let picture = chain_picture(ui, &project, TrackId(1), &mut |_, _| Some(report()), nam).unwrap();
+                assert_eq!(picture.panels.len(), 1);
+                let text = |shape: &egui::Shape| match shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                };
+                *drawn = picture.shapes.iter().filter_map(|entry| text(&entry.shape)).collect();
+            },
+            Vec::new(),
+        );
+        harness.run_steps(2);
+        harness.state().clone()
+    };
+    let has = |words: &[String], word: &str| words.iter().any(|w| w == word);
+    let running = words(true);
+    assert!(has(&running, "Mix") && has(&running, "Open editor"), "{running:?}");
+    assert!(!has(&words(false), "Mix"), "one that is missing has none");
+}
+
+/// A screen reader passes over the picture's controls, in the frame it is drawn too.
+#[test]
+fn the_picture_of_the_devices_has_nothing_to_press() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let (mut project, _, _) = lfo_project(false);
+    project.channels[0].devices = vec![Device::new("Verb", DeviceKind::Builtin("utility".into()))];
+    project.assign_ids().unwrap();
+    let mut harness = egui_kittest::Harness::builder().allow_missing_glyphs().build_ui(move |ui| {
+        let _frame = crate::kit::native_css::frame(ui);
+        let _window = crate::kit::element::WINDOW.enter();
+        let nam = crate::detail::device_widgets::Lists::default();
+        assert!(chain_picture(ui, &project, TrackId(1), &mut |_, _| None, nam).is_some());
+        ui.label("After");
+    });
+    harness.run_steps(2);
+    let hidden = |label: &str| harness.get_by_label(label).accesskit_node().is_hidden();
+    assert!(hidden("Device Verb"));
+    assert!(!hidden("After"), "what is drawn after it is still told");
+}
+
 /// The LFO panel's Map button arms a slot; clicking a target parameter on another device of the
 /// track emits `lfo.map` for that slot, target and parameter.
 #[test]
@@ -3247,7 +3350,8 @@ fn sidechain_to_searches_the_keyed_devices() {
                 name: "Kick",
                 color: suhina_engine::model::Rgb(200, 100, 50),
                 is_group: false,
-                is_return: false,
+                folder: false,
+                sends: None,
                 selection: &[],
                 into: &[],
                 out: None,

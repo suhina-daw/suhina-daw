@@ -155,10 +155,27 @@ fn color_tool_previews_selected_headers_and_restores_the_selection_appearance_on
             }
         });
         assert!(shows, "header previews its own color");
+        // Contrast is measured against the actual shaded header, not its narrow color band.
+        let surface = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(r)
+                    if r.fill.a() > 0
+                        && (r.rect.width() - header.width()).abs() < 1.0
+                        && (r.rect.height() - header.height()).abs() < 1.0
+                        && r.rect.center().distance(header.center()) < 1.0 =>
+                {
+                    Some(r.fill)
+                }
+                _ => None,
+            })
+            .expect("header surface");
         assert!(
             h.output().shapes.iter().any(|shape| matches!(&shape.shape,
                 egui::Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.rect.intersects(header)
-                    && suhina_ui::kit::theme::text_contrast(rect.stroke.color, expected) >= 3.0
+                    && suhina_ui::kit::theme::text_contrast(rect.stroke.color, surface) >= 3.0
             )),
             "selection remains visible as an outline"
         );

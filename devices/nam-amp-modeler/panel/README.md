@@ -8,14 +8,12 @@ device registry embeds them into the panel's canvas as image assets when it load
 |---|---|---|---|
 | `background-dark.jpg` | `background-dark` | The amp head behind the controls, in black tolex with a dark grille: the frame, the grille the dropdowns, steppers and buttons sit on, the logo and the brushed plate under the knobs. Shown with a dark theme | 1284 × 504, three times the 428 × 168 canvas |
 | `background-light.jpg` | `background-light` | The same head in cream tolex with a light grille and a bright plate. Shown when the theme variant in use declares a light color scheme (the panel sheet's `@media (prefers-color-scheme: light)`) | 1284 × 504 |
-| `knob.png` | `knob` | A knob's face, the same on either head: a flat dark body with a gray rim, transparent around it | 128 × 128 |
+| `knob.png` | none | The knob face the panel drew until its knobs became every device's; kept with the artwork, not embedded | 128 × 128 |
 
-The panel draws the value's arc around a knob and its pointer over it, in the theme's text
-color where that reads on the dark face and in a light ink where it does not (in
-`knob-pointer`'s color where the theme gives one); no theme's knob artwork replaces the face.
+The knobs are the SDK's dials, drawn as every device's are, so a theme's knob artwork reaches them.
 The panel's own style sheet (`ui.style` in `panel.json`) gives the EQ, HQ and Mono buttons their
 look, a dark bezel lit in the theme's accent while on, with `image: none` so no theme's button
-artwork replaces it. The theme's accent (`var(--accent)`) also colors the knobs' value arcs; the
+artwork replaces it. The theme's accent (`var(--accent)`) also colors the knobs' pointers; the
 head's black and cream are the device's own. Because a panel's sheet is scoped to its device, the
 Cab Loader's panel sheet repeats these shared rules; the two are kept in step. The originals' dark
 slots marked where each control sits; they are filled with the grille here, and the panel draws the

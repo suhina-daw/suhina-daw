@@ -188,3 +188,39 @@ fn the_metronome_menu_picks_its_sound_and_where_it_plays() {
     harness.run_steps(3);
     assert_eq!(metronome(&harness).map(|m| m.1), Some(suhina_engine::ClickRoute::ThroughMain));
 }
+
+/// Dragging the metronome's button moves its level from what it is, up or down, by either button:
+/// the control bar's, whose slider opens under it, and Main's, whose slider opens over it. The
+/// level is kept in the settings, for the next project and the next start.
+#[test]
+fn the_metronome_s_level_is_dragged_from_what_it_is_and_kept() {
+    let level = |h: &Harness<'static, App>| h.state().session().unwrap().metronome().db;
+    for button in ["Metronome on", "Main metronome"] {
+        let mut renderer =
+            Renderer::stopped(&demo_project(), &AudioPool::new(), 48_000, suhina_session::devices()).unwrap();
+        let mut harness = app_with_engine(&mut renderer);
+        assert!((level(&harness) + 6.0).abs() < 0.01, "{}", level(&harness));
+        let at = harness.get_by_label(button).rect().center();
+        for (points, down) in [(12.0, true), (9.0, false)] {
+            let before = level(&harness);
+            let to = at + egui::vec2(0.0, if down { points } else { -points });
+            harness.hover_at(at);
+            harness.run_steps(2);
+            harness.drag_at(at);
+            harness.run_steps(2);
+            harness.hover_at(to);
+            harness.run_steps(2);
+            harness.drop_at(to);
+            harness.run_steps(4);
+            // 104 points of slider for 66 dB.
+            let moved = level(&harness) - before;
+            assert!((moved.abs() - f64::from(points) * 66.0 / 104.0).abs() < 0.8, "{button}: moved {moved}");
+            assert_eq!(moved < 0.0, down, "{button}: moved {moved}");
+        }
+        let kept = f64::from(harness.state().settings().view.metronome_level) / 10.0;
+        assert!((kept - level(&harness)).abs() < 0.06, "{kept}");
+        harness.state_mut().set_session(suhina_session::Session::new(suhina_ui::demo::demo_project()), &[]);
+        harness.run_steps(4);
+        assert!((level(&harness) - kept).abs() < 0.06, "the next project has it: {}", level(&harness));
+    }
+}

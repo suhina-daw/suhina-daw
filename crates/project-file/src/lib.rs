@@ -49,7 +49,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 36;
+pub const VERSION: u64 = 37;
 /// The same encoded size limit applies to opening, saving and backing up a project.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -139,13 +139,29 @@ pub fn from_json(text: &str) -> Result<Project, ProjectFileError> {
     if version == 0 || version > VERSION {
         return Err(format!("the project is version {version}; this Suhina reads up to version {VERSION}").into());
     }
-    let project = read_project(root.get("project").ok_or("the project is missing")?, version)?;
+    let mut project = read_project(root.get("project").ok_or("the project is missing")?, version)?;
+    if !holds_buses(version) && !from_a_bus_test_build(version, &project) {
+        project.returns_last();
+        project.drop_silent_sends();
+    }
     check_project_returns(&project)?;
     project.validate().map_err(|errors| {
         let list: Vec<String> = errors.iter().take(5).map(ToString::to_string).collect();
         format!("the project does not hold together: {}", list.join("; "))
     })?;
     Ok(project)
+}
+
+/// Version 37 stores buses, track order and explicit sends. The first bus test builds
+/// used the reserved version 30.
+fn holds_buses(version: u64) -> bool {
+    version >= 37 || version == 30
+}
+
+/// Later bus test builds shared version numbers with files on `next`. Only the test builds
+/// could write a bus or an FX track marked to stay among the other tracks.
+fn from_a_bus_test_build(version: u64, project: &Project) -> bool {
+    matches!(version, 32 | 33 | 35) && project.tracks.iter().any(|t| t.bus || t.among_tracks)
 }
 
 /// The format and key of a content's extension that names the file its audio is the reverse of
@@ -538,6 +554,14 @@ fn track_value(t: &Track) -> Value {
         // Version 20: only a frozen track says so (`docs/spec/track-freeze.md`).
         if t.frozen {
             map.insert("frozen".into(), json!(true));
+        }
+        // Version 37: only a bus says so (`docs/spec/buses.md`).
+        if t.bus {
+            map.insert("bus".into(), json!(true));
+        }
+        // Version 37: only an FX track put among the others says so (`docs/spec/fx-tracks.md`).
+        if t.among_tracks {
+            map.insert("among_tracks".into(), json!(true));
         }
         // Left out while it is the default: every port, every channel.
         if t.midi_input != MidiInput::default() {
@@ -1939,13 +1963,14 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
     // Before version 33 the bowed-string devices offered the old articulation and harmonic
     // choices: their values, lanes and group macro mappings move onto the compact controls so
     // every saved sound stays the same (docs/spec/violin.md › Parameters).
-    if version < 33 {
+    if version < 33 || (version == 33 && from_a_bus_test_build(version, &project)) {
         for channel in &mut project.channels {
             suhina_model::string_devices_legacy_controls(&mut channel.devices);
         }
     }
     // Older projects moved the formants with the pitch. Include takes, which have no clip IDs.
-    if version < 35 {
+    // The version 35 bus build already had compact string controls but predated Formants.
+    if version < 35 || (version == 35 && from_a_bus_test_build(version, &project)) {
         let lanes = project.arrangement.lanes.iter_mut().flat_map(|lane| &mut lane.clips);
         let takes = project.arrangement.takes.iter_mut().flat_map(|take| &mut take.clips);
         let slots = project.launcher.columns.iter_mut().flat_map(|c| &mut c.slots).filter_map(|s| s.clip.as_mut());
@@ -2194,6 +2219,8 @@ fn read_track(value: &Value, at: &str) -> Result<Track, ProjectFileError> {
             Some(_) => return Err(format!("{at}.crossfade_assign: expected \"a\", \"b\" or \"off\"").into()),
         },
         frozen: flag(t, "frozen", false, at)?,
+        bus: flag(t, "bus", false, at)?,
+        among_tracks: flag(t, "among_tracks", false, at)?,
         extensions,
     })
 }

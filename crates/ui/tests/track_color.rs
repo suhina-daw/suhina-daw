@@ -71,7 +71,7 @@ fn default_header_is_40_px_and_keeps_controls_and_sends_inside() {
     let volume = harness.get_by_label("Drums volume").rect();
     assert!(automation.left() < volume.left(), "automation stays at the left");
     assert!(header.contains_rect(automation), "automation is visible at the default height");
-    for label in ["Turn Drums off", "Solo Drums", "Drums volume", "Drums send to A Reverb"] {
+    for label in ["Turn Drums off", "Solo Drums", "Drums volume", "Sends on Drums"] {
         let control = harness.get_by_label(label).rect();
         assert!(control.height() >= 16.0, "{label}: {control:?}");
         assert!(header.contains_rect(control), "{label} must fit inside its header");
@@ -91,19 +91,26 @@ fn arrangement_header_surfaces_follow_custom_theme_tokens() {
     harness.run();
     let header = harness.get_by_label("Track Drums").rect();
     let color = default_drums();
-    let has_surface = filled_with(&harness, header, suhina_ui::kit::motion::mix(header_background, color, 0.82))
+    let has_surface = filled_with(&harness, header, suhina_ui::kit::motion::mix(header_background, color, 0.10))
         || filled_with(
             &harness,
             header,
             suhina_ui::kit::motion::mix(
-                suhina_ui::kit::motion::mix(header_selected, color, 0.82),
+                suhina_ui::kit::motion::mix(header_selected, color, 0.10),
                 live("text-primary"),
                 0.07,
             ),
         );
-    let neutral_volumes = ["Drums volume", "Bass volume", "A Reverb volume"]
-        .into_iter()
-        .all(|label| filled_with(&harness, harness.get_by_label(label).rect(), control_selected));
+    // The fills inside each volume, the same ones whatever the track's color is.
+    let fills = |label: &str| -> Vec<Color32> {
+        let area = harness.get_by_label(label).rect().expand(0.5);
+        let inside = filled_rects(&harness).into_iter().filter(|r| area.contains_rect(r.rect) && r.rect.width() > 8.0);
+        inside.map(|r| r.fill).collect()
+    };
+    let drums = fills("Drums volume");
+    let neutral_volumes = !drums.is_empty()
+        && !drums.contains(&color)
+        && ["Bass volume", "A Reverb volume"].iter().all(|label| fills(label) == drums);
     suhina_ui::kit::native_css::set_user_sheet(None);
     assert!(has_surface, "the header must tint the editable theme surface with its track color");
     assert!(neutral_volumes, "volume fills share the neutral theme color regardless of track color");
@@ -123,7 +130,7 @@ fn with_clips_own_color_a_selected_header_keeps_its_theme_surface_and_track_colo
     harness.run();
     let header = harness.get_by_label("Track Drums").rect();
     let expected = suhina_ui::kit::motion::mix(
-        suhina_ui::kit::motion::mix(header_selected, default_drums(), 0.82),
+        suhina_ui::kit::motion::mix(header_selected, default_drums(), 0.10),
         live("text-primary"),
         0.07,
     );
@@ -200,10 +207,8 @@ fn the_arrangement_header_has_a_band_of_the_track_color_down_its_whole_height() 
             (band.height() - header.height()).abs() < 1.0,
             "the band runs the header's height: {band:?} {header:?}"
         );
-        let edge_gap = match side {
-            suhina_ui::settings::Side::Left => header.right() - band.right(),
-            suhina_ui::settings::Side::Right => band.left() - header.left(),
-        };
+        // The header starts with its color on either side of the timeline.
+        let edge_gap = band.left() - header.left();
         assert!(edge_gap.abs() < 1.0 && band.width() >= 5.0, "{band:?} {header:?}");
         assert!(filled_with(&harness, band, default_drums()), "the band is drawn in Drums' color");
     }
@@ -350,14 +355,14 @@ fn custom_presets_apply_live_and_resize_all_includes_hidden_returns() {
     h.run();
     assert!((h.get_by_label("Track Drums").rect().height() - 44.0).abs() < 0.5);
     assert!((h.get_by_label("Track A Reverb").rect().height() - 24.0).abs() < 0.5);
-    h.get_by_label("Hide returns").click();
+    h.get_by_label("Hide FX tracks").click();
     h.run();
     h.get_by_label("Resize all tracks").click();
     h.run();
     h.get_by_label("Medium").click();
     h.run();
     assert!((h.get_by_label("Track Drums").rect().height() - 64.0).abs() < 0.5);
-    h.get_by_label("Show returns").click();
+    h.get_by_label("Show FX tracks").click();
     h.run();
     assert!((h.get_by_label("Track A Reverb").rect().height() - 64.0).abs() < 0.5);
     assert!(!h.state().session().unwrap().can_undo(), "resizing never edits the music project");

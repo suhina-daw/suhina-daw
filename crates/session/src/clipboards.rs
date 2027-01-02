@@ -9,6 +9,10 @@ use suhina_model::{Clip, ClipContent, Device, DeviceId, DeviceKind, TrackId};
 
 use crate::notes::NoteClipboard;
 
+/// Which devices are folded to a strip (#1082): a device, then those inside it, in the order of
+/// [`suhina_model::walk_devices`]. A copy has new ids, so it is folded by its place.
+pub(crate) type Folds = Vec<bool>;
+
 /// Copied clips, devices and notes, each for its own paste.
 #[derive(Default, Clone)]
 pub(crate) struct Clipboards {
@@ -26,6 +30,8 @@ pub(crate) struct Clipboards {
     pub(crate) slots: Vec<(usize, usize)>,
     /// Devices copied for `device.paste`, with their state as it was then.
     pub(crate) devices: Vec<Device>,
+    /// Which of `devices`, and of the devices in them, were folded to a strip, one [`Folds`] each.
+    pub(crate) device_folds: Vec<Folds>,
     /// The printed stages' input contents for the copied clips, for `clip.paste`.
     pub(crate) ara_contents: Vec<ClipContent>,
     /// The ARA plug-in devices the copied clips play through, by id, name and kind, for remapping

@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 
 use suhina_dawproject::{DawProjectError, read_file, write_file};
 use suhina_model::{
-    AudioRegion, AutomationPoint, ChannelId, ChannelRole, Clip, ClipContent, ContentId, ContentKinds, ContentLane,
-    Device, DeviceKind, DeviceParam, Extensions, LaneData, LaneId, LoopRange, Note, Project, Scene, SceneId, Slot,
-    TempoPoint, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, WarpMarker, automation,
+    AudioRegion, AutomationPoint, Channel, ChannelId, ChannelRole, Clip, ClipContent, ContentId, ContentKinds,
+    ContentLane, Device, DeviceKind, DeviceParam, Extensions, LaneData, LaneId, LoopRange, Note, Project, Scene,
+    SceneId, Slot, TempoPoint, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, WarpMarker, automation,
 };
 
 fn folder(name: &str) -> PathBuf {
@@ -370,6 +370,8 @@ fn sample_project(audio: &Path) -> Project {
         folder: false,
         crossfade_assign: Default::default(),
         frozen: false,
+        bus: false,
+        among_tracks: false,
         extensions: Extensions::default(),
     });
     let mut audio_track = Track::new(TrackId(2), "Drums");
@@ -590,6 +592,65 @@ fn embedded_names_that_differ_only_by_case_keep_their_own_file() {
     }
     read.sort();
     assert_eq!(read, vec![("Kick.wav".to_string(), b"upper".to_vec()), ("kick.wav".to_string(), b"lower".to_vec())]);
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+/// A file written as version 0.1, as Studio Pro 8 does: tracks, folders, bare bus and effect channels,
+/// clips placed in beats and cut in seconds. Its effect channels say `solo`, which is no solo here, and
+/// a part cut from a longer file is no approximation.
+#[test]
+fn a_version_0_1_file_is_read_with_its_buses_and_no_soloed_effect_channel() {
+    let dir = folder("version-0-1");
+    let file = dir.join("song.dawproject");
+    let project = |program: &str| {
+        // A byte order mark first, as that program writes one.
+        format!(
+            "\u{feff}{}",
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<Project version="0.1">
+  <Application version="8.0.1" name="PROGRAM"/>
+  <Transport><Tempo id="id0" value="120.0" unit="bpm"/></Transport>
+  <Structure>
+    <Track id="id1" name="Drums" contentType="tracks" loaded="true">
+      <Track id="id2" name="Kick" contentType="audio" loaded="true">
+        <Channel id="id3" role="regular" audioChannels="2" destination="id4">
+          <Sends><Send id="id5" type="post" destination="id6"><Volume id="id7" unit="linear" value="0.5"/></Send></Sends>
+        </Channel>
+      </Track>
+    </Track>
+    <Channel id="id4" name="Drum Bus" role="submix" audioChannels="2" destination="id8"/>
+    <Channel id="id6" name="FX 1" role="effect" audioChannels="2" solo="true" destination="id8"/>
+    <Channel id="id8" name="Main" role="master" audioChannels="2"/>
+  </Structure>
+  <Arrangement id="id9"><Lanes id="id10" timeUnit="beats"><Lanes id="id11" track="id2"><Clips id="id12">
+    <Clip name="Kick" contentTimeUnit="seconds" fadeTimeUnit="seconds" time="16.0" playStart="3.0" playStop="5.0">
+      <Clips id="id13" timeUnit="seconds"><Clip contentTimeUnit="seconds" time="0.0" duration="10.0">
+        <Audio id="id14" sampleRate="44100" duration="10.0" channels="2"><File external="true" path="C:/kick.wav"/></Audio>
+      </Clip></Clips>
+    </Clip>
+  </Clips></Lanes></Lanes></Arrangement>
+  <Scenes/>
+</Project>"#
+                .replace("PROGRAM", program)
+        )
+    };
+    zip_of(&file, &[("project.xml", project("Studio Pro").as_bytes())]);
+    let import = read_file(&file).unwrap();
+    let read = &import.project;
+    let track = |name: &str| read.tracks.iter().find(|t| t.name == name).unwrap();
+    let channel = |name: &str| read.channel_of_track(track(name).id).unwrap();
+    assert_eq!(track("Kick").parent, Some(track("Drums").id));
+    assert!(track("Drum Bus").bus && channel("Kick").output == Some(channel("Drum Bus").id));
+    assert_eq!(channel("FX 1").role, ChannelRole::Effect);
+    assert_eq!(channel("Kick").sends[0].target, channel("FX 1").id);
+    assert!(!read.channels.iter().any(|c| c.solo), "nothing is silenced");
+    let lane = read.arrangement.lanes.iter().find(|l| l.track == Some(track("Kick").id)).unwrap();
+    let clip = &lane.clips[0];
+    assert_eq!((clip.start, clip.offset, clip.length), (16.0, 6.0, 4.0), "two seconds at 120 bpm from the third");
+    assert!(!import.warnings.iter().any(|w| w.contains("approximated")), "{:?}", import.warnings);
+    // A solo Suhina wrote itself comes back.
+    zip_of(&file, &[("project.xml", project("Suhina").as_bytes())]);
+    assert!(read_file(&file).unwrap().project.channels.iter().any(|c| c.solo && c.role == ChannelRole::Effect));
     let _clean = std::fs::remove_dir_all(&dir);
 }
 
@@ -1168,4 +1229,42 @@ fn a_staging_file_left_by_another_save_is_untouched() {
     assert_eq!(std::fs::read(&stale).unwrap(), b"another save's file");
     assert!(file.is_file());
     let _clean = std::fs::remove_dir_all(&dir);
+}
+
+/// A bus is written as a submix channel on a track with no tracks inside, and read back as one; a
+/// group, which holds tracks, stays a group.
+#[test]
+fn a_bus_round_trips_and_a_group_stays_a_group() {
+    let dir = folder("bus");
+    let channel = |id: u32, role: ChannelRole, output: Option<u32>| Channel {
+        role,
+        output: output.map(ChannelId),
+        ..Channel::new(ChannelId(id), format!("C{id}"))
+    };
+    let track = |id: u32, name: &str| Track { channel: Some(ChannelId(id + 1)), ..Track::new(TrackId(id), name) };
+    let mut project = Project {
+        tracks: vec![
+            track(1, "Drums"),
+            Track { parent: Some(TrackId(1)), ..track(2, "Kick") },
+            Track { bus: true, ..track(3, "Bus") },
+            track(4, "Return"),
+        ],
+        channels: vec![
+            channel(1, ChannelRole::Master, None),
+            channel(2, ChannelRole::Submix, Some(1)),
+            channel(3, ChannelRole::Regular, Some(4)),
+            channel(4, ChannelRole::Submix, Some(1)),
+            channel(5, ChannelRole::Effect, Some(1)),
+        ],
+        ..Project::default()
+    };
+    project.assign_ids().unwrap();
+    let path = dir.join("bus.dawproject");
+    write_file(&path, &project, None).unwrap();
+    let read = read_file(&path).unwrap().project;
+    let kinds: Vec<(&str, bool)> = read.tracks.iter().map(|t| (t.name.as_str(), t.bus)).collect();
+    assert_eq!(kinds, [("Drums", false), ("Kick", false), ("Bus", true), ("Return", false)]);
+    let kick = read.channel_of_track(read.tracks[1].id).unwrap();
+    assert_eq!(kick.output, read.tracks[2].channel, "Kick still plays into the bus");
+    assert!(read.launcher.columns.iter().all(|c| c.track != read.tracks[2].id), "a bus has no clip slots");
 }

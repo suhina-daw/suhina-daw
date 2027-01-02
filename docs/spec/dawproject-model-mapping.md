@@ -24,7 +24,7 @@ written back. The container and the element catalog are in
 
 | DAWproject | Suhina |
 |---|---|
-| `Project` | `Project`; `version` must be `1.0` |
+| `Project` | `Project`; `version` must be `1.0`, or `0.1`, which some programs write for the same format |
 | `Application` | nothing (the writer writes `name="Suhina"`, the crate's version) |
 | `metadata.xml` | kept verbatim in `Project::extensions` (`format="dawproject"`, `key="metadata.xml"`); the writer writes it back |
 | `Transport.Tempo` | `Transport::tempo_bpm` (bpm) |
@@ -71,7 +71,7 @@ bar with a warning. The writer writes each change at its bar's first beat.
 | `Channel.Volume` | `Channel::volume` (linear gain) |
 | `Channel.Pan` | `Channel::pan` (-1 … 1) |
 | `Channel.Mute` | `Channel::mute` |
-| `Channel.solo` | `Channel::solo` |
+| `Channel.solo` | `Channel::solo`; on an `effect` channel only in a file Suhina wrote, as other programs mark so one that stays heard while tracks are soloed, which every FX track does |
 | `Send` | `Send` in list order; `type="pre"` is `pre_fader` |
 | — | `Channel::cue` is not written |
 

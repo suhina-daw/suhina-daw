@@ -1239,3 +1239,17 @@ fn the_loop_brace_is_hollow_off_and_filled_with_the_accent_on() {
     assert_eq!(off.1, crate::kit::theme::studio("text-hint"), "its outline in the hint color");
     assert_eq!(on, (accent, accent), "filled with the accent while it is on");
 }
+
+/// Suhina Studio's own ink for the mixer's buttons is the unlit ones': an armed track's mark stays
+/// in `recording`.
+#[test]
+fn an_armed_track_s_mark_stays_red_in_suhina_studio_s_mixer() {
+    let studio = include_str!("../../themes/suhina-studio/theme.css");
+    let (armed, not) = frames(studio, || {
+        let _mixer = MIXER.enter();
+        let arm = |on| BUTTON.id("arm").attribute("kind", "arm").attr(Checked, on).look().color();
+        (arm(true), arm(false))
+    });
+    assert_eq!(armed, crate::kit::theme::studio("recording"));
+    assert_eq!(not, crate::kit::theme::studio("text-primary"));
+}

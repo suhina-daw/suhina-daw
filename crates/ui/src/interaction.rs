@@ -15,6 +15,7 @@ pub mod grid_menu;
 pub mod key_name;
 pub mod menus;
 pub mod nesting;
+pub mod outputs;
 pub mod pick;
 pub mod scroll;
 pub mod status;

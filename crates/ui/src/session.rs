@@ -5,6 +5,7 @@
 
 pub mod launch_keys;
 pub mod mixer_io;
+pub mod mixer_panel;
 pub mod mixer_strip;
 pub mod record_controls;
 pub mod session_view;

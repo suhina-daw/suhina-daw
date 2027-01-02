@@ -78,6 +78,7 @@ The project you leave stops playing.
 |---|---|---|---|
 | Tab | `view.toggle` | Anywhere | Switches between the Launcher view (clips in a grid of slots, launched by hand) and the Arrangement view (clips on a timeline). |
 | Shift+Tab | `view.detail` | Anywhere | Shows or hides the detail area at the bottom of the window, where the clip editor and the track's effects and instruments are. |
+| Shift+M | `view.mixer` | Arrangement | Shows or hides the mixer under the timeline: a channel strip for every track, group, bus and return, and Main at the right. |
 | Ctrl+Shift+E | `view.editor` | Anywhere | Hides the clip editor, or shows it again. In the piano roll, Escape still only clears the note selection. |
 | Alt+M | `view.araEditor` | Arrangement | Opens the selected audio clip in its track's plug-in that edits clips (such as a pitch editor): the detail area shows the clip with the plug-in's editor. |
 | Ctrl+B | `view.browser` | Anywhere | Shows or hides the browser, the panel on the left that lists your samples, presets, effects, instruments and plug-ins. With the Draw-first preset this is Ctrl+Shift+B. |
@@ -150,10 +151,14 @@ These keys work in the Launcher view when a clip slot is selected.
 | Key | Action | Where | What it does |
 |---|---|---|---|
 | Enter | `selection.launch` | Launcher slot | Launches the clip in the selected slot: it starts playing at the next launch point. |
-| Up | `selection.up` | Launcher slot | Selects the slot above. |
-| Down | `selection.down` | Launcher slot | Selects the slot below. |
-| Left | `selection.left` | Launcher slot | Selects the slot in the track to the left. |
-| Right | `selection.right` | Launcher slot | Selects the slot in the track to the right. |
+| Up | `selection.up` | Selected track, or Launcher slot | Turns the track up 1 dB, or selects the slot above. |
+| Down | `selection.down` | Selected track, or Launcher slot | Turns the track down 1 dB, or selects the slot below. |
+| Left | `selection.left` | Selected track, or Launcher slot | Pans the track left, or selects the slot in the track to the left. |
+| Right | `selection.right` | Selected track, or Launcher slot | Pans the track right, or selects the slot in the track to the right. |
+| Shift+Up | `selection.upFine` | Selected track | Turns the track up 0.1 dB. |
+| Shift+Down | `selection.downFine` | Selected track | Turns the track down 0.1 dB. |
+| Ctrl+Up | `selection.previousTrack` | Tracks | Selects the track before the selected one. |
+| Ctrl+Down | `selection.nextTrack` | Tracks | Selects the track after the selected one. |
 
 ## Piano roll
 

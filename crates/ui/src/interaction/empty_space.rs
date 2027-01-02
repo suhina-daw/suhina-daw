@@ -19,7 +19,7 @@ pub(crate) struct EmptyMenu<'a> {
 }
 
 /// The empty space's right-click menu on `space`, the response the view has for it: Insert
-/// audio track, Insert MIDI track, Insert return track, then Cut, Copy and Duplicate for the
+/// audio track, Insert MIDI track, Insert FX track, Insert bus, then Cut, Copy and Duplicate for the
 /// selected tracks and Paste after the last regular track (#947).
 pub(crate) fn empty_space_menu(space: &egui::Response, menu: &EmptyMenu<'_>, actions: &mut Vec<Action>) {
     space.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "Empty space"));
@@ -72,7 +72,7 @@ fn insert_multiple_menu(response: &egui::Response, kind: &str, actions: &mut Vec
 }
 
 /// The labels of the buttons that add a track, by the kind each adds.
-const BUTTONS: [(&str, &str); 3] = [("midi", "+ MIDI track"), ("audio", "+ Audio track"), ("return", "+ Return track")];
+const BUTTONS: [(&str, &str); 3] = [("midi", "+ MIDI track"), ("audio", "+ Audio track"), ("return", "+ FX track")];
 
 /// The width the empty space needs for its buttons to show whole: a view that scrolls sideways
 /// leaves this much after its last track, so the buttons never shrink however many tracks

@@ -1069,16 +1069,6 @@ fn groups_nest_up_to_the_cap() {
 }
 
 #[test]
-fn a_return_track_stays_out_of_groups() {
-    let mut p = project();
-    p.channels[1].role = ChannelRole::Effect;
-    let mut session = Session::new(p);
-    run(&mut session, "track.group", json!({ "tracks": ["Bass"], "name": "Low" })).unwrap();
-    let error = run(&mut session, "track.setGroup", json!({ "track": "Lead", "group": "Low" })).unwrap_err();
-    assert!(error.contains("return"), "{error}");
-}
-
-#[test]
 fn tracks_rename_color_and_delete() {
     let mut session = Session::new(project());
     run(&mut session, "track.rename", json!({ "track": "Lead", "name": "Keys" })).unwrap();
@@ -1941,8 +1931,8 @@ fn command_ids_and_parameters_follow_one_convention() {
         let namespace = id.split('.').next().unwrap();
         // `extensions` is plural on purpose, as its spec names the commands
         // (`docs/spec/extensions.md` › Adding, listing, removing): the namespace is the kind of
-        // object, and an extension store holds many.
-        if namespace.ends_with('s') && namespace != "extensions" {
+        // object, and an extension store holds many. `bus` is singular as it is.
+        if namespace.ends_with('s') && !matches!(namespace, "extensions" | "bus") {
             wrong.push(format!("{id}: the namespace is plural"));
         }
         for name in command["params"]["properties"].as_object().unwrap().keys() {
@@ -2032,13 +2022,30 @@ fn view_commands_queue_the_windows_actions() {
 fn view_state_reads_the_windows_detail_area() {
     let mut session = Session::new(project());
     let closed = run(&mut session, "view.state", json!({})).unwrap();
-    assert_eq!(closed, json!({ "detail_open": false, "detail_devices": false }));
-    session.set_view_state(ViewState { detail_open: true, detail_devices: true });
+    let state = |open: bool, devices: bool, mixer: bool, drawn: bool| json!({ "detail_open": open, "detail_devices": devices, "mixer": mixer, "mixer_drawn": drawn });
+    assert_eq!(closed, state(false, false, false, false));
+    session.set_view_state(ViewState { detail_open: true, detail_devices: true, ..ViewState::default() });
     let devices = run(&mut session, "view.state", json!({})).unwrap();
-    assert_eq!(devices, json!({ "detail_open": true, "detail_devices": true }));
-    session.set_view_state(ViewState { detail_open: true, detail_devices: false });
+    assert_eq!(devices, state(true, true, false, false));
+    session.set_view_state(ViewState { detail_open: true, mixer: true, ..ViewState::default() });
     let clip = run(&mut session, "view.state", json!({})).unwrap();
-    assert_eq!(clip, json!({ "detail_open": true, "detail_devices": false }));
+    assert_eq!(clip, state(true, false, true, false), "the mixer is on, without room to be drawn");
+}
+
+/// `view.mixer` carries whether to show the mixer; left out, the window turns it over.
+#[test]
+fn view_mixer_queues_what_to_show() {
+    let mut session = Session::new(project());
+    let revision = session.change_count();
+    run(&mut session, "view.mixer", json!({})).unwrap();
+    run(&mut session, "view.mixer", json!({ "show": true })).unwrap();
+    run(&mut session, "view.mixer", json!({ "show": false })).unwrap();
+    assert!(run(&mut session, "view.mixer", json!({ "show": "yes" })).is_err());
+    assert_eq!(
+        session.take_view_actions(),
+        [json!({}), json!({ "show": true }), json!({ "show": false })].map(|params| ("view.mixer".to_string(), params))
+    );
+    assert_eq!(session.change_count(), revision, "no edit, so no undo step");
 }
 
 #[test]

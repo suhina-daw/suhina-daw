@@ -14,13 +14,15 @@ type Tree = row::Tree<Slot>;
 /// What a header's layout depends on besides its size.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Header {
-    /// Groups and folders reserve a full-height disclosure gutter facing the timeline.
+    /// Groups and folders reserve a full-height disclosure gutter where a track has its fold triangle.
     pub(super) container: bool,
     pub(super) headers_left: bool,
     /// How deep in groups the track is: the band of its own color gets narrower.
     pub(super) depth: usize,
     /// How many groups it is in, whose bands run down its indent.
     pub(super) ancestors: usize,
+    /// How many groups the deepest track of the list is in: every volume starts where that one's does.
+    pub(super) deepest: usize,
     pub(super) armable: bool,
     /// Whether it plays notes: it has a MIDI monitor button where there is room.
     pub(super) notes: bool,
@@ -169,6 +171,16 @@ pub(super) fn nesting_band_width(depth: usize) -> f32 {
     }
 }
 
+/// How wide the bands are of a header whose track is in `groups` groups, with its own.
+fn bands_width(groups: usize, room: f32) -> f32 {
+    indent_width(groups).min(room) + nesting_band_width(groups)
+}
+
+/// How wide the bands of `groups` groups are down a header's indent.
+fn indent_width(groups: usize) -> f32 {
+    (0..groups).map(|level| nesting_band_width(level) + 2.0).sum()
+}
+
 /// What the header `el` (entered, or not where no style engine runs) lays out in `rect`, its whole
 /// box: the parts of a track `header`.
 pub(super) fn layout(el: Option<&crate::kit::element::Entered>, rect: Rect, header: Header) -> Parts {
@@ -196,11 +208,11 @@ pub(super) fn layout(el: Option<&crate::kit::element::Entered>, rect: Rect, head
         ("normal", HEADER_PAD_Y, PAD)
     };
     // The groups' bands keep the controls their room in a narrow column.
-    let indent: f32 = (0..header.ancestors).map(|level| nesting_band_width(level) + 2.0).sum();
+    let indent = indent_width(header.ancestors);
     let indent_room = (inside.width() - COLOR_BAND - 3.0 * PAD - meter::WIDTH - 114.0).max(0.0);
     let indent_scale = if indent > 0.0 { (indent_room / indent).min(1.0) } else { 1.0 };
     let band = nesting_band_width(header.depth);
-    let gutter = if header.container { FOLD + 2.0 } else { 0.0 };
+    let gutter = if header.container { FOLD } else { 0.0 };
     let fold_in_row = if header.container { 0.0 } else { FOLD };
     let x0 = inside.left() + indent * indent_scale + band + PAD + gutter;
     let x1 = inside.right() - PAD - meter::WIDTH - PAD;
@@ -257,6 +269,15 @@ pub(super) fn layout(el: Option<&crate::kit::element::Entered>, rect: Rect, head
     let navigation = if overflow && send_room >= step + 36.0 { 36.0 } else { 0.0 };
     let shown_sends = header.sends.min(((send_room - navigation) / step).floor().max(0.0) as usize);
     let navigation = navigation > 0.0 && shown_sends > 0;
+    // A volume starts in one column down the list, however many groups its track is in, as long as it
+    // keeps its least width: the lines of a track that is in fewer are filled up before it.
+    let deeper = bands_width(header.deepest, indent_room) - bands_width(header.ancestors, indent_room);
+    let spare = match shape {
+        Shape::Side => x1 - PAN_FIELD - 4.0 - (controls_end + PAD) - LEAST_VOLUME,
+        Shape::Stacked => send_room - shown_sends as f32 * step - if navigation { 36.0 } else { 0.0 },
+        _ => 0.0,
+    };
+    let before_volume = deeper.min(spare).max(0.0);
     // A one-row header keeps a volume field where its name leaves room for one.
     let name_end = if header.takes { x1 - solo - 4.0 } else { x1 };
     let short_name = name_end - (controls_end + PAD);
@@ -277,7 +298,7 @@ pub(super) fn layout(el: Option<&crate::kit::element::Entered>, rect: Rect, head
         .flag("name-first", name_first)
         .attribute("header-side", if header.headers_left { "left" } else { "right" });
     if header.container {
-        bar = bar.attribute("disclosure", if header.headers_left { "right" } else { "left" });
+        bar = bar.attribute("disclosure", "left");
     }
     let mut tree = Tree::default();
     if header.ancestors > 0 {
@@ -343,6 +364,7 @@ pub(super) fn layout(el: Option<&crate::kit::element::Entered>, rect: Rect, head
         (Shape::Side, Some(second)) => {
             let (top, below) = if name_first { (second, first_line) } else { (first_line, second) };
             buttons(&mut tree, top);
+            tree.put("group", "header-space", [Some(before_volume), None], top, Slot::None);
             tree.put("value", "arrangement-volume", [None, Some(header_row)], top, Slot::Volume);
             tree.put("value", "arrangement-pan", [Some(PAN_FIELD), Some(header_row)], top, Slot::Pan);
             tree.put("button", "automation", button, below, Slot::Automation);
@@ -360,6 +382,7 @@ pub(super) fn layout(el: Option<&crate::kit::element::Entered>, rect: Rect, head
             if header.takes {
                 tree.put("button", "takes", button, top, Slot::Takes);
             }
+            tree.put("group", "header-space", [Some(before_volume), None], below, Slot::None);
             tree.put("value", "arrangement-volume", [None, Some(field)], below, Slot::Volume);
             sends(&mut tree, below);
             tree.put("value", "arrangement-pan", [Some(PAN_FIELD), Some(field)], below, Slot::Pan);

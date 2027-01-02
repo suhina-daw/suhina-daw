@@ -48,7 +48,8 @@ pub fn read_file(path: &Path) -> Result<Import, DawProjectError> {
         return Err(DawProjectError::MissingProject);
     }
     let version = root.attribute("version").unwrap_or_default();
-    if !version.starts_with("1.0") {
+    // Some programs still write their files, of the published format, as version 0.1.
+    if !version.starts_with("1.0") && version != "0.1" {
         return Err(DawProjectError::UnsupportedVersion(version.to_string()));
     }
 
@@ -67,9 +68,23 @@ pub fn read_file(path: &Path) -> Result<Import, DawProjectError> {
     }
     warnings.append(&mut container.warnings);
     let media = std::mem::take(&mut container.extracted_files);
+    mark_buses(&mut project);
+    project.drop_silent_sends();
     project.assign_ids().map_err(|_| DawProjectError::TooLarge)?;
     project.validate().map_err(DawProjectError::Invalid)?;
     Ok(Import { project, warnings, media })
+}
+
+/// Makes every track outside the groups on a submix channel that holds no tracks and no clips a bus
+/// (`docs/spec/buses.md` › In the project file); one that holds tracks is a group.
+fn mark_buses(project: &mut Project) {
+    let buses: Vec<TrackId> = project.tracks.iter().filter(|t| project.fits_a_bus(t)).map(|t| t.id).collect();
+    for track in project.tracks.iter_mut().filter(|t| buses.contains(&t.id)) {
+        track.bus = true;
+        track.content = ContentKinds::default();
+    }
+    // A bus has no clip slots.
+    project.launcher.columns.retain(|c| !buses.contains(&c.track));
 }
 
 /// A unit a real parameter is written in.
@@ -438,6 +453,8 @@ impl<'c> Reader<'c> {
             crossfade_assign: Default::default(),
             // DAWproject has no frozen-track state; an imported track runs its devices.
             frozen: false,
+            bus: false,
+            among_tracks: false,
             extensions: Extensions::default(),
         });
         for child in children {
@@ -468,6 +485,8 @@ impl<'c> Reader<'c> {
             folder: false,
             crossfade_assign: Default::default(),
             frozen: false,
+            bus: false,
+            among_tracks: false,
             extensions: Extensions::default(),
         });
     }
@@ -497,7 +516,11 @@ impl<'c> Reader<'c> {
         };
         let mut channel = Channel::new(id, name);
         channel.role = role;
-        channel.solo = node.attribute("solo").and_then(xml_bool).unwrap_or(false);
+        // Other programs write `solo` on an effect channel that stays heard while tracks are soloed,
+        // as every FX track here does: taken as a solo it would silence the tracks that send it nothing.
+        let program = child(node.document().root_element(), "Application").and_then(|a| a.attribute("name"));
+        channel.solo = node.attribute("solo").and_then(xml_bool).unwrap_or(false)
+            && (role != ChannelRole::Effect || program == Some("Suhina"));
         if let Some(volume) = child(node, "Volume")
             && let Some(value) = self.real_value(volume)
         {
@@ -1010,7 +1033,7 @@ impl<'c> Reader<'c> {
                 let nested_length = number(first, "duration")
                     .map(|length| length_in_beats(length, time, tempo, nested_start.unwrap_or(0.0)));
                 if nested_start.is_some_and(|start| start.abs() > 1e-9)
-                    || nested_length.is_some_and(|length| (length - fallback).abs() > 1e-6)
+                    || nested_length.is_some_and(|length| length < fallback - 1e-6)
                     || number(first, "playStart").is_some_and(|play| play.abs() > 1e-9)
                 {
                     self.warn(format!(

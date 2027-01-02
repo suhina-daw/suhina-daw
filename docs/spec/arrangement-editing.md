@@ -307,12 +307,13 @@ sets the project's swing, 0 to 100 %, which every MIDI clip without a swing of i
 ([swing spec](swing.md); `transport.setSwing`). It is left out when the corner is too narrow for it
 beside the zoom.
 
-The **Hide returns** button in the header column's top corner, by the ruler, takes the return
-tracks' rows out of the view and **Show returns** brings them back; it is kept as a setting
-(Settings › Arrangement › Return tracks, `arrangement_returns`). Main's row stays. Whether a new
-blank project has returns at all is Settings › Arrangement › Returns in new projects (#898,
-[ADR 0010](../decisions/0010-project-files.md) › 8); with none, no header or strip shows sends.
-Return tracks, along the bottom, have a track's header: volume and pan, the on switch and solo,
+The **Hide FX tracks** button in the header column's top corner, by the ruler, takes the FX
+tracks' rows out of the view and **Show FX tracks** brings them back; it is kept as a setting
+(Settings › Arrangement › FX tracks, `arrangement_returns`). Main's row stays. While the project has a bus,
+**Hide buses** and **Show buses** beside it do the same for the buses' rows (Settings › Arrangement › Bus tracks, `arrangement_buses`). How many FX tracks a new
+blank project starts with, none, 2, 4 or 6, is Settings › Arrangement › FX in new projects (`new_project_returns`, #898,
+[ADR 0010](../decisions/0010-project-files.md) › 8).
+The FX tracks at the end, along the bottom ([their place](fx-tracks.md)), have a track's header: volume and pan, the on switch and solo,
 the menu, automation lanes under them (shown with the header's button), a click to select them
 (the detail area shows their devices) and a top edge that sets their height (tall enough for
 volume and pan by default): the fixed rows sit along the bottom, so they grow upward, as the
@@ -1005,11 +1006,11 @@ Every command that changes the track order keeps each track's Launcher column wi
 |---|---|
 | `track.group {tracks, name?}` | A new group track takes the place of the first track; the tracks (with what is inside them) follow it, play into it, and it plays where they played. They must all be in the same group, or in none. Grouping tracks already in a group nests the new group inside it. |
 | `track.ungroup {track}` | The group goes; its tracks stay where they were and play where the group played. |
-| `track.setGroup {track, group, index?}` | Moves a track, a group with everything inside it, into the group track `group` (an id or a name), or out of every group with `"none"`, and its channel plays into that group (the main output for `"none"`). It lands at `index` among the tracks directly in that group (or at the top level), from 0; at the end without `index`, or with one past the end. Refused for a return track, a target that is not a group, a group into itself or a group inside it, and a move that would nest deeper than the cap. |
+| `track.setGroup {track, group, index?}` | Moves a track, a group with everything inside it, into the group track `group` (an id or a name), or out of every group with `"none"`, and its channel plays into that group (the main output for `"none"`). It lands at `index` among the tracks directly in that group (or at the top level), from 0; at the end without `index`, or with one past the end. An FX track or a bus keeps an output it was given ([in a group](fx-tracks.md)). Refused for Main, a target that is not a group, a group into itself or a group inside it, and a move that would nest deeper than the cap. |
 | `track.move {track, to}` | Moves a track, a group with everything inside it, to position `to` in the track order. |
 | `track.moveTo {tracks, target, placement}` | Moves the selected roots in project order before, inside or after `target` (`placement`: `before`, `inside`, `after`), as one undo step. A selected descendant of another selected track travels with its ancestor exactly once. Inside requires an audio group or presentation folder and inserts the roots as its first children. Before/after use the target's parent, after its entire subtree. Invalid targets, cycles and nesting beyond the limit reject the whole move. Reordering within a parent preserves routing; changing parents follows `track.setGroup`, including the presentation-folder routing contract below. |
 | `track.rename`, `track.setColor`, `track.delete` | Name (not empty), color (`#rrggbb` or `none`), and deleting a track with its clips and slots; deleting a group ungroups it. `track.delete` takes one `track` or a `tracks` list, which goes as one undo step: Delete with several tracks selected and **Delete track** on a selected track's menu delete the selection so (#1188). |
-| `track.copy {tracks}`, `track.cut {tracks}` | Copy whole tracks for `track.paste`: each with its channel (volume, pan, mute, sends, output, inputs, monitoring; solo is not copied), devices with their parameters and plug-in states, automation, arrangement clips, take lanes and slots, and the clip contents they play; a group with every track in it. Cut deletes them after copying, as one undo step. Return tracks and Main are not copied. The copy reaches every open project, so it pastes in another tab too (#919). |
+| `track.copy {tracks}`, `track.cut {tracks}` | Copy whole tracks for `track.paste`: each with its channel (volume, pan, mute, sends, output, inputs, monitoring; solo is not copied), devices with their parameters and plug-in states, automation, arrangement clips, take lanes and slots, and the clip contents they play; a group with every track in it. Cut deletes them after copying, as one undo step. Main is not copied. The copy reaches every open project, so it pastes in another tab too (#919). |
 | `track.paste {after?}` | Adds the copied tracks after `after` (in its group) or after the last regular track, with new ids and clip contents of their own (editing one copy's notes leaves the other alone), a number added to a name a track already has ("Bass 2"), slots fitted to the project's scenes, and sends only to returns the project has. A copied group's tracks play into the new group; the rest play into the group they land in, or Main. |
 | `track.duplicate {tracks}` | Copies the named tracks as a copy and paste do. Tracks next to each other in one group (or at the top), a group counted with its tracks, are copied as one block after the last of them, so two adjacent tracks give "A", "B", "A 2", "B 2"; a track apart from the others is copied right after itself (after a group's tracks, for a group). Returns the copies; the window selects them, so the next Ctrl+D copies them on. |
 | `track.add {kind?, name?, after?, device?, preset?, voice?, sd?}` | A new audio or MIDI track with its channel, slots and lane, after `after` or after the last regular track. `sd` adds a data-only `.sd` effect to a new audio track; `device.addSd {track, path, position?}` inserts one on an existing track ([browser](browser.md) › Commands, [ADR 0021](../decisions/0021-device-graph-files.md)). |
@@ -1090,9 +1091,10 @@ depth, are hidden while it is folded, and the Launcher view hides their columns;
 the same groups, and folding is part of the view, not an edit, so it does not undo. The fold
 button reserves 20 px of width, with the small triangle kept at its established position.
 For a container, a dedicated disclosure gutter spans the full height of its header, including
-tall headers with routing controls. It faces the timeline: on the left when headers are on
-the right, and on the right when headers are on the left. The small glyph follows that gutter;
-the name and mixer controls stay outside it. The adjacent thin color band remains a separate
+tall headers with routing controls. It is the column where an ordinary track has its fold
+triangle, on whichever side the headers are, so a group's name, buttons, volume and pan stand in
+the tracks' columns; the name and mixer controls stay outside it. The volumes of every track start
+in one column, where that of the track in the most groups does. The adjacent thin color band remains a separate
 color action. Hover reveals the whole clickable surface with a subtle rounded fill and border;
 keyboard focus uses the theme's accent outline. A tooltip names Fold/Unfold and explains
 the header double-click alternative. The Launcher uses the full height of the title strip.
@@ -1118,6 +1120,9 @@ relative project order, their nested contents and the order of unselected tracks
 drop is offered on a moving track or anywhere inside its subtree. After a folded group is
 after everything inside it. Save/reload retains the resulting hierarchy and order; undo and
 redo apply to the whole selection together.
+
+Tracks that sum others without holding them in the list, and stay when nothing plays into them, are
+[buses](buses.md).
 
 When a move (`track.moveTo` or `track.setGroup`) takes the last direct member out of a
 presentation folder, that folder disappears. The same applies to source folders emptied by
@@ -1183,8 +1188,8 @@ elsewhere), with no return tracks and no main track, and is not scrolled; its sc
 ## Volume, pan, mute and solo
 
 **A solo outranks the track's own mute.** A muted track that is soloed is heard while it is
-soloed: its mute stays set (its track-on toggle still shows it off) and takes over again when the
-solo ends. Its mute automation is set aside the same way. Clips turned off stay silent, and a track
+soloed: its mute stays set (its track-on toggle still shows it off, without the red edge and the
+crossed-out speaker of a silent track) and takes over again when the solo ends. Its mute automation is set aside the same way. Clips turned off stay silent, and a track
 muted while only the group it plays into is soloed stays silent: the solo outranks a track's own
 mute, not another channel's.
 
@@ -1239,7 +1244,37 @@ volume and the Launcher mixer's values; a strip's device list scrolls with the w
 **Mixer controls** (Settings › Launcher and mixer) chooses how a track's volume and pan are
 drawn: **Field** (default), the bar and the centre bar this view has always had, or **Knob**, a
 small knob with its value beside it, as the Launcher mixer's pan knob. Either way the control is
-dragged and rolled over the same.
+dragged and rolled over the same. A pan's bar is filled from its middle to the side it is turned to,
+in the track's color, with a line where it ends.
+
+**Default volume** (Settings › Launcher and mixer, `default_volume`, 0 dB until changed, −24 to +6)
+is where a double-click puts a track's or Main's volume, and where a dragged one stops: within 1 dB
+of it, and on a fader within 4 points too, it holds the level to the last digit and comes loose as the
+drag goes on. Shift, ten times finer, passes it by, for a level right beside it. New tracks still
+start at 0 dB. A dragged pan stops in the middle the same way, within two steps of fifty.
+
+A tall mixer strip draws its pan as a knob whichever Mixer controls is on.
+
+### The arrow keys on a track
+
+With a track picked by its header or its strip, and nothing picked on it since, the arrow keys are its
+mixer's without a click on the fader first, in both views:
+
+| Key | What it does |
+|---|---|
+| Up, Down | Volume 1 dB up or down; with Shift 0.1 dB (`selection.up`, `.down`, `.upFine`, `.downFine`) |
+| Left, Right | Pan one step to that side (`selection.left`, `.right`) |
+| Ctrl+Up, Ctrl+Down | Select the track before or after, as the view shows them (`selection.previousTrack`, `.nextTrack`) |
+
+Several selected tracks move by as much each, as a drag of one of their faders moves them (#707,
+#1131). Presses within a second of each other, a held key's repeats among them, are one undo step.
+Stepping leaves out the tracks in a folded group and hidden rows, and stays at the ends of the list.
+
+What was picked last has the arrows: selected automation points move, a clip slot's selection moves
+in the Launcher, notes move while the piano roll has the keyboard, and a device's control that was
+clicked is stepped (#1153). With an arrangement clip or a time selection picked they do nothing.
+While a menu or a list is open they move through its entries, and the track behind it stays as it is.
+With **Auto-arm the selected track** on, a track stepped to is armed as a clicked one is.
 
 ## Over other clips
 
@@ -1314,6 +1349,9 @@ New regular tracks start at 40 px; return rows start at the compact 20 px height
 track or return toggles between that compact row and 40 px (or its last manually expanded
 height). Group arrows retain their existing child-folding behavior. Automation remains visible
 at the left and a compact volume field follows the name when the header has sufficient width.
+An FX track's compact row has its volume and pan as wide as the tracks' and in the same columns,
+whatever its name; a name with no room is cut, and its tooltip shows it whole. Where the name takes
+all the room, the mark that lists what sends to the track is there once the row is opened.
 Row height is view state, not an edit to the music project.
 
 ## Named row sizes
@@ -1328,7 +1366,7 @@ remain accessible. Existing four-size settings retain their heights and gain Tin
 Changing a default updates all rows of that kind, replacing their earlier height overrides. Changing a preset updates matching
 preset heights, preserving other manual sizes.
 
-Resize all, beside Hide returns and waveform zoom above the track headers, sets every track
+Resize all, beside Hide FX tracks and waveform zoom above the track headers, sets every track
 and return to one of the five named heights (including hidden returns and folded children).
 It changes view state, not the project or its undo history. A track added later (the new tracks
 a drop makes, say) comes in at that height too and zooms with the rest from there, as the lanes'
@@ -1402,8 +1440,8 @@ automatic contrast. Waveforms under ARA note overlays are
 dimmed from the chosen waveform color as before. No audio or project data changes.
 
 Audio clip color strength and Track header color strength are independent 0–100 percent
-sliders in Arrangement settings. Both start at 82 percent, matching the existing MIDI clip
-strength. Their fills mix their theme surface with the original clip or track RGB color;
+sliders in Arrangement settings. Clips start at 82 percent, matching the existing MIDI clip
+strength, and headers at 10 percent. Their fills mix their theme surface with the original clip or track RGB color;
 muting reduces that strength to 55 percent of its chosen value, preserving hue rather than
 mixing grey into the source color. Disabled clips dim the same way. With Selection color › Clip's own color, selected clips lift
 their strength by 12 percentage points (capped at 100) and selected headers retain a subtle

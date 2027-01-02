@@ -18,6 +18,8 @@ pub enum Region {
     Notice,
     Browser,
     Main,
+    /// The Arrangement view's mixer, under the view (`docs/spec/arrangement-mixer.md`).
+    Mixer,
     Detail,
     /// The 1 px line under the views.
     BottomLine,
@@ -25,7 +27,7 @@ pub enum Region {
 }
 
 impl Region {
-    pub const ALL: [Region; 10] = [
+    pub const ALL: [Region; 11] = [
         Region::MenuBar,
         Region::Tabs,
         Region::Toolbar,
@@ -33,6 +35,7 @@ impl Region {
         Region::Notice,
         Region::Browser,
         Region::Main,
+        Region::Mixer,
         Region::Detail,
         Region::BottomLine,
         Region::StatusBar,
@@ -48,6 +51,7 @@ impl Region {
             Region::Notice => ("notice-bar", None, None),
             Region::Browser => ("workspace-panel", Some("panel-browser"), Some("browser")),
             Region::Main => ("workspace-panel", Some("panel-main"), Some("main")),
+            Region::Mixer => ("workspace-panel", Some("panel-mixer"), Some("mixer")),
             Region::Detail => ("workspace-panel", Some("panel-detail"), Some("detail")),
             Region::BottomLine => ("separator", Some("views-bottom"), Some("views-bottom")),
             Region::StatusBar => ("status-bar", None, None),
@@ -115,8 +119,16 @@ pub struct Input {
     /// Each region's content size, by [`Region::ALL`]'s order; `None` where the region is not
     /// there this frame (the menu bar turned off, one project's tabs, a hidden browser). A size
     /// left `None` on an axis is the grid's to decide.
-    pub regions: [Option<[Option<f32>; 2]>; 10],
+    pub regions: [Option<[Option<f32>; 2]>; 11],
+    /// The least content height the mixer is drawn at, and the height it leaves the main view.
+    /// Its height in `regions` is the one the user wants: with less room it is laid out lower,
+    /// and under its least height it is left out.
+    pub mixer_room: Option<(f32, f32)>,
 }
+
+/// The gap over a mixer laid along the bottom of the main view, for its splitter: the margin the
+/// user-agent sheet gives it in an area of its own.
+const MIXER_GAP: f32 = 6.0;
 
 impl Input {
     pub fn set(&mut self, region: Region, size: [Option<f32>; 2]) {
@@ -124,17 +136,33 @@ impl Input {
             *slot = Some(size);
         }
     }
+
+    /// Takes `region` out of the window.
+    fn set_absent(&mut self, region: Region) {
+        if let Some(slot) = self.regions.get_mut(region.index()) {
+            *slot = None;
+        }
+    }
+
+    /// The content height the mixer is given.
+    fn mixer_height(&self) -> f32 {
+        self.regions.get(Region::Mixer.index()).copied().flatten().and_then(|size| size[1]).unwrap_or(0.0)
+    }
 }
 
 /// The rectangles the grid gives the regions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Window {
-    rects: [Option<Rect>; 10],
+    rects: [Option<Rect>; 11],
     /// Whether the browser's width follows its splitter: the sheet leaves its size to its content
     /// size, the saved width, so the splitter stays (#1240).
     pub browser_follows: bool,
     /// The same for the detail area's height, or its width beside the view.
     pub detail_follows: bool,
+    /// The same for the mixer's height.
+    pub mixer_follows: bool,
+    /// The mixer is asked for and the sheet has it in the window, but there is no room for it.
+    pub mixer_left_out: bool,
 }
 
 impl Window {
@@ -156,6 +184,74 @@ impl Window {
 thread_local! {
     /// How many times `window` laid the grid out, for the tests.
     pub(super) static LAYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One layout of the window's grid.
+struct Laid {
+    /// Each region's rectangle.
+    rects: [Option<Rect>; 11],
+    /// The detail area's content box: its rectangle less its border and padding.
+    detail: Option<Rect>,
+    /// The mixer's border and padding, top and bottom, where the sheet's grid has no area for it
+    /// though the sheet does not hide it: a theme's `grid-template-areas` from before it.
+    mixer_unplaced: Option<f32>,
+}
+
+/// The regions' rectangles and the detail area's content box, from `laid`, the layout of `input`,
+/// with the mixer as tall as the main view leaves it: `room` is the mixer's least content height
+/// and the height the main view keeps. With less room the mixer is laid out again lower, and
+/// without room for its least height it is left out.
+#[allow(clippy::type_complexity)]
+fn fit_mixer(
+    mut laid: Laid,
+    input: &Input,
+    (least, main_least): (f32, f32),
+    lay: &dyn Fn(&Input) -> Option<Laid>,
+) -> Option<([Option<Rect>; 11], Option<Rect>)> {
+    let (main, mixer) = (Region::Main.index(), Region::Mixer.index());
+    let rect = |laid: &Laid, at: usize| laid.rects.get(at).copied().flatten();
+    let wanted = input.mixer_height();
+    if let Some(insets) = laid.mixer_unplaced {
+        // Along the bottom of the main view.
+        let Some(view) = rect(&laid, main) else { return Some((laid.rects, laid.detail)) };
+        let most = view.height() - main_least - MIXER_GAP - insets;
+        if most >= least {
+            let top = view.bottom() - wanted.min(most) - insets;
+            if let Some(slot) = laid.rects.get_mut(mixer) {
+                *slot = Some(Rect::from_min_max(egui::pos2(view.left(), top), view.max));
+            }
+            if let Some(slot) = laid.rects.get_mut(main) {
+                *slot = Some(Rect::from_min_max(view.min, egui::pos2(view.right(), top - MIXER_GAP)));
+            }
+        }
+        return Some((laid.rects, laid.detail));
+    }
+    // Hidden by the sheet, or the main view has its height: as laid out.
+    let main_height = |laid: &Laid| rect(laid, main).map_or(0.0, |rect| rect.height());
+    if rect(&laid, mixer).is_none() || main_height(&laid) >= main_least {
+        return Some((laid.rects, laid.detail));
+    }
+    // The room there is, measured with the mixer at its least height: with it taller, a main view
+    // squeezed to nothing would not say how much is missing.
+    let mut input = input.clone();
+    input.set(Region::Mixer, [None, Some(least)]);
+    laid = lay(&input)?;
+    let spare = main_height(&laid) - main_least;
+    if spare < 0.0 {
+        input.set_absent(Region::Mixer);
+        laid = lay(&input)?;
+    } else {
+        let fits = wanted.min(least + spare);
+        if fits > least {
+            input.set(Region::Mixer, [None, Some(fits)]);
+            let taller = lay(&input)?;
+            // A theme that gives the mixer a height of its own keeps the first one.
+            if main_height(&taller) + 0.5 >= main_least {
+                laid = taller;
+            }
+        }
+    }
+    Some((laid.rects, laid.detail))
 }
 
 /// Lays the window's regions out in `input.size`. `None` only for a size with no room (zero or
@@ -182,9 +278,7 @@ pub fn window(input: &Input) -> Option<Window> {
         // A sheet the engine holds for another theme (the theme just changed) is not used: the
         // user-agent sheet lays the window out until the engine has the new one.
         let themed = engine.source.is_some() && super::same_source(engine.source.as_ref());
-        // Each region's rectangle, and the detail area's content box (its rectangle less its
-        // border and padding).
-        let lay = |input: &Input| -> Option<([Option<Rect>; 10], Option<Rect>)> {
+        let lay = |input: &Input| -> Option<Laid> {
             let mut elements = Vec::new();
             let mut sizes = Vec::new();
             let mut present = Vec::new();
@@ -211,9 +305,14 @@ pub fn window(input: &Input) -> Option<Window> {
                 &sizes,
                 [input.size.x.min(16384.0), input.size.y.min(16384.0)],
             )?;
-            let mut rects = [None; 10];
+            let mut rects = [None; 11];
             let mut detail = None;
+            let mut mixer_unplaced = None;
             for (region, (rect, style)) in present.iter().zip(laid) {
+                if *region == Region::Mixer && rect.is_none() && style.visible && style.displayed() {
+                    let [top, _, bottom, _] = style.insets_in(input.size.x);
+                    mixer_unplaced = Some(top + bottom);
+                }
                 let rect = rect.filter(|rect| style.visible && rect.width() >= 0.0 && rect.height() >= 0.0);
                 if *region == Region::Detail {
                     detail = rect.map(|rect| {
@@ -225,16 +324,27 @@ pub fn window(input: &Input) -> Option<Window> {
                     *slot = rect;
                 }
             }
-            Some((rects, detail))
+            Some(Laid { rects, detail, mixer_unplaced })
         };
-        let (mut rects, detail_content) = lay(input)?;
+        let first = lay(input)?;
+        let has_mixer =
+            first.mixer_unplaced.is_some() || first.rects.get(Region::Mixer.index()).is_some_and(Option::is_some);
+        // The mixer is laid out lower than asked, or left out, for want of room.
+        let (mut rects, detail_content) = match input.mixer_room {
+            Some(room) => fit_mixer(first, input, room, &lay)?,
+            None => (first.rects, first.detail),
+        };
         // A closed detail area keeps its place, with no content size, for its splitter; one whose
         // size the sheet sets would leave an empty hole instead, so it is left out of the grid.
         // Its border and padding are not such a size: they stay round its empty content box.
         if input.detail_closed && detail_content.is_some_and(|content| content.width().min(content.height()) > 0.5) {
             let mut without = input.clone();
-            without.regions[Region::Detail.index()] = None;
-            rects = lay(&without)?.0;
+            without.set_absent(Region::Detail);
+            let laid = lay(&without)?;
+            rects = match input.mixer_room {
+                Some(room) => fit_mixer(laid, &without, room, &lay)?.0,
+                None => laid.rects,
+            };
         }
         // Laid out again with one panel's content size changed at a time: a panel the sheet does
         // not size grows with it, and keeps its splitter. No list of properties says which:
@@ -250,7 +360,7 @@ pub fn window(input: &Input) -> Option<Window> {
         };
         let follows_key = format!("{shape:?}");
         let known = engine.window_follows.as_ref().filter(|(previous, _)| previous == &follows_key).map(|(_, f)| *f);
-        let (browser_follows, detail_follows) = match known {
+        let (browser_follows, detail_follows, mixer_follows) = match known {
             Some(follows) => follows,
             None => {
                 // The shape (every content size 0) and, one panel at a time, the shape with the
@@ -258,10 +368,16 @@ pub fn window(input: &Input) -> Option<Window> {
                 // content grows between the two, even where it caps it (`max-height`) or gives it
                 // a least size; one whose size the sheet sets does not. The answer depends on the
                 // shape alone, the key it is cached under, not on the sizes of this frame.
-                let least = lay(&shape).map(|(r, _)| r);
+                let shaped = lay(&shape);
+                // Laid along the bottom of the main view, where the theme's grid has no area for
+                // it, the mixer is the size the app gives it.
+                let unplaced = shaped.as_ref().is_some_and(|laid| laid.mixer_unplaced.is_some());
+                let least = shaped.map(|laid| laid.rects);
                 let grown = |region: Region| -> bool {
                     let Some(Some(size)) = shape.regions.get(region.index()) else { return false };
-                    if rects.get(region.index()).copied().flatten().is_none() {
+                    // The mixer may be left out of this frame for want of room: what it follows
+                    // does not depend on that, and is kept for the frames that have room.
+                    if region != Region::Mixer && rects.get(region.index()).copied().flatten().is_none() {
                         return false;
                     }
                     let axis = usize::from(size[0].is_none());
@@ -272,17 +388,18 @@ pub fn window(input: &Input) -> Option<Window> {
                         *value = Some(room.min(16384.0));
                     }
                     probe.set(region, sized);
-                    let most = lay(&probe).and_then(|(r, _)| r.get(region.index()).copied().flatten());
+                    let most = lay(&probe).and_then(|laid| laid.rects.get(region.index()).copied().flatten());
                     let least = least.and_then(|r| r.get(region.index()).copied().flatten());
                     let (Some(least), Some(most)) = (least, most) else { return false };
                     if axis == 0 { most.width() > least.width() } else { most.height() > least.height() }
                 };
-                let follows = (grown(Region::Browser), grown(Region::Detail));
+                let follows = (grown(Region::Browser), grown(Region::Detail), unplaced || grown(Region::Mixer));
                 engine.window_follows = Some((follows_key, follows));
                 follows
             }
         };
-        let laid = Window { rects, browser_follows, detail_follows };
+        let mixer_left_out = has_mixer && rects.get(Region::Mixer.index()).is_some_and(Option::is_none);
+        let laid = Window { rects, browser_follows, detail_follows, mixer_follows, mixer_left_out };
         engine.window = Some((key, laid.clone()));
         Some(laid)
     })

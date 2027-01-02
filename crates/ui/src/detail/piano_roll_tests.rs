@@ -294,6 +294,7 @@ fn folded_layout(rows: KeyRows) -> Layout {
         key_height: 10.0,
         rows,
         bent: false,
+        straight_bands: true,
         bent_width: 1.0,
     }
 }
@@ -830,6 +831,7 @@ fn a_rectangle_covers_whole_grid_steps() {
         key_height: 12.0,
         rows: scale_view::rows(&clip(Vec::new()), Fold::default()),
         bent: false,
+        straight_bands: true,
         bent_width: 1.0,
     };
     let grid = TimelineGrid { step: 0.5, bar_beats: 4.0, snaps: true };

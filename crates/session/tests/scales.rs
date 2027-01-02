@@ -79,6 +79,8 @@ fn project_built() -> Project {
             folder: false,
             crossfade_assign: Default::default(),
             frozen: false,
+            bus: false,
+            among_tracks: false,
             id: TrackId(1),
             name: "Keys".into(),
             color: None,

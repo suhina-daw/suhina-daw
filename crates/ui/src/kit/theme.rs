@@ -1005,8 +1005,9 @@ pub const ROW: f32 = 20.0;
 pub const BROWSER_ROW: f32 = 17.0;
 pub const MENU_BAR: f32 = 20.0;
 pub const CONTROL_BAR: f32 = 40.0;
-pub const STATUS_BAR: f32 = 20.0;
+pub const STATUS_BAR: f32 = 28.0;
 pub const TRACK_COLUMN: f32 = 116.0;
+/// The narrowest a return's column goes; as wide as a track's unless the settings say.
 pub const RETURN_COLUMN: f32 = 84.0;
 pub const SCENE_COLUMN: f32 = 96.0;
 pub const KNOB: f32 = 22.0;

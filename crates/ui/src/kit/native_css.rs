@@ -132,6 +132,11 @@ impl Computed {
         self.resolved.declared(property)
     }
 
+    /// Whether the element has a box at all: `display` is not `none`.
+    pub(in crate::kit) fn displayed(&self) -> bool {
+        self.resolved.get(Property::Display) != Value::Keyword("none")
+    }
+
     /// The computed value of `property`, written or not (a host default, an initial value).
     pub fn value(&self, property: Property) -> Value {
         self.resolved.get(property)
@@ -439,10 +444,10 @@ struct Engine {
     /// lately, so a frame that lays out many strips never lays them out again the next one.
     row_frame: u64,
     window: Option<(String, Window)>,
-    /// Whether the browser and the detail area follow their splitters, by the window's size and
+    /// Whether the browser, the detail area and the mixer follow their splitters, by the window's size and
     /// which regions are there: a splitter drag changes only the content sizes, which lays the
     /// window out again without probing the flags anew.
-    window_follows: Option<(String, (bool, bool))>,
+    window_follows: Option<(String, (bool, bool, bool))>,
     collecting: bool,
     nodes: Vec<StyleNode>,
     parents: Vec<usize>,
@@ -458,6 +463,8 @@ struct Engine {
     /// The color scheme the styles were worked out in ([`skin::Skin::light`]).
     light: bool,
     styles_changed: bool,
+    /// How many times what the sheets say has changed: a theme, its colors, the user's own sheet.
+    look: u64,
     /// The user's own sheet (`user.css`), above every theme and device sheet.
     user: Option<(Arc<str>, Arc<suhina_style::sheet::Sheet>)>,
     /// The chosen theme variant's values, above the theme's sheet.
@@ -605,6 +612,12 @@ impl Drop for Frame {
             self.0.request_repaint();
         }
     }
+}
+
+/// A number that is another one once the sheets or their colors have changed, for a drawing kept
+/// between frames.
+pub(crate) fn look() -> u64 {
+    ENGINE.with(|engine| engine.borrow().look)
 }
 
 pub fn frame(ui: &egui::Ui) -> Frame {
@@ -1231,6 +1244,7 @@ fn snapshot(engine: &mut Engine, opacity: f32, own: &[(&'static str, Color32)]) 
             paint.set_base(base, colors, window);
         }
         engine.styles_changed = true;
+        engine.look = engine.look.wrapping_add(1);
         engine.reset_styles();
     }
     // Unfaded, the root's own map: what the elements that set no variable share.
@@ -1271,6 +1285,7 @@ fn sync_sheets(engine: &mut Engine, size: Option<[u32; 2]>) {
         if engine.light != skin.light {
             engine.light = skin.light;
             engine.styles_changed = true;
+            engine.look = engine.look.wrapping_add(1);
             engine.reset_styles();
         }
         if engine.seen.1 != variant {
@@ -1280,6 +1295,7 @@ fn sync_sheets(engine: &mut Engine, size: Option<[u32; 2]>) {
                 Some((text, sheet))
             });
             engine.styles_changed = true;
+            engine.look = engine.look.wrapping_add(1);
             engine.reset_styles();
         }
         if engine.seen.0 != user {
@@ -1294,6 +1310,7 @@ fn sync_sheets(engine: &mut Engine, size: Option<[u32; 2]>) {
                 None => engine.user = None,
             }
             engine.styles_changed = true;
+            engine.look = engine.look.wrapping_add(1);
             engine.reset_styles();
         }
         if engine.source != source {
@@ -1353,6 +1370,7 @@ fn sync_sheets(engine: &mut Engine, size: Option<[u32; 2]>) {
             }
             engine.base_inputs = Some(inputs);
             engine.styles_changed = true;
+            engine.look = engine.look.wrapping_add(1);
             engine.reset_styles();
         }
         snapshot(engine, opacity, &own);

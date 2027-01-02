@@ -130,7 +130,7 @@ pub struct Action {
 }
 
 /// Actions the window does itself or on the selection, with their labels.
-const WINDOW_ACTIONS: [(&str, &str, &str); 108] = [
+const WINDOW_ACTIONS: [(&str, &str, &str); 113] = [
     ("selection.color", "Open the selected tracks' color window", "Tracks"),
     ("file.new", "New project or open one", "File"),
     ("file.open", "Open a project", "File"),
@@ -146,6 +146,7 @@ const WINDOW_ACTIONS: [(&str, &str, &str); 108] = [
     ("view.arrangement", "Show the Arrangement view", "View"),
     ("settings.open", "Open or close Settings", "View"),
     ("view.detail", "Show or hide the detail area", "View"),
+    ("view.mixer", "Show or hide the mixer", "View"),
     ("view.editor", "Hide the clip editor, or show it again", "View"),
     ("view.mappingMode", "Map keys to clip slots, scenes and stop buttons, or stop mapping", "View"),
     ("view.browser", "Show or hide the browser", "View"),
@@ -181,10 +182,14 @@ const WINDOW_ACTIONS: [(&str, &str, &str); 108] = [
     ("view.automation", "Show or hide every track's and Main's automation lanes", "View"),
     ("view.gainEnvelope", "Edit the selected audio clip's gain envelope, or stop", "View"),
     ("selection.launch", "Launch the selected clip slot", "Launcher"),
-    ("selection.up", "Select the clip slot above", "Launcher"),
-    ("selection.down", "Select the clip slot below", "Launcher"),
-    ("selection.left", "Select the clip slot in the track to the left", "Launcher"),
-    ("selection.right", "Select the clip slot in the track to the right", "Launcher"),
+    ("selection.up", "Turn the selected track up 1 dB, or select the clip slot above", "Tracks"),
+    ("selection.down", "Turn the selected track down 1 dB, or select the clip slot below", "Tracks"),
+    ("selection.left", "Pan the selected track left, or select the clip slot to the left", "Tracks"),
+    ("selection.right", "Pan the selected track right, or select the clip slot to the right", "Tracks"),
+    ("selection.upFine", "Turn the selected track up 0.1 dB", "Tracks"),
+    ("selection.downFine", "Turn the selected track down 0.1 dB", "Tracks"),
+    ("selection.previousTrack", "Select the track before the selected one", "Tracks"),
+    ("selection.nextTrack", "Select the track after the selected one", "Tracks"),
     ("pianoRoll.quantize", "Quantise the piano roll's selected notes, or all its notes", PIANO_ROLL),
     ("pianoRoll.selectAll", "Select every note in the piano roll", PIANO_ROLL),
     ("pianoRoll.deselect", "Clear the piano roll's note selection", PIANO_ROLL),
@@ -268,8 +273,8 @@ pub fn piano_roll_only(action: &str) -> bool {
     action.starts_with("pianoRoll.") && action != "pianoRoll.quantize"
 }
 
-/// Whether `action` works only on a selected clip slot in the Launcher view: the piano roll keys
-/// never do (it edits arrangement clips), so the two may share keys.
+/// Whether `action` works only on a selected clip slot in the Launcher view or a selected track: the
+/// piano roll keys never do, so the two may share keys.
 pub fn slot_only(action: &str) -> bool {
     matches!(action, "selection.launch" | "selection.up" | "selection.down" | "selection.left" | "selection.right")
 }
@@ -280,7 +285,7 @@ const IN_PIANO_ROLL_NAMESPACES: [&str; 6] = ["pianoRoll.", "file.", "edit.", "pr
 
 /// The other actions that run while the piano roll has the keyboard: the edit keys and the mute
 /// key, which act on its notes there, playback, and the window's views and panes.
-const IN_PIANO_ROLL: [&str; 26] = [
+const IN_PIANO_ROLL: [&str; 27] = [
     "selection.copy",
     "selection.cut",
     "selection.paste",
@@ -296,6 +301,7 @@ const IN_PIANO_ROLL: [&str; 26] = [
     "view.session",
     "view.arrangement",
     "view.detail",
+    "view.mixer",
     "view.editor",
     "view.devices",
     "view.plugin",
@@ -329,11 +335,12 @@ pub fn not_in_piano_roll(action: &str) -> bool {
 const FROM_PLUGIN_WINDOW_NAMESPACES: [&str; 6] = ["file.", "edit.", "project.", "help.", "settings.", "transport."];
 
 /// The views a key pressed in a plug-in's editor window switches.
-const FROM_PLUGIN_WINDOW: [&str; 9] = [
+const FROM_PLUGIN_WINDOW: [&str; 10] = [
     "view.toggle",
     "view.session",
     "view.arrangement",
     "view.detail",
+    "view.mixer",
     "view.editor",
     "view.devices",
     "view.plugin",
@@ -570,7 +577,7 @@ const PRESET_KEY: &str = "preset";
 /// The duplicate key of Draw-first, and the browser's key otherwise.
 const CTRL_B: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::B);
 
-const DEFAULTS: [(&str, &[&str]); 108] = [
+const DEFAULTS: [(&str, &[&str]); 113] = [
     ("selection.color", &["F2"]),
     ("file.new", &["Ctrl+N"]),
     ("track.addAudio", &["Ctrl+T"]),
@@ -587,6 +594,7 @@ const DEFAULTS: [(&str, &[&str]); 108] = [
     ("transport.toggleRecord", &["F9"]),
     ("view.toggle", &["Tab"]),
     ("view.detail", &["Shift+Tab"]),
+    ("view.mixer", &["Shift+M"]),
     ("view.editor", &["Ctrl+Shift+E"]),
     ("view.mappingMode", &["Ctrl+M"]),
     ("view.browser", &["Ctrl+B"]),
@@ -619,6 +627,10 @@ const DEFAULTS: [(&str, &[&str]); 108] = [
     ("selection.down", &["Down"]),
     ("selection.left", &["Left"]),
     ("selection.right", &["Right"]),
+    ("selection.upFine", &["Shift+Up"]),
+    ("selection.downFine", &["Shift+Down"]),
+    ("selection.previousTrack", &["Ctrl+Up"]),
+    ("selection.nextTrack", &["Ctrl+Down"]),
     ("pianoRoll.quantize", &["Ctrl+U"]),
     ("marker.addAtPlayhead", &["M"]),
     ("selection.takeUp", &["Alt+Up"]),
@@ -892,6 +904,13 @@ impl Keymap {
     /// The first key of an action as a keymap file writes it ("Ctrl+D"), on every system.
     pub fn binding_text(&self, action: &str) -> Option<String> {
         self.keys(action).first().map(Shortcut::text)
+    }
+
+    /// Whether `action` is on a key an open menu takes: the arrows, Enter, Home, End or a page.
+    pub fn moves_in_menus(&self, action: &str) -> bool {
+        use Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Enter, Home, PageDown, PageUp};
+        let taken = [ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Enter, Home, PageDown, PageUp];
+        self.keys(action).iter().any(|shortcut| taken.contains(&shortcut.key))
     }
 
     pub fn set(&mut self, action: &str, keys: Vec<Shortcut>) {

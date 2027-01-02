@@ -234,7 +234,9 @@ impl App {
         // With the computer keyboard on, its keys play notes and run no shortcut (#944).
         self.typing_keys(ui);
         // A row of the browser pressed last: the arrows move through its list.
-        if self.browser_part > 0.001 {
+        // While a menu is open its entries have the arrows and Enter (`keys_for_shortcuts`).
+        let menu = egui::Popup::is_any_open(ui.ctx());
+        if self.browser_part > 0.001 && !menu {
             crate::browser::browser_view::list_keys(ui, &mut self.browser);
         }
         // The piano roll's right-click menu holds the keys while it is open: Escape closes it,
@@ -259,6 +261,9 @@ impl App {
         let notes = self.piano_roll.focused || self.audio_editor_has_keyboard();
         let pressed = ui.input_mut(|i| {
             self.keymap.pressed(i, |id| {
+                if menu && self.keymap.moves_in_menus(id) {
+                    return false;
+                }
                 if notes {
                     !crate::settings::keymap::not_in_piano_roll(id)
                 } else {
@@ -316,8 +321,12 @@ pub(super) fn editor_shortcuts(ctx: &egui::Context, presses: Vec<suhina_plugins:
 /// A button that held it would also make every shortcut wait, as if the user were typing.
 /// A control a screen reader focuses keeps it for the frame it asked in, so that the frame can
 /// scroll it into view (egui 0.37 hands that focus over before the frame, not as the control is
-/// drawn).
+/// drawn). An open menu or list has the arrows: they move through its entries, and Enter runs the
+/// one they are on.
 pub(super) fn keys_for_shortcuts(ctx: &egui::Context) {
+    if egui::Popup::is_any_open(ctx) {
+        return;
+    }
     let focused = ctx.memory(|m| m.focused());
     let typing = focused.is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
     let asked =

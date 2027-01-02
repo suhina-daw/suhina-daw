@@ -38,7 +38,7 @@ fn the_strip_the_return_column_and_the_empty_space_have_menus_that_insert_tracks
     let mut harness = window();
     let before = track_names(&harness).len();
 
-    // The strip's background has the track's menu; it inserts a return track.
+    // The strip's background has the track's menu; it inserts an FX track.
     let strip = harness.get_by_label("Drums channel strip").rect();
     // The center can contain a control; use the background padding beside the controls.
     let at = egui::pos2(strip.right() - 2.0, strip.center().y);
@@ -54,12 +54,12 @@ fn the_strip_the_return_column_and_the_empty_space_have_menus_that_insert_tracks
         harness.step();
     }
     harness.run();
-    harness.get_by_label("Insert return track").click();
+    harness.get_by_label("Insert FX track").click();
     harness.run();
     let names = track_names(&harness);
     assert_eq!(names.len(), before + 1);
     let added = names.last().unwrap().clone();
-    assert!(added.contains("Return"), "{added}");
+    assert!(added.contains("FX"), "{added}");
 
     // The return's column (no slots) has its menu too, and it inserts a MIDI track.
     harness.get_by_label(&format!("{added} column")).click_secondary();

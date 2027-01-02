@@ -2062,11 +2062,92 @@ fn every_feature() -> Project {
     // Version 34: the selected VST2 build.
     let DeviceKind::Vst2 { inputs, .. } = &mut project.channels[1].devices[4].kind else { panic!() };
     *inputs = Some(Vst2Inputs::Mono);
+    // Version 37: a bus, and tracks in the order they are in.
+    let bus = TrackId(project.tracks.iter().map(|t| t.id.0).max().unwrap_or(0) + 1);
+    let channel = ChannelId(project.channels.iter().map(|c| c.id.0).max().unwrap_or(0) + 1);
+    project.channels.push(Channel { role: ChannelRole::Submix, ..Channel::new(channel, "Bus") });
+    project.tracks.push(Track { channel: Some(channel), bus: true, ..Track::new(bus, "Bus") });
+    project.returns_last();
     let source = project.channels[1].devices.iter().find(|d| d.name == "LFO").unwrap().id;
     let target = project.channels[1].devices.iter().find(|d| d.name == "FM").unwrap().id;
     project.modulations =
         vec![ModulationMapping { source, target, slot: 1, param: "volume".into(), min: 0.1, max: 0.9, bipolar: true }];
     project
+}
+
+/// `project`, an [`every_feature`], as a file without buses holds it: they came with version
+/// 37 (docs/spec/buses.md), and with them the order of the tracks, which older files hold as
+/// they were made.
+fn without_buses(project: &mut Project) {
+    let bus = project.tracks.iter().find(|t| t.bus).and_then(|t| t.channel);
+    project.channels.retain(|c| Some(c.id) != bus);
+    project.tracks.retain(|t| !t.bus);
+    project.tracks.sort_by_key(|t| t.id.0);
+}
+
+/// A bus is refused when it is not one: without a channel or on another kind, with a track
+/// inside it, or with a clip (docs/spec/buses.md › In the project file).
+#[test]
+fn a_damaged_bus_refuses_the_file() {
+    let read = |bus: &str, more_tracks: &str, more: &str| {
+        from_json(&format!(
+            r#"{{ "format": "suhina", "version": {VERSION}, "project": {{
+                "channels": [ {{ "id": 1, "role": "submix" }}, {{ "id": 2, "role": "regular" }}, {{ "id": 3, "role": "submix" }} ],
+                "tracks": [ {{ "id": 1, "name": "Bus", "bus": true{bus} }}, {{ "id": 3, "name": "Group", "channel": 3 }}{more_tracks} ]{more} }} }}"#
+        ))
+    };
+    assert!(read(r#", "channel": 1, "parent": 3"#, "", "").is_ok(), "in a group is fine");
+    let fine = read(r#", "channel": 1"#, "", "").expect("a bus on a submix channel");
+    // Where the file has it.
+    assert_eq!(fine.tracks.iter().map(|t| (t.id.0, t.bus)).collect::<Vec<_>>(), [(1, true), (3, false)]);
+    let clip = r#", "contents": [ { "id": 1, "length": 4 } ],
+        "arrangement": { "lanes": [ { "id": 1, "track": 1, "clips": [ { "id": 2, "content": 1, "start": 0, "length": 4 } ] } ] }"#;
+    for (why, file) in [
+        ("no channel", read("", "", "")),
+        ("a regular channel", read(r#", "channel": 2"#, "", "")),
+        (
+            "a track inside",
+            read(r#", "channel": 1"#, r#", { "id": 2, "name": "Bass", "channel": 2, "parent": 1 }"#, ""),
+        ),
+        ("a clip", read(r#", "channel": 1"#, "", clip)),
+    ] {
+        let error = file.expect_err(why).to_string();
+        assert!(error.contains("is a bus"), "{why}: {error}");
+    }
+    assert!(read(r#", "channel": 1, "bus": 1"#, "", "").is_err(), "bus is true or false");
+}
+
+/// The test builds of buses called their files version 32, 33 and then 35, as three versions
+/// without buses are called: one that holds a bus is read as it was written, and one without as every older file is.
+#[test]
+fn a_test_builds_file_with_a_bus_keeps_its_order_and_its_sends() {
+    let read = |version: u64, bus: &str| {
+        let project = from_json(&format!(
+            r#"{{ "format": "suhina", "version": {version}, "project": {{
+                "channels": [ {{ "id": 1, "role": "effect" }}, {{ "id": 2, "role": "submix" }},
+                    {{ "id": 3, "role": "regular", "sends": [ {{ "target": 1, "level": 0 }} ] }} ],
+                "tracks": [ {{ "id": 1, "name": "FX", "channel": 1 }}, {{ "id": 2, "name": "Sum", "channel": 2{bus} }},
+                    {{ "id": 3, "name": "Bass", "channel": 3 }} ] }} }}"#
+        ))
+        .expect("the file reads");
+        let order: Vec<u32> = project.tracks.iter().map(|t| t.id.0).collect();
+        (order, project.channels[2].sends.len())
+    };
+    for version in [32, 33, 35] {
+        assert_eq!(read(version, r#", "bus": true"#), (vec![1, 2, 3], 1), "version {version}");
+        assert_eq!(read(version, ""), (vec![2, 3, 1], 0), "version {version}");
+    }
+}
+
+/// An FX track put among the other tracks is so when the file is read again, and only it says so.
+#[test]
+fn an_fx_track_among_the_tracks_is_read_as_it_was_written() {
+    let mut project = every_feature();
+    project.tracks[0].among_tracks = true;
+    let text = to_json(&project);
+    assert_eq!(text.matches("among_tracks").count(), 1);
+    let read = from_json(&text).unwrap();
+    assert!(read.tracks[0].among_tracks && read.tracks.iter().skip(1).all(|t| !t.among_tracks));
 }
 
 /// All three curves, for a note one beat long.
@@ -2254,6 +2335,11 @@ fn a_file_of_every_version_reads() {
                 channel.devices.retain(|d| d.name != "LFO");
             }
         }
+        if !holds_buses(version) {
+            without_buses(&mut expected);
+            // Read with its FX tracks after every other track, where the views showed them.
+            expected.returns_last();
+        }
         if version < 34 {
             // The selected VST2 build came with version 34 (docs/spec/plugin-hosting.md).
             for device in expected.channels.iter_mut().flat_map(|c| &mut c.devices) {
@@ -2396,6 +2482,16 @@ fn strings_before_version_33_take_the_compact_controls() {
     let mappings = &group.as_group().unwrap().macros[0].mappings;
     assert!(mappings.iter().all(|mapping| !mapping.legacy_controls), "a new mapping stays on the compact scale");
     assert!(!to_json(&current).contains(r#""legacy_controls""#));
+    // A test build of buses wrote version 33 with the old choices: its bus tells it apart.
+    let bus = r#""tracks": [ { "id": 1, "name": "Bus", "channel": 2, "bus": true } ],
+        "channels": [ { "id": 2, "role": "submix" }, "#;
+    let test_build =
+        from_json(&file(33, 2, 4).replacen(r#""channels": [ "#, bus, 1)).expect("a test build's file reads");
+    let violin = &test_build.channels[1].devices[0];
+    assert_eq!((violin.params[0].value, violin.params[1].value), (1.0, 1.0), "Martele and harmonics on");
+    // The bus build that wrote version 35 already used the compact choices.
+    let later = from_json(&file(35, 2, 1).replacen(r#""channels": [ "#, bus, 1)).unwrap();
+    assert_eq!(later.channels[1].devices[0], current.channels[0].devices[0]);
 }
 
 /// A project never holds the EQ's audition: a file that does (written by hand or by another
@@ -2808,6 +2904,11 @@ fn formants_round_trip_and_files_before_35_read_them_at_zero() {
     let old = written.replacen(&format!("\"version\": {VERSION}"), "\"version\": 34", 1);
     assert!(old.contains("\"version\": 34"));
     assert!(from_json(&old).unwrap().all_clips().all(|clip| clip.audio.warp.formants == 0.0));
+    // A test build of buses called its files version 35 before it had Formants: its bus tells it apart.
+    let with_bus = to_json(&every_feature());
+    let test_build = with_bus.replacen(&format!("\"version\": {VERSION}"), "\"version\": 35", 1);
+    assert!(from_json(&test_build).unwrap().all_clips().all(|clip| clip.audio.warp.formants == 0.0));
+    assert!(from_json(&with_bus).unwrap().all_clips().any(|clip| clip.audio.warp.formants != 0.0));
 }
 
 /// Settings out of their ranges (a project built in code) are written as the engine plays them,
@@ -2936,6 +3037,7 @@ fn malformed_kept_lfos_are_refused() {
 #[test]
 fn a_project_without_curves_writes_what_version_24_wrote() {
     let mut project = every_feature();
+    without_buses(&mut project);
     // Panel pages came after version 24 (version 32), so this project has none.
     project.panel_pages.clear();
     // A drum kit needs version 27 and an LFO with its mappings version 31; version 24 could not

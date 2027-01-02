@@ -385,6 +385,8 @@ pub struct AudioEditorState {
     beat_width: f32,
     /// Points the file's first beat is left of the area's left edge.
     scroll: f32,
+    /// How wide the whole file and the area were last drawn, in points.
+    drawn: (f32, f32),
     ruler_drag: Option<RulerDrag>,
     /// The clip the zoom belongs to.
     shown: Option<Value>,
@@ -438,6 +440,7 @@ impl Default for AudioEditorState {
     fn default() -> Self {
         Self {
             beat_width: 0.0,
+            drawn: (0.0, 0.0),
             scroll: 0.0,
             ruler_drag: None,
             shown: None,
@@ -978,6 +981,17 @@ impl AudioEditorState {
         self.painting = None;
         self.loop_drag = None;
         self.menu_at = None;
+    }
+
+    /// The part of the file in view, from and to, 0 to 1.
+    pub(crate) fn shown_part(&self) -> Option<(f32, f32)> {
+        let (total, width) = self.drawn;
+        (total > 0.0).then(|| (self.scroll.max(0.0) / total, ((self.scroll + width) / total).min(1.0)))
+    }
+
+    /// Scrolls the view so it starts at `part` (0 to 1) of the file.
+    pub(crate) fn show_from(&mut self, part: f32) {
+        self.scroll = part * self.drawn.0;
     }
 
     /// Zooms and scrolls so that the file fills `width` points.
@@ -1523,6 +1537,7 @@ fn show_one(
     let total = ((last - first) as f32 * state.beat_width).max(0.0);
     let most = (total + MARGIN * 2.0 - area.width()).max(0.0);
     state.scroll = state.scroll.clamp(-MARGIN, -MARGIN + most);
+    state.drawn = (total, area.width());
     let (beat_width, scroll) = (state.beat_width, state.scroll);
     let beat_at_x = move |x: f32| first + f64::from(x - area.left() + scroll) / f64::from(beat_width);
     let x_of = move |beat: f64| area.left() + ((beat - first) as f32) * beat_width - scroll;

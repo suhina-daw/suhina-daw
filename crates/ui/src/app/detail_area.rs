@@ -99,6 +99,8 @@ impl App {
         let state = suhina_session::ViewState {
             detail_open: self.detail_open,
             detail_devices: self.detail_open && self.detail_showing == detail_view::Showing::Devices,
+            mixer: self.settings.view.arrangement_mixer,
+            mixer_drawn: self.mixer_rect.is_some(),
         };
         if let Ok(session) = self.projects.session_mut(None) {
             session.set_view_state(state);
@@ -544,8 +546,12 @@ impl App {
         let styled_ui = panel_style.ui(ui);
         // The splitter lies in the gap beside the area: drawn and taking the pointer there too
         // (#1240).
-        let splitter =
-            if follows { crate::kit::native_css::splitter_between(laid, main, SPLITTER) } else { Rect::NOTHING };
+        let splitter = if follows {
+            // Under the mixer, where that lies between the view and the area.
+            crate::kit::native_css::splitter_between(laid, self.beside_detail(main, laid), SPLITTER)
+        } else {
+            Rect::NOTHING
+        };
         // The devices column beside a clip's editor is cut from the view's side, so the area
         // draws in the room it shares with the view; its panel clips what it holds (`overflow`).
         let mut styled_ui = styled_ui.clipped_to(area.union(splitter));
@@ -572,22 +578,11 @@ impl App {
         // Where each plug-in on the shown track stands, read first: reading it needs the session
         // itself, building the detail only the project; and an editor embedded in the panel
         // decides how tall the panel is.
-        let mut reports = std::collections::HashMap::new();
-        if let Some(shown_track) = clip.map(ClipRef::track).or(track)
-            && let Ok(session) = self.projects.session_mut(None)
-        {
-            // Every device's path, inside device groups too.
-            let paths: Vec<Vec<usize>> = session.project().channel_of_track(shown_track).map_or_else(Vec::new, |c| {
-                suhina_engine::model::walk_devices(&c.devices).into_iter().map(|(path, _)| path).collect()
-            });
-            for path in paths {
-                // Its generated panel follows the parameters it lists (#679).
-                session.list_plugin_params_at(shown_track, &path);
-                if let Some(report) = session.plugin_report_at(shown_track, &path) {
-                    reports.insert((shown_track, path), report);
-                }
-            }
-        }
+        let shown_track = clip.map(ClipRef::track).or(track);
+        let mut reports: std::collections::HashMap<_, _> = shown_track
+            .into_iter()
+            .flat_map(|t| self.plugin_reports(t).into_iter().map(move |(path, report)| ((t, path), report)))
+            .collect();
         // An editor embedded in a panel: the area opens tall enough for it, once, as it opens;
         // after that the user sets the height and the editor is fitted to it (#689). An ARA
         // editor in the clip's place is fitted to the room there instead.
@@ -781,6 +776,11 @@ impl App {
         let pullable =
             base && (piano.is_some() || ara.is_some() || audio.is_some() || (track_devices && self.detail_max));
         let pulled = pullable && self.detail_max;
+        if pulled != self.detail_pulled {
+            // The mixer goes, or comes back, with the next frame's layout.
+            self.detail_pulled = pulled;
+            ui.ctx().request_repaint();
+        }
         // An audio editor not on show (the switch on Devices, a MIDI clip, no clip) gives up the
         // keyboard, so the view's own keys work again after a click there.
         if audio.is_none() {
@@ -1584,7 +1584,7 @@ impl App {
     /// past half a stacked panel's width, it opens whole, as the stacked area is open a panel wide
     /// or closed. A double-click opens it at its default size.
     pub(super) fn collapsed_splitter(&mut self, ui: &mut Ui, main: Rect, detail: Rect) {
-        let splitter = crate::kit::native_css::splitter_between(detail, main, SPLITTER);
+        let splitter = crate::kit::native_css::splitter_between(detail, self.beside_detail(main, detail), SPLITTER);
         if !splitter.is_positive() {
             return;
         }
@@ -2109,7 +2109,7 @@ fn detail_height_in(height: f32, room: f32, needs: f32, least: f32) -> f32 {
 /// The detail area's splitter: a strip with a grip across its middle, `#detail-splitter` (a
 /// `divider`, with `:hover` and `:active`). The strip takes the element's `background-color` and
 /// the grip its `color`; without them, the control background and the hint color.
-fn paint_splitter(ui: &Ui, splitter: Rect, style: &crate::kit::element::Entered, stacked: bool) {
+pub(super) fn paint_splitter(ui: &Ui, splitter: Rect, style: &crate::kit::element::Entered, stacked: bool) {
     let painter = ui.painter_at(splitter);
     painter.rect_filled(splitter, 0.0, style.background());
     let grip = if stacked { Vec2::new(2.0, 32.0) } else { Vec2::new(32.0, 2.0) };

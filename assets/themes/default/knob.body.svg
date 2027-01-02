@@ -1,2 +1,11 @@
 <!-- Copyright (C) 2026 The Suhina contributors; SPDX-License-Identifier: GPL-3.0-or-later -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22"><circle cx="11" cy="11" r="9" fill="currentColor"/><circle cx="11" cy="11" r="8.5" fill="none" stroke="white" stroke-opacity="0.2"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22">
+  <defs>
+    <linearGradient id="face" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="white" stop-opacity="0.2"/><stop offset="0.5" stop-color="white" stop-opacity="0.02"/><stop offset="1" stop-color="black" stop-opacity="0.24"/></linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="white" stop-opacity="0.5"/><stop offset="0.6" stop-color="white" stop-opacity="0.08"/><stop offset="1" stop-color="black" stop-opacity="0.3"/></linearGradient>
+  </defs>
+  <circle cx="11" cy="11.7" r="8.6" fill="black" fill-opacity="0.32"/>
+  <circle cx="11" cy="11" r="8.2" fill="currentColor"/>
+  <circle cx="11" cy="11" r="8.2" fill="url(#face)"/>
+  <circle cx="11" cy="11" r="7.9" fill="none" stroke="url(#rim)" stroke-width="0.6"/>
+</svg>

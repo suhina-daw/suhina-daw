@@ -136,6 +136,9 @@ pub(crate) struct Chain {
     /// The channel's volume `post` was built with, when a live volume may scale it: `None` for
     /// a bus or an automated volume (those take a new graph).
     pub(crate) built_volume: Option<f64>,
+    /// The channel's volume `post` was built with, a bus's too, unless a lane carries it: what the next
+    /// graph's chain takes up its own from ([`Chain::glide_from`]).
+    pub(crate) level: Option<f64>,
     /// The pan it was built at, when its pan is applied live ([`Chain::set_live_pan`]): its gains
     /// and its post-fader sends' are then built centered and [`Chain::pan`] carries the pan. None
     /// for a bus (a group's pan does not apply) or a track with mix lanes, whose gains hold it.
@@ -180,6 +183,8 @@ pub(crate) struct Chain {
     pub(crate) cue: Option<(f32, f32)>,
     /// The returns this chain sends to (see `sends`), each after its devices.
     pub(crate) sends: Vec<SendOut>,
+    /// What the sends an edit took away left at this chain's input, faded out ([`crate::sends::join`]).
+    pub(crate) leaving: crate::sends::Leaving,
     /// What a send reads through its delay line; empty without sends.
     pub(crate) scratch: Vec<f32>,
     pub(crate) buffer: Vec<f32>,
@@ -728,6 +733,7 @@ impl Chain {
             staged: crate::sends::Staged::new(),
             cue: None,
             sends: Vec::new(),
+            leaving: crate::sends::Leaving::default(),
             scratch: Vec::new(),
             buffer: vec![0.0; MAX_BLOCK * 2],
             pending: Vec::with_capacity(MAX_PENDING * 2),
@@ -754,6 +760,7 @@ impl Chain {
             spectrum: None,
             scope: None,
             built_volume: None,
+            level: None,
             built_pan: None,
             pan: (LiveVolume::default(), LiveVolume::default()),
             live: LiveVolume::default(),
@@ -802,6 +809,7 @@ impl Chain {
             staged: crate::sends::Staged::new(),
             cue: None,
             sends: Vec::new(),
+            leaving: crate::sends::Leaving::default(),
             scratch: Vec::new(),
             buffer: vec![0.0; MAX_BLOCK * 2],
             pending: Vec::new(),
@@ -829,6 +837,7 @@ impl Chain {
             spectrum: None,
             scope: None,
             built_volume: None,
+            level: None,
             built_pan: None,
             pan: (LiveVolume::default(), LiveVolume::default()),
             live: LiveVolume::default(),
@@ -882,6 +891,45 @@ impl Chain {
             && let Some(ratio) = live_ratio(volume, built)
         {
             self.live.target = ratio;
+        }
+    }
+
+    /// The gain built into `post` for what comes after this channel's own volume, on a chain whose pan
+    /// is live (its gains are alike on both sides); `None` when it cannot be told or is silent.
+    fn after(&self) -> Option<f32> {
+        let level = self.level.filter(|v| *v > 0.0)? as f32;
+        let after = self.built_pan.map(|_| self.post.0 / level)?;
+        (after.is_finite() && after > 0.0).then_some(after)
+    }
+
+    /// Goes on from where the volume, the pan, the crossfader and the sends of `old`, the same track's
+    /// chain in the graph this one's replaces, stand now: an edit that changes them with a new graph,
+    /// such as an undo, moves them as a fader does instead of jumping. `main` is what the main fader
+    /// glides by itself; with it `None` the chain now plays somewhere else, and only what is its own
+    /// glides. Never allocates.
+    pub(crate) fn glide_from(&mut self, old: &Chain, main: Option<f32>) {
+        if let Some(from) = old.level.zip(self.level).and_then(|(was, is)| old.live.carried(was, is)) {
+            self.live.start_at(from);
+        }
+        if old.built_pan.is_some() && self.built_pan.is_some() {
+            self.pan.0.start_at(old.pan.0.now);
+            self.pan.1.start_at(old.pan.1.now);
+        }
+        // The crossfader's gain, and with it the levels after this channel that are built into its
+        // gains: a group's or a bus's with no chain of its own.
+        let same_side = old.crossfade_assign == self.crossfade_assign;
+        let after = match (main, old.after(), self.after()) {
+            (Some(main), Some(was), Some(is)) if main > 0.0 => was / is / main,
+            _ => 1.0,
+        };
+        if same_side && after.is_finite() {
+            self.crossfade.start_at(old.crossfade.now * after);
+        }
+        for send in &mut self.sends {
+            let same = |s: &&SendOut| s.track == send.track && s.post_fader == send.post_fader;
+            if let Some(from) = old.sends.iter().find(same).and_then(|was| was.live.carried(was.level, send.level)) {
+                send.live.start_at(from);
+            }
         }
     }
 
@@ -2931,6 +2979,22 @@ pub(crate) fn pan_factors(pan: f64) -> (f32, f32) {
 }
 
 impl LiveVolume {
+    /// Moves to its target from `value`.
+    pub(crate) fn start_at(&mut self, value: f32) {
+        (self.now, self.from, self.to) = (value, value, value);
+    }
+
+    /// Where a level built at `was` and moved to by this factor stands against one built at `is`;
+    /// `None` when that one is silent, or too low for the ratio to be a finite `f32`.
+    pub(crate) fn carried(&self, was: f64, is: f64) -> Option<f32> {
+        (is > 0.0).then(|| live_ratio(was * f64::from(self.now), is)).flatten()
+    }
+
+    /// A factor that comes up from silence to 1.
+    pub(crate) fn rising() -> Self {
+        Self { target: 1.0, now: 0.0, from: 0.0, to: 0.0, frames: 1 }
+    }
+
     /// A factor at `value`, not moving.
     pub(crate) fn fixed(value: f32) -> Self {
         Self { target: value, now: value, from: value, to: value, frames: 1 }

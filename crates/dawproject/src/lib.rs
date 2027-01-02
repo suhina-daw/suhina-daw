@@ -95,7 +95,7 @@ impl fmt::Display for DawProjectError {
             Self::NotUtf8 => write!(f, "project.xml is not valid UTF-8"),
             Self::Xml(e) => write!(f, "project.xml is not valid XML: {e}"),
             Self::UnsupportedVersion(version) => {
-                write!(f, "DAWproject version {version} is not read; this crate reads 1.0")
+                write!(f, "DAWproject version {version} is not read; Suhina reads 1.0 and 0.1")
             }
             Self::Invalid(errors) => {
                 write!(f, "the imported project is inconsistent:")?;

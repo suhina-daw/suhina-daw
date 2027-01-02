@@ -220,6 +220,10 @@ pub(crate) fn build(
         });
         // The volume the gains were built at, which a live volume is taken relative to; none for
         // a bus (its volume scales what plays into it too) or a volume on a lane.
+        chain.level = automation::channel_of(project, chain.track)
+            .filter(|c| !c.automated(suhina_model::automation::VOLUME))
+            .map(|c| c.volume)
+            .filter(|v| v.is_finite() && *v >= 0.0);
         chain.built_volume = automation::channel_of(project, chain.track)
             .filter(|c| !is_bus && !c.automated(suhina_model::automation::VOLUME))
             .map(|c| c.volume)
@@ -434,6 +438,7 @@ fn main_chain(
     chain.built_volume = (!main.mute && !main.automated(suhina_model::automation::VOLUME))
         .then_some(main.volume)
         .filter(|v| v.is_finite() && *v > 0.0);
+    chain.level = chain.built_volume;
     chain.is_bus = true;
     Some(chain)
 }

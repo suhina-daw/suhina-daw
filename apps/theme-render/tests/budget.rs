@@ -138,42 +138,53 @@ use suhina_theme_render::{Subject, scenes};
 /// the styles worked out after a theme or color change by the same: the new module and its field
 /// each read once a frame (489 and 468; 504 and 483 on Windows, where the same was added but was
 /// not measured).
+///
+/// #1929 (the mixer's strips as a console) raised them by 6 nodes and 6 identities in each scene:
+/// Suhina Studio draws a strip's pan as a knob, whose body and pointer are elements a theme styles,
+/// two more than the field's for each of its six strips, and the crossfader's button no longer
+/// draws on a track that is on neither side, one less for each. The other themes keep the field in
+/// a low strip and went down; the peak beside a strip's volume takes the colors its meter has read.
+/// Its status bar has two more items and four more buttons (the clip's and the devices' pictures and
+/// the mixer's menu), 10 nodes and 12 identities in the Launcher. The picture of the devices is drawn
+/// by the panels' own code, in one frame after the project, the track or the theme's colors changed
+/// and in no other: the FM synth's panel, drawn as another track's, is 198 styles more after a color
+/// change, and one more frame (on Windows as many were added and not measured).
 #[cfg(not(windows))]
 const RECORDED: [(&str, Counts); 2] = [
     (
         "launcher",
         Counts {
-            nodes: 489,
-            identities: 468,
+            nodes: 505,
+            identities: 486,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 468,
+            theme_change_fresh: 486,
             hover_frames: 3,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 469,
+            color_change_fresh: 475,
         },
     ),
     (
         "expanded-fm-synth",
         Counts {
-            nodes: 749,
-            identities: 728,
+            nodes: 765,
+            identities: 747,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 728,
+            theme_change_fresh: 747,
             hover_frames: 4,
             hover_style_frames: 0,
             hover_fresh: 1,
-            color_change_frames: 2,
-            color_change_fresh: 729,
+            color_change_frames: 3,
+            color_change_fresh: 933,
         },
     ),
 ];
@@ -185,37 +196,37 @@ const RECORDED: [(&str, Counts); 2] = [
     (
         "launcher",
         Counts {
-            nodes: 504,
-            identities: 483,
+            nodes: 520,
+            identities: 501,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 483,
+            theme_change_fresh: 501,
             hover_frames: 3,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 484,
+            color_change_fresh: 490,
         },
     ),
     (
         "expanded-fm-synth",
         Counts {
-            nodes: 764,
-            identities: 743,
+            nodes: 780,
+            identities: 762,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 743,
+            theme_change_fresh: 762,
             hover_frames: 4,
             hover_style_frames: 0,
             hover_fresh: 1,
-            color_change_frames: 2,
-            color_change_fresh: 744,
+            color_change_frames: 3,
+            color_change_fresh: 948,
         },
     ),
 ];

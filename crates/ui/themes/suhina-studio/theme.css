@@ -41,6 +41,50 @@
   --text-playing: contrast-color(var(--ground));
   --recording: #E5484D;
   --recording-background: color-mix(in oklab, var(--surface), var(--recording) 22%);
-  --meter-normal: #8BC48A;
+  --meter-normal: #4ae977;
   --meter-hot: #E3C86A;
 }
+
+/* Console surfaces share the theme's light/dark polarity. */
+mixer {
+  background-color: color-mix(in oklab, var(--surface), var(--ink) 4%);
+}
+mixer[selected] { background-color: var(--track-headerSelectedBackground); }
+device-list {
+  background-color: color-mix(in oklab, var(--ground), var(--surface) 40%);
+  accent-color: var(--tint);
+}
+device-list device-row { background-color: var(--control-background); color: var(--ink); }
+mixer pan { appearance: knob; }
+mixer knob-body { color: color-mix(in oklab, var(--surface), var(--ink) 32%); }
+mixer knob-pointer { color: var(--ink); }
+mixer send {
+  background-color: var(--control-background);
+  border-radius: 5px;
+  color: var(--ink);
+}
+#mixer-volume-readout {
+  background-color: var(--ground);
+  border-radius: 2px;
+}
+fader-scale { color: var(--text-secondary); }
+mixer button {
+  border-radius: 5px;
+  border-width: 1px;
+  border-color: color-mix(in oklab, var(--ground), transparent 40%);
+  background-image: linear-gradient(to bottom, color-mix(in oklab, transparent, var(--ink) 9%), transparent 60%);
+}
+mixer button:not([checked]) { background-color: color-mix(in oklab, var(--ground), var(--ink) 9%); }
+arrangement send { border-radius: 8px; }
+arrangement track-header button { border-radius: 5px; }
+arrangement track-header button:not([checked]) { background-color: color-mix(in oklab, var(--ground), transparent 20%); }
+arrangement track-header #control-automation:not([checked]) { background-color: transparent; }
+value[kind="bar"] { border-radius: 8px; background-color: color-mix(in oklab, var(--ground), transparent 15%); }
+/* A track that is on shows its number in its own color, on a dark key like its neighbours'. */
+mixer #control-track-on[checked], arrangement track-header #control-track-on[checked] {
+  background-color: color-mix(in oklab, var(--ground), transparent 15%);
+}
+mixer track-number:not([muted]), arrangement track-number:not([muted]) { color: color-mix(in oklab, attr(color type(<color>)), var(--ink) 20%); }
+/* A lit button keeps the base sheet's ink: the arm's red dot, the dark number of a track that is on. */
+mixer button:not([checked]) { color: var(--text-primary); }
+mixer fader-rail { background-color: var(--ground); }

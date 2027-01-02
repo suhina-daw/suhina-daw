@@ -160,8 +160,8 @@ list-row[selected] { color: var(--text-primary); }
    the button's. */
 button[kind="record"] { color: var(--text-primary); }
 button[kind="record"][checked] { background-color: var(--recording-background); color: var(--recording); }
-/* The Arrangement's button that shows or hides the return tracks: caption words. */
-button[kind="returns"] { color: var(--text-secondary); }
+/* The Arrangement's buttons that show or hide the return tracks and the buses: caption words. */
+button[kind="returns"], button[kind="buses"] { color: var(--text-secondary); }
 /* The record button's dot, in the recording color at rest too. */
 button[kind="record"] icon[kind="record"] { color: var(--recording); }
 button[kind="metronome"] { color: var(--text-primary); }
@@ -188,6 +188,7 @@ divider { color: var(--accent); }
    track's empty slot, the clips' states, the tint of the key mapping and Main's header. */
 scene { background-color: var(--control-background); color: var(--text-secondary); }
 scene:hover { background-color: var(--control-hoverBackground); color: var(--text-primary); }
+scene[selected] { border-color: var(--text-primary); }
 scene[playing] { background-color: var(--control-playingBackground); color: var(--text-primary); }
 scene[kind="stop-all"] { background-color: var(--panel-background); color: var(--text-secondary); }
 scene[kind="stop-all"]:hover { background-color: var(--panel-hoverBackground); }
@@ -223,7 +224,8 @@ mixer { background-color: var(--panel-background); }
 device-list { background-color: var(--window-background); }
 device-list device-row { background-color: transparent; color: var(--text-secondary); }
 device-list device-row:hover { background-color: var(--control-hoverBackground); }
-device-list device-row[selected] { background-color: var(--control-activeBackground); }
+/* A picked device has the edge of its panel in the detail area: the app draws it, over any fill. */
+device-list device-row[selected] { background-color: var(--control-activeBackground); accent-color: var(--selection); }
 device-list device-row[muted] { color: var(--text-hint); }
 fader { color: var(--text-value); }
 fader:hover { color: var(--text-primary); }
@@ -538,7 +540,7 @@ toolbar-module[kind="signature"] { color: var(--text-secondary); }
 toolbar-module[kind="grid"] { color: var(--text-value); }
 meter[kind="cpu"] { background-color: var(--control-background); }
 notice-bar { accent-color: var(--accent); }
-divider[kind="detail-splitter"] { background-color: var(--control-background); color: var(--text-hint); }
+divider[kind="detail-splitter"], divider[kind="mixer-panel-splitter"] { background-color: var(--control-background); color: var(--text-hint); }
 
 /* The toolbar's switches: the key mapping's Map (dim, the accent while on, bright under the
    pointer), a connected agent's name, Play while the transport runs and the browser's switch. */

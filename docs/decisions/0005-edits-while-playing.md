@@ -224,6 +224,11 @@ track to its new column too, so Stop releases the track that moved.
   Mute and solo of a track stay a new graph: a click is one graph, not one per frame, and as
   messages they would keep a muted track's voices running, which changes which voices a full
   voice pool steals.
+- A level an edit changes with a new graph (an undo, a group's volume, a send's first move) glides
+  too: at the swap, each chain takes up its volume, pan and sends, and the main fader its own, from
+  where the old graph's stand, and moves to the new ones with a fader's smoothing. A send that was not
+  there comes up from silence and one that is gone fades out. Stopped, the next start has the edited
+  levels at once. The 1.5 ms ease of any other step in the sound stays.
 - Offline rendering stays the oracle (rule 4): tests swap graphs inside an offline render and
   compare against renders of the edited project.
 

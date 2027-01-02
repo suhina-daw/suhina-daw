@@ -727,6 +727,8 @@ fn drew_text(harness: &Harness<'static, App>, text: &str) -> usize {
         .shapes
         .iter()
         .filter(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == text))
+        // Not the status bar's picture of the devices, whose words are too small to read.
+        .filter(|shape| shape.shape.visual_bounding_rect().height() > 4.0)
         .count()
 }
 

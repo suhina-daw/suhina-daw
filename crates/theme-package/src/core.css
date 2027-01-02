@@ -31,7 +31,7 @@
 @property --selection-background { syntax: "<color>"; initial-value: #DBDAFF; }
 @property --recording { syntax: "<color>"; initial-value: #E5484D; }
 @property --recording-background { syntax: "<color>"; initial-value: #4D2F2B; }
-@property --meter-normal { syntax: "<color>"; initial-value: #8BC48A; }
+@property --meter-normal { syntax: "<color>"; initial-value: #4AE977; }
 @property --meter-hot { syntax: "<color>"; initial-value: #E3C86A; }
 @property --slot-empty { syntax: "<color>"; initial-value: #484642; }
 @property --track-mutedBackground { syntax: "<color>"; initial-value: #21201D; }

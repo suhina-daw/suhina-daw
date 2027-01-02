@@ -72,6 +72,8 @@ fn project(tracks: u32) -> Project {
             folder: false,
             crossfade_assign: Default::default(),
             frozen: false,
+            bus: false,
+            among_tracks: false,
             id: TrackId(id),
             name: format!("Synth {id}"),
             color: None,

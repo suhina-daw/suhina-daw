@@ -119,12 +119,22 @@ fn the_io_button_leaves_a_mixer_tall_enough_as_it_is() {
     assert_eq!((state.show_io, state.mixer_height), (false, 500.0));
 }
 
+/// With more scenes than a new project has, the mixer still grows to where it could with those.
+#[test]
+fn adding_scenes_does_not_make_the_mixer_lower() {
+    let most = |scenes| mixer_bounds(900.0, scenes, 2.0, false).1;
+    let new = most(suhina_session::BLANK_SCENES);
+    assert!(new > crate::settings::view_settings::MIXER_HEIGHTS.1 as f32, "{new}");
+    assert_eq!((most(9), most(40)), (new, new));
+    assert!(most(2) > new, "fewer leave it more room");
+}
+
 #[test]
 fn with_the_io_shown_the_mixer_may_grow_over_the_slots_to_fit_it() {
-    // Many scenes leave the mixer only its default height under the slots.
-    let (_, most) = mixer_bounds(900.0, 40, 2.0, false);
+    // A low window leaves the mixer only its default height under the slots.
+    let (_, most) = mixer_bounds(450.0, 40, 2.0, false);
     assert!(most < IO_MIXER_HEIGHT, "{most}");
-    let (_, most) = mixer_bounds(900.0, 40, 2.0, true);
+    let (_, most) = mixer_bounds(450.0, 40, 2.0, true);
     assert!(most >= IO_MIXER_HEIGHT, "{most}");
     // A window too low for it keeps the mixer under the header; the section scrolls.
     let (_, most) = mixer_bounds(250.0, 40, 2.0, true);

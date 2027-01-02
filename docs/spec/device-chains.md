@@ -67,7 +67,9 @@ parameters unchanged, and the command does not rebuild what plays (it is unheard
 is). An embedded plug-in editor hides while its device is folded and shows again when it opens;
 an editor in a window of its own stays as it is. The folded devices are saved with the project,
 by id, in its `collapsed_devices` ([project file](suhina-format.md)), so a device keeps its fold
-when it moves within its track or to another one. A double-click elsewhere in a panel does what
+when it moves within its track or to another one. A copy is folded as the device it was copied from
+was when it was copied: a duplicate, a paste (in another project too), a copy dragged to another
+track, a copied track, branch or pad, and the devices inside a copied group. A double-click elsewhere in a panel does what
 it did (a control's reset, the panel's own), and only one on the header's bare part folds it: the
 switch and the header's buttons keep their clicks.
 

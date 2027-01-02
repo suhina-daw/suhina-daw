@@ -32,7 +32,7 @@ fn lists() -> Lists {
         saved: vec![Some(now - Duration::from_secs(3 * 86_400)), None],
         templates: vec![PathBuf::from("templates/Beat.suhina")],
         templates_folder: "templates".into(),
-        new_returns: true,
+        new_returns: 2,
     }
 }
 
@@ -73,7 +73,7 @@ fn rows_of_the_same_name_open_their_own_project() {
         saved: vec![None, None],
         templates: vec![PathBuf::from("templates/Song.suhina"), PathBuf::from("templates/Song.als")],
         templates_folder: "templates".into(),
-        new_returns: true,
+        new_returns: 2,
     };
     let mut harness = panel(lists, Vec2::new(900.0, 600.0));
     harness.run();

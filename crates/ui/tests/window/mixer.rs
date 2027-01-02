@@ -231,6 +231,8 @@ fn a_pan_drag_is_heard_while_dragging_and_is_one_undo_step() {
     harness.run_steps(2);
     assert_eq!(pan(&harness), 0.0);
     assert!(harness.state().session().is_some_and(|s| !s.can_undo()));
+    // The sound glides there first, as the drag's did.
+    sides(&mut renderer);
     let (left, right) = sides(&mut renderer);
     assert!((left / right - 1.0).abs() < 0.01, "{left} {right}");
 
@@ -752,6 +754,9 @@ fn a_selections_track_on_and_solo_buttons_take_the_whole_selection() {
 #[test]
 fn a_return_in_the_arrangement_has_a_tracks_controls_and_main_a_volume_bar_and_they_grow_upward() {
     let mut harness = arrangement_app();
+    let volume = harness.get_by_label("A Reverb volume").rect();
+    let pan = harness.get_by_label("A Reverb pan").rect();
+    assert!(volume.right() < pan.left() && volume.width() >= 40.0);
     harness.get_by_label("Expand A Reverb").click();
     harness.run();
     // A return's header is a track's: volume and pan, its on switch, its automation lanes.
@@ -759,7 +764,8 @@ fn a_return_in_the_arrangement_has_a_tracks_controls_and_main_a_volume_bar_and_t
         assert!(harness.query_by_label(label).is_some(), "missing {label}");
     }
     assert!(harness.query_by_label("Show automation of A Reverb").is_some(), "its automation lanes button");
-    // A track's header has a send knob to the return, as its strip has.
+    harness.get_by_label("Sends on Drums").click();
+    harness.run();
     assert!(harness.query_by_label("Drums send to A Reverb").is_some(), "a track's send knob");
     assert!(harness.query_by_label("A Reverb send to A Reverb").is_none(), "no send on a return");
     // Main: a bar a drag sets, up or across, one undo step.
@@ -839,12 +845,12 @@ fn a_return_in_the_arrangement_has_a_tracks_controls_and_main_a_volume_bar_and_t
 fn hide_returns_takes_the_return_rows_out_of_the_arrangement_and_show_brings_them_back() {
     let mut harness = arrangement_app();
     assert!(harness.query_by_label("A Reverb volume").is_some());
-    harness.get_by_label("Hide returns").click();
+    harness.get_by_label("Hide FX tracks").click();
     harness.run_steps(3);
     assert!(harness.query_by_label("A Reverb volume").is_none(), "the return's row is gone");
     assert!(harness.query_by_label("Main volume").is_some(), "Main stays");
     assert!(harness.state().settings().view.returns_hidden, "kept as a setting");
-    harness.get_by_label("Show returns").click();
+    harness.get_by_label("Show FX tracks").click();
     harness.run_steps(3);
     assert!(harness.query_by_label("A Reverb volume").is_some(), "back again");
 }
@@ -1011,4 +1017,690 @@ fn a_tracks_crossfade_button_cycles_a_b_off() {
     harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     harness.run();
     assert_eq!(assign(&harness), Some(CrossfadeAssign::B), "one click, one step");
+}
+
+/// The colors of the edges drawn exactly around `rect`.
+fn edges_at(harness: &Harness<'static, App>, rect: egui::Rect) -> Vec<egui::Color32> {
+    let around = |shape: &egui::epaint::RectShape| {
+        shape.stroke.width > 1.0
+            && (shape.rect.min - rect.min).length() < 0.5
+            && (shape.rect.max - rect.max).length() < 0.5
+    };
+    let shapes = &harness.output().shapes;
+    shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(shape) if around(shape) => Some(shape.stroke.color),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The words drawn inside `rect`.
+fn words_in(harness: &Harness<'static, App>, rect: egui::Rect) -> Vec<String> {
+    let shapes = &harness.output().shapes;
+    shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if rect.contains(text.visual_bounding_rect().center()) => {
+                Some(text.galley.text().to_owned())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The color of the crossed-out speaker drawn inside `rect`, if one is: its cone.
+fn speaker_in(harness: &Harness<'static, App>, rect: egui::Rect) -> Option<egui::Color32> {
+    harness.output().shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Path(path) if path.closed && path.points.iter().all(|p| rect.contains(*p)) => Some(path.fill),
+        _ => None,
+    })
+}
+
+/// A track's on switch shows its number on and off, and marks a track its mute silences with a
+/// crossed-out speaker in both views: on a strip in red with a red edge, in an Arrangement header, gray
+/// already, with no red. Soloed, the track is heard, so the mark goes.
+#[test]
+fn a_muted_track_keeps_its_number_and_is_marked_silent_in_both_views() {
+    let red = suhina_ui::kit::theme::default_color("recording").unwrap();
+    for (mut harness, strip) in [(window(demo_app()), true), (arrangement_app(), false)] {
+        let on = harness.get_by_label("Turn Keys off").rect();
+        assert_eq!(words_in(&harness, on), ["3"]);
+        assert_eq!(speaker_in(&harness, on), None, "a track that is on has no mark");
+        harness.get_by_label("Turn Keys off").click();
+        harness.run();
+        let off = harness.get_by_label("Turn Keys on").rect();
+        assert_eq!(words_in(&harness, off), ["3"], "its number stays");
+        let speaker = speaker_in(&harness, off).expect("a muted track is marked");
+        assert_eq!((speaker == red, edges_at(&harness, off).contains(&red)), (strip, strip));
+        harness.get_by_label("Solo Keys").click();
+        harness.run();
+        let soloed = harness.get_by_label("Turn Keys on").rect();
+        assert_eq!(speaker_in(&harness, soloed), None, "a solo makes it heard");
+    }
+}
+
+/// However short the fader, its scale keeps the label of 0 dB.
+#[test]
+fn the_fader_scale_labels_0_db_at_every_height() {
+    for height in [100, 166, 260, 470] {
+        let mut app = demo_app();
+        let mut settings = app.settings().clone();
+        settings.view.mixer_height = height;
+        app.set_settings(&egui::Context::default(), settings);
+        let harness = window(app);
+        let fader = harness.get_by_label("Drums volume").rect();
+        let scale = egui::Rect::from_min_max(egui::pos2(fader.left() - 20.0, fader.top()), fader.left_bottom());
+        let labels = words_in(&harness, scale);
+        assert!(labels.iter().any(|label| label == "0"), "{height}: {labels:?}");
+    }
+}
+
+/// A pan drawn as a field is filled from its middle to the side it is turned to, in the track's
+/// color, over its whole height.
+#[test]
+fn a_pan_field_is_filled_toward_the_side_it_is_turned_to() {
+    let mut harness = arrangement_app();
+    let fills = |harness: &Harness<'static, App>| -> Vec<egui::Rect> {
+        let pan = harness.get_by_label("Drums pan").rect();
+        let shapes = harness.output().shapes.iter();
+        let inside = shapes.filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(fill) if fill.fill.a() > 0 && pan.expand(0.5).contains_rect(fill.rect) => Some(fill.rect),
+            _ => None,
+        });
+        inside.filter(|rect| rect.width() < pan.width() - 1.0 && rect.height() > pan.height() - 1.0).collect()
+    };
+    assert!(fills(&harness).is_empty(), "in the middle there is no fill");
+    for (pan, left) in [(-0.6, true), (0.6, false)] {
+        let params = serde_json::json!({ "tracks": ["Drums"], "pan": pan });
+        harness.state_mut().projects_mut().execute("track.setPan", &params).unwrap();
+        harness.state_mut().note_outside_change();
+        harness.run_steps(30);
+        let middle = harness.get_by_label("Drums pan").rect().center().x;
+        let fill = *fills(&harness).first().expect("a fill");
+        assert!(fill.width() > 5.0, "{pan}: {fill:?}");
+        let (near, far) = if left { (fill.right(), fill.left()) } else { (fill.left(), fill.right()) };
+        assert!((near - middle).abs() <= 1.0 && (far < middle) == left, "{pan}: {fill:?} around {middle}");
+    }
+}
+
+/// The crossfader's button shows nothing on a track that is on neither side until the pointer is on
+/// its pan, so no "Off" stands beside a pan; a track with a side always shows it.
+#[test]
+fn the_crossfader_s_button_shows_only_a_side_or_under_the_pointer() {
+    let mut harness = window(demo_app());
+    let words = |harness: &Harness<'static, App>, label: &str| {
+        let rect = harness.get_by_label(label).rect();
+        words_in(harness, rect.expand(1.0))
+    };
+    assert!(words(&harness, "Drums crossfade: Off").is_empty());
+    let at = harness.get_by_label("Drums pan").rect().center();
+    harness.hover_at(at);
+    harness.run_steps(4);
+    assert_eq!(words(&harness, "Drums crossfade: Off"), ["A/B"]);
+    harness.get_by_label("Drums crossfade: Off").click();
+    harness.run_steps(8);
+    harness.event(egui::Event::PointerGone);
+    harness.run_steps(8);
+    assert_eq!(words(&harness, "Drums crossfade: A"), ["A"]);
+}
+
+/// Drags the volume `label` by `points` up in steps of one, with `modifiers`, and lets go; what it
+/// was at after each step, and at the end.
+#[allow(clippy::unwrap_used)] // a test helper outside #[test] functions
+fn drag_volume_up(harness: &mut Harness<'static, App>, label: &str, points: i32, modifiers: Modifiers) -> Vec<f64> {
+    let db = |harness: &Harness<'static, App>| {
+        20.0 * harness.state().session().unwrap().project().channels[0].volume.log10()
+    };
+    let at = harness.get_by_label(label).rect().center();
+    harness.event(egui::Event::ModifiersChanged(modifiers));
+    harness.drag_at(at);
+    harness.run_steps(2);
+    let mut seen = Vec::new();
+    for step in 1..=points.abs() {
+        harness.hover_at(at - egui::vec2(0.0, (step * points.signum()) as f32));
+        harness.run_steps(2);
+        seen.push(db(harness));
+    }
+    harness.drop_at(at - egui::vec2(0.0, points as f32));
+    harness.run_steps(4);
+    harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    seen.push(db(harness));
+    seen
+}
+
+/// The window in the Launcher or the Arrangement view, Drums at `db` and the default volume `default`.
+#[allow(clippy::unwrap_used)] // a test helper outside #[test] functions
+fn at_volume(arrangement: bool, db: f64, default: i16) -> Harness<'static, App> {
+    let mut app = demo_app();
+    let mut settings = app.settings().clone();
+    settings.view.volume_default = default;
+    app.set_settings(&egui::Context::default(), settings.clone());
+    let mut harness = window_with_step(app, 1.0 / 60.0);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().set_settings(&ctx, settings);
+    if arrangement {
+        harness.get_by_label("Arrangement view").click();
+        harness.run();
+    }
+    let params = serde_json::json!({ "tracks": ["Drums"], "db": db });
+    harness.state_mut().projects_mut().execute("track.setVolume", &params).unwrap();
+    harness.state_mut().note_outside_change();
+    harness.run_steps(30);
+    harness
+}
+
+/// A dragged volume stops at the default level on its way and comes loose as the drag goes on, on
+/// a strip's fader and on a header's bar; with Shift it does not stop.
+#[test]
+fn a_dragged_volume_stops_at_the_default_level_and_comes_loose() {
+    for (arrangement, default) in [(false, 0), (true, 0), (false, -60), (true, -60)] {
+        let stop = f64::from(default) / 10.0;
+        let mut harness = at_volume(arrangement, stop - 3.0, default);
+        let seen = drag_volume_up(&mut harness, "Drums volume", 30, Modifiers::NONE);
+        // A point is a quarter of a dB on a bar, and more than one on so short a fader.
+        let stopped = seen.iter().filter(|db| (**db - stop).abs() < 1e-9).count();
+        assert!(stopped >= if arrangement { 6 } else { 1 }, "{arrangement} {stop}: {seen:?}");
+        assert!(seen.windows(2).all(|pair| pair[0] <= pair[1]), "never back: {seen:?}");
+        assert!(*seen.last().unwrap() > stop + 1.0, "it comes loose: {seen:?}");
+    }
+    let mut harness = at_volume(true, -0.5, 0);
+    let seen = drag_volume_up(&mut harness, "Drums volume", 30, Modifiers::SHIFT);
+    assert!(seen.iter().any(|db| db.abs() > 1e-6 && db.abs() < 0.45), "Shift passes it by: {seen:?}");
+}
+
+/// Let go at the stop, the volume is the default level to the last digit; a double-click puts it
+/// there from anywhere.
+#[test]
+fn a_volume_let_go_at_the_stop_or_double_clicked_is_the_default_level() {
+    for (arrangement, default) in [(false, 0), (true, 0), (true, -60)] {
+        let stop = f64::from(default) / 10.0;
+        let mut harness = at_volume(arrangement, stop - 3.0, default);
+        let seen = drag_volume_up(&mut harness, "Drums volume", 30, Modifiers::NONE);
+        let steps = seen.iter().position(|db| (*db - stop).abs() < 1e-9).expect("a stop") as i32 + 1;
+        let mut harness = at_volume(arrangement, stop - 3.0, default);
+        let seen = drag_volume_up(&mut harness, "Drums volume", steps, Modifiers::NONE);
+        assert!((seen.last().unwrap() - stop).abs() < 1e-9, "{seen:?}");
+        let mut harness = at_volume(arrangement, -20.0, default);
+        let at = harness.get_by_label("Drums volume").rect().center();
+        double_click_at(&mut harness, at);
+        harness.run_steps(8);
+        let db = 20.0 * harness.state().session().unwrap().project().channels[0].volume.log10();
+        assert!((db - stop).abs() < 1e-9, "a double-click: {db}");
+    }
+}
+
+/// A dragged pan stops in the middle on its way across and comes loose as the drag goes on, on a
+/// strip and on a header; let go there it is the middle to the last digit. Shift passes it by.
+#[test]
+fn a_dragged_pan_stops_in_the_middle_and_comes_loose() {
+    fn drag(arrangement: bool, from: f64, points: i32, modifiers: Modifiers) -> Vec<f64> {
+        let mut harness = at_volume(arrangement, 0.0, 0);
+        let params = serde_json::json!({ "tracks": ["Drums"], "pan": from });
+        harness.state_mut().projects_mut().execute("track.setPan", &params).unwrap();
+        harness.state_mut().note_outside_change();
+        harness.run_steps(30);
+        let at = harness.get_by_label("Drums pan").rect().center();
+        harness.event(egui::Event::ModifiersChanged(modifiers));
+        harness.drag_at(at);
+        harness.run_steps(2);
+        let mut seen = Vec::new();
+        for step in 1..=points {
+            harness.hover_at(at - egui::vec2(0.0, step as f32));
+            harness.run_steps(2);
+            seen.push(harness.state().session().unwrap().project().channels[0].pan);
+        }
+        harness.drop_at(at - egui::vec2(0.0, points as f32));
+        harness.run_steps(4);
+        seen.push(harness.state().session().unwrap().project().channels[0].pan);
+        seen
+    }
+    for arrangement in [false, true] {
+        let seen = drag(arrangement, -0.2, 45, Modifiers::NONE);
+        assert!(seen.iter().filter(|pan| **pan == 0.0).count() >= 6, "{arrangement}: {seen:?}");
+        assert!(*seen.last().unwrap() > 0.1, "it comes loose: {seen:?}");
+        let steps = seen.iter().position(|pan| *pan == 0.0).expect("a stop") as i32 + 2;
+        assert_eq!(*drag(arrangement, -0.2, steps, Modifiers::NONE).last().unwrap(), 0.0, "let go at the stop");
+        let fine = drag(arrangement, -0.05, 45, Modifiers::SHIFT);
+        assert!(fine.iter().any(|pan| *pan != 0.0 && pan.abs() < 0.035), "Shift passes it by: {fine:?}");
+    }
+}
+
+/// Drags the Inserts heading of Bass to the strip of `to` with `modifiers` held, stopped with
+/// Escape when `escape`.
+#[allow(clippy::unwrap_used)] // a test helper outside #[test] functions
+fn drag_inserts_of_bass(h: &mut Harness<'static, App>, to: &str, modifiers: Modifiers, escape: bool) {
+    let from = h.get_by_label("Inserts of Bass").rect().center();
+    let to = h.get_by_label(&format!("{to} channel strip")).rect().center();
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    h.hover_at(from);
+    h.run_steps(2);
+    h.drag_at(from);
+    h.run_steps(2);
+    for step in 1..=4 {
+        h.hover_at(from + (to - from) * (step as f32 / 4.0));
+        h.run_steps(1);
+    }
+    if escape {
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+    }
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    h.drop_at(to);
+    h.run_steps(4);
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(2);
+}
+
+/// The Inserts heading dragged to another track's strip takes the whole chain: with Ctrl copied,
+/// folded devices as folded, otherwise moved; let go on its own strip or stopped with Escape, nothing.
+#[test]
+fn the_inserts_heading_drags_every_device_to_another_track() {
+    for launcher in [true, false] {
+        let mut app = demo_app();
+        let mut settings = app.settings().clone();
+        settings.view.mixer_height = 440;
+        settings.view.arrangement_mixer_height = 440;
+        app.set_settings(&egui::Context::default(), settings);
+        if let Ok(session) = app.projects_mut().session_mut(None) {
+            for _ in 0..2 {
+                session.execute("device.add", &json!({ "track": "Bass", "id": "utility" })).unwrap();
+            }
+            let last = session.project().channels.iter().find(|c| c.name == "Bass").unwrap().devices.len() - 1;
+            let fold = json!({ "track": "Bass", "device": last, "collapsed": true });
+            session.execute("device.setCollapsed", &fold).unwrap();
+        }
+        let mut harness = window(app);
+        if !launcher {
+            harness.get_by_label("Arrangement view").click();
+            harness.run_steps(4);
+            harness.key_press_modifiers(Modifiers::SHIFT, Key::M);
+            harness.run_steps(6);
+        }
+        // Each device's name on `track`, a folded one's in brackets.
+        let chain = |h: &Harness<'static, App>, track: &str| -> Vec<String> {
+            let p = h.state().session().unwrap().project();
+            let id = p.tracks.iter().find(|t| t.name == track).unwrap().id;
+            let shown = |d: &suhina_engine::model::Device| match p.collapsed_devices.contains(&d.id) {
+                true => format!("[{}]", d.name),
+                false => d.name.clone(),
+            };
+            p.channel_of_track(id).unwrap().devices.iter().map(shown).collect()
+        };
+        let (bass, vox) = (chain(&harness, "Bass"), chain(&harness, "Vox"));
+        assert!(bass.len() >= 2 && bass.last().unwrap().starts_with('['), "{bass:?}");
+        drag_inserts_of_bass(&mut harness, "Bass", Modifiers::NONE, false);
+        drag_inserts_of_bass(&mut harness, "Vox", Modifiers::COMMAND, true);
+        assert_eq!((chain(&harness, "Bass"), chain(&harness, "Vox")), (bass.clone(), vox.clone()), "nothing yet");
+        drag_inserts_of_bass(&mut harness, "Vox", Modifiers::COMMAND, false);
+        assert_eq!(chain(&harness, "Bass"), bass, "copied, launcher {launcher}");
+        let copied = chain(&harness, "Vox");
+        assert!(bass.iter().all(|d| copied.contains(d)), "{bass:?} in {copied:?}");
+        harness.state_mut().projects_mut().execute("edit.undo", &json!({})).unwrap();
+        harness.state_mut().note_outside_change();
+        harness.run_steps(4);
+        assert_eq!(chain(&harness, "Vox"), vox, "one undo step");
+        drag_inserts_of_bass(&mut harness, "Vox", Modifiers::NONE, false);
+        assert!(chain(&harness, "Bass").is_empty(), "moved, launcher {launcher}");
+        assert_eq!(chain(&harness, "Vox"), copied);
+    }
+}
+
+/// Onto a bus only the effects go: the instrument stays where notes play, copied or moved.
+#[test]
+fn the_inserts_heading_takes_only_the_effects_to_a_bus() {
+    let mut app = demo_app();
+    let mut settings = app.settings().clone();
+    settings.view.mixer_height = 440;
+    app.set_settings(&egui::Context::default(), settings);
+    let names = |h: &Harness<'static, App>, track: &str| -> Vec<String> {
+        let p = h.state().session().unwrap().project();
+        let id = p.tracks.iter().find(|t| t.name == track).unwrap().id;
+        p.channel_of_track(id).unwrap().devices.iter().map(|d| d.name.clone()).collect()
+    };
+    if let Ok(session) = app.projects_mut().session_mut(None) {
+        let count = session.project().channels.iter().find(|c| c.name == "Bass").unwrap().devices.len();
+        for _ in 0..count {
+            session.execute("device.remove", &json!({ "track": "Bass", "device": 0 })).unwrap();
+        }
+        session.execute("device.add", &json!({ "track": "Bass", "id": "sampler" })).unwrap();
+        session.execute("bus.add", &json!({ "name": "Glue" })).unwrap();
+    }
+    let mut harness = window(app);
+    let instrument = names(&harness, "Bass");
+    assert_eq!(instrument.len(), 1);
+    drag_inserts_of_bass(&mut harness, "Glue", Modifiers::COMMAND, false);
+    assert!(names(&harness, "Glue").is_empty(), "nothing but an instrument");
+    for _ in 0..2 {
+        harness.state_mut().projects_mut().execute("device.add", &json!({ "track": "Bass", "id": "utility" })).unwrap();
+    }
+    harness.state_mut().note_outside_change();
+    harness.run_steps(4);
+    drag_inserts_of_bass(&mut harness, "Glue", Modifiers::COMMAND, false);
+    assert_eq!((names(&harness, "Bass").len(), names(&harness, "Glue").len()), (3, 2), "the effects copied");
+    drag_inserts_of_bass(&mut harness, "Glue", Modifiers::NONE, false);
+    assert_eq!(names(&harness, "Bass"), instrument, "moved, the instrument left");
+    assert_eq!(names(&harness, "Glue").len(), 4);
+}
+
+/// A row of a strip's Inserts, or all of them by the heading, dragged along the strip's own list with
+/// Ctrl is copied to the place under the pointer and picked there, in one undo step; without Ctrl a
+/// row moves. The heading copies the effects alone, as a track holds one instrument. A press on the
+/// heading's switch carries nothing.
+#[test]
+fn devices_are_copied_along_their_own_strip() {
+    let mut app = demo_app();
+    let mut settings = app.settings().clone();
+    settings.view.mixer_height = 560;
+    app.set_settings(&egui::Context::default(), settings);
+    if let Ok(session) = app.projects_mut().session_mut(None) {
+        let count = session.project().channels.iter().find(|c| c.name == "Bass").unwrap().devices.len();
+        for _ in 0..count {
+            session.execute("device.remove", &json!({ "track": "Bass", "device": 0 })).unwrap();
+        }
+        for id in ["sampler", "eq", "delay"] {
+            session.execute("device.add", &json!({ "track": "Bass", "id": id })).unwrap();
+        }
+    }
+    let mut harness = window(app);
+    let chain = |h: &Harness<'static, App>| -> Vec<String> {
+        let p = h.state().session().unwrap().project();
+        let id = p.tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+        p.channel_of_track(id).unwrap().devices.iter().map(|d| d.name.clone()).collect()
+    };
+    let [sampler, eq, delay] = <[String; 3]>::try_from(chain(&harness)).unwrap();
+    let row = |h: &Harness<'static, App>, name: &str| h.get_by_label(&format!("Show {name} on Bass")).rect();
+    let carried = |h: &Harness<'static, App>| {
+        let id = egui::Id::unique(suhina_ui::interaction::drop::DEVICE_CARRYING);
+        h.ctx.data(|d| d.get_temp::<(suhina_engine::model::TrackId, usize)>(id)).is_some()
+    };
+    let drag = |h: &mut Harness<'static, App>, from: egui::Pos2, to: egui::Pos2, modifiers: Modifiers| {
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.hover_at(from);
+        h.run_steps(2);
+        h.drag_at(from);
+        h.run_steps(2);
+        assert!(!carried(h), "a press alone carries nothing");
+        for step in 1..=4 {
+            h.hover_at(from + (to - from) * (step as f32 / 4.0));
+            h.run_steps(1);
+        }
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.drop_at(to);
+        h.run_steps(4);
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(2);
+    };
+    let undo = |h: &mut Harness<'static, App>| {
+        h.state_mut().projects_mut().execute("edit.undo", &json!({})).unwrap();
+        h.state_mut().note_outside_change();
+        h.run_steps(4);
+    };
+    let names = |list: [&String; 4]| list.map(String::clone).to_vec();
+    let end = row(&harness, &delay).center_bottom() - egui::vec2(0.0, 2.0);
+
+    let from = row(&harness, &eq).center();
+    drag(&mut harness, from, end, Modifiers::COMMAND);
+    assert_eq!(chain(&harness), names([&sampler, &eq, &delay, &eq]), "copied to the end");
+    undo(&mut harness);
+    assert_eq!(chain(&harness), [&sampler, &eq, &delay].map(String::clone), "one undo step");
+
+    // Right after itself, a place it could not move to.
+    let after = row(&harness, &eq).center_bottom() - egui::vec2(0.0, 2.0);
+    let grip = row(&harness, &eq).center() - egui::vec2(20.0, 5.0);
+    drag(&mut harness, grip, after, Modifiers::COMMAND);
+    assert_eq!(chain(&harness), names([&sampler, &eq, &eq, &delay]));
+    undo(&mut harness);
+
+    let from = row(&harness, &eq).center();
+    drag(&mut harness, from, end, Modifiers::NONE);
+    assert_eq!(chain(&harness), [&sampler, &delay, &eq].map(String::clone), "moved without Ctrl");
+    undo(&mut harness);
+
+    // A second instrument is refused, and nothing changes.
+    let from = row(&harness, &sampler).center();
+    drag(&mut harness, from, end, Modifiers::COMMAND);
+    assert_eq!(chain(&harness).len(), 3);
+
+    let title = harness.get_by_label("Inserts of Bass").rect().center();
+    drag(&mut harness, title, end, Modifiers::NONE);
+    assert_eq!(chain(&harness).len(), 3, "all of them have no other place to move to");
+    drag(&mut harness, title, end, Modifiers::COMMAND);
+    let all = [&sampler, &eq, &delay, &eq, &delay].map(String::clone);
+    assert_eq!(chain(&harness), all, "the effects copied, the instrument not");
+    undo(&mut harness);
+
+    // Held down, and even dragged off it, the switch takes nothing along.
+    let switch = harness.get_by_label("Bypass every device on Bass").rect().center();
+    harness.hover_at(switch);
+    harness.run_steps(2);
+    harness.drag_at(switch);
+    harness.run_steps(2);
+    assert!(!carried(&harness));
+    harness.hover_at(switch + egui::vec2(30.0, 40.0));
+    harness.run_steps(2);
+    assert!(!carried(&harness));
+    harness.drop_at(switch + egui::vec2(30.0, 40.0));
+    harness.run_steps(2);
+}
+
+/// Devices picked in a strip's Inserts, Ctrl one by one and Shift the run, are lit there as their
+/// panels in the detail area are, and the other way round; the list scrolls to one picked below.
+#[test]
+fn picked_devices_show_in_the_strip_and_the_detail_area_alike() {
+    let mut app = demo_app();
+    let mut settings = app.settings().clone();
+    settings.view.mixer_height = 440;
+    app.set_settings(&egui::Context::default(), settings);
+    let ids = ["utility", "eq", "delay", "compressor", "limiter", "reverb"];
+    if let Ok(session) = app.projects_mut().session_mut(None) {
+        let count = session.project().channels.iter().find(|c| c.name == "Bass").unwrap().devices.len();
+        for _ in 0..count {
+            session.execute("device.remove", &json!({ "track": "Bass", "device": 0 })).unwrap();
+        }
+        for (at, id) in ids.iter().enumerate() {
+            session.execute("device.add", &json!({ "track": "Bass", "id": id })).unwrap();
+            session
+                .execute("device.setCollapsed", &json!({ "track": "Bass", "device": at, "collapsed": true }))
+                .unwrap();
+        }
+    }
+    let mut harness = window(app);
+    let names: Vec<String> = {
+        let p = harness.state().session().unwrap().project();
+        let id = p.tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+        p.channel_of_track(id).unwrap().devices.iter().map(|d| d.name.clone()).collect()
+    };
+    let row = |h: &Harness<'static, App>, at: usize| {
+        h.query_by_label(&format!("Show {} on Bass", names[at])).map(|node| node.rect())
+    };
+    // The rows with an edge in the selection's color.
+    let edge = suhina_ui::kit::theme::default_color("selection").unwrap();
+    let lit = |h: &Harness<'static, App>| -> Vec<usize> {
+        let edges: Vec<egui::Rect> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.stroke.color == edge && rect.stroke.width > 0.0 => Some(rect.rect),
+                _ => None,
+            })
+            .collect();
+        let shown =
+            |at: usize| row(h, at).is_some_and(|r| edges.iter().any(|e| e.contains(r.center()) && e.height() < 24.0));
+        (0..names.len()).filter(|at| shown(*at)).collect()
+    };
+    let click = |h: &mut Harness<'static, App>, at: egui::Pos2, modifiers: Modifiers| {
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.hover_at(at);
+        h.run_steps(1);
+        h.drag_at(at);
+        h.run_steps(1);
+        h.drop_at(at);
+        h.run_steps(1);
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(3);
+    };
+    let at = |h: &Harness<'static, App>, i: usize| row(h, i).unwrap().center();
+    let first = at(&harness, 0);
+    click(&mut harness, first, Modifiers::NONE);
+    assert_eq!(lit(&harness), [0]);
+    let third = at(&harness, 2);
+    click(&mut harness, third, Modifiers::COMMAND);
+    assert_eq!(lit(&harness), [0, 2], "Ctrl adds one");
+    click(&mut harness, first, Modifiers::NONE);
+    click(&mut harness, third, Modifiers::SHIFT);
+    assert_eq!(lit(&harness), [0, 1, 2], "Shift takes the run");
+    // Below, the last panel, whose row the strip has no room for until it is picked.
+    assert!(row(&harness, 5).is_none(), "more devices than fit");
+    let panel = harness.get_by_label(&format!("Device {}", names[5])).rect().center();
+    click(&mut harness, panel, Modifiers::NONE);
+    assert_eq!(lit(&harness), [5]);
+}
+
+/// Several devices picked and dragged to another track's strip are picked there, moved or copied, so
+/// the next key acts on them; an undo takes the picks back with them, and a refused drag leaves
+/// them where they are.
+#[test]
+fn dragged_devices_stay_picked_on_the_track_they_land_on() {
+    for launcher in [true, false] {
+        let mut app = demo_app();
+        let mut settings = app.settings().clone();
+        settings.view.mixer_height = 560;
+        settings.view.arrangement_mixer_height = 560;
+        // A low fader, and below a higher window: every row of Bass shows, also where Suhina draws the
+        // title bar (Windows) and the views are that much lower.
+        settings.view.strip_fader = 100;
+        app.set_settings(&egui::Context::default(), settings);
+        if let Ok(session) = app.projects_mut().session_mut(None) {
+            for (track, ids) in
+                [("Bass", ["sampler", "eq", "delay", "limiter"].as_slice()), ("Vox", &["utility", "reverb"])]
+            {
+                let count = session.project().channels.iter().find(|c| c.name == track).unwrap().devices.len();
+                for _ in 0..count {
+                    session.execute("device.remove", &json!({ "track": track, "device": 0 })).unwrap();
+                }
+                for id in ids {
+                    session.execute("device.add", &json!({ "track": track, "id": id })).unwrap();
+                }
+            }
+            session.execute("track.add", &json!({ "kind": "audio", "name": "Wave" })).unwrap();
+        }
+        let mut harness = window(app);
+        harness.set_size(egui::vec2(SIZE.0, SIZE.1 + 200.0));
+        harness.run_steps(4);
+        if !launcher {
+            harness.get_by_label("Arrangement view").click();
+            harness.run_steps(4);
+            harness.key_press_modifiers(Modifiers::SHIFT, Key::M);
+            harness.run_steps(6);
+        }
+        // Its label counts the devices that do not fit.
+        assert!(harness.query_by_label("Inserts menu of Bass").is_some(), "every row shows: launcher {launcher}");
+        let chain = |h: &Harness<'static, App>, track: &str| -> Vec<String> {
+            let p = h.state().session().unwrap().project();
+            let id = p.tracks.iter().find(|t| t.name == track).unwrap().id;
+            p.channel_of_track(id).unwrap().devices.iter().map(|d| d.name.clone()).collect()
+        };
+        let bass = chain(&harness, "Bass");
+        let vox = chain(&harness, "Vox");
+        let click = |h: &mut Harness<'static, App>, device: &str, track: &str, modifiers: Modifiers| {
+            h.get_by_label(&format!("Show {device} on {track}")).click_modifiers(modifiers);
+            h.run_steps(4);
+        };
+        let drag = |h: &mut Harness<'static, App>, device: &str, to: &str, modifiers: Modifiers| {
+            let from = h.get_by_label(&format!("Show {device} on Bass")).rect().center();
+            let to = h.get_by_label(&format!("{to} channel strip")).rect().center();
+            h.event(egui::Event::ModifiersChanged(modifiers));
+            h.hover_at(from);
+            h.run_steps(2);
+            h.drag_at(from);
+            h.run_steps(2);
+            for step in 1..=4 {
+                h.hover_at(from + (to - from) * (step as f32 / 4.0));
+                h.run_steps(1);
+            }
+            h.event(egui::Event::ModifiersChanged(modifiers));
+            h.drop_at(to);
+            h.run_steps(4);
+            h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+            h.run_steps(4);
+        };
+        let delete = |h: &mut Harness<'static, App>| {
+            h.key_press(Key::Delete);
+            h.run_steps(4);
+        };
+        let undo = |h: &mut Harness<'static, App>| {
+            h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+            h.run_steps(4);
+        };
+        // The equalizer and the limiter, not the delay between them.
+        let picked = [bass[1].clone(), bass[3].clone()];
+        let landed = [vox.clone(), picked.to_vec()].concat();
+        for copy in [false, true] {
+            click(&mut harness, &picked[0], "Bass", Modifiers::NONE);
+            click(&mut harness, &picked[1], "Bass", Modifiers::COMMAND);
+            drag(&mut harness, &picked[0], "Vox", if copy { Modifiers::COMMAND } else { Modifiers::NONE });
+            assert_eq!(chain(&harness, "Vox"), landed, "launcher {launcher}, copy {copy}");
+            delete(&mut harness);
+            assert_eq!(chain(&harness, "Vox"), vox, "both are still picked: launcher {launcher}, copy {copy}");
+            undo(&mut harness);
+            undo(&mut harness);
+            assert_eq!((chain(&harness, "Bass"), chain(&harness, "Vox")), (bass.clone(), vox.clone()));
+        }
+        // Undone, the picks go back with the devices, and Delete takes those.
+        click(&mut harness, &picked[0], "Bass", Modifiers::NONE);
+        click(&mut harness, &picked[1], "Bass", Modifiers::COMMAND);
+        drag(&mut harness, &picked[0], "Vox", Modifiers::NONE);
+        undo(&mut harness);
+        delete(&mut harness);
+        assert_eq!(chain(&harness, "Vox"), vox, "launcher {launcher}");
+        assert_eq!(chain(&harness, "Bass"), [bass[0].clone(), bass[2].clone()], "launcher {launcher}");
+        undo(&mut harness);
+        // Refused: an instrument on an audio track. It stays picked where it is.
+        click(&mut harness, &bass[0], "Bass", Modifiers::NONE);
+        drag(&mut harness, &bass[0], "Wave", Modifiers::NONE);
+        assert_eq!((chain(&harness, "Bass"), chain(&harness, "Wave")), (bass.clone(), vec![]));
+        delete(&mut harness);
+        assert_eq!(chain(&harness, "Bass"), bass[1..], "launcher {launcher}");
+    }
+}
+
+/// With a track selected and its menu open, the arrows move through the menu's entries and Enter runs
+/// the one they are on; the track's volume behind it stays. Closed, they mix the track again.
+#[test]
+fn the_arrows_move_in_an_open_menu_and_not_the_volume_behind_it() {
+    use egui_kittest::kittest::NodeT;
+    let mut harness = window(demo_app());
+    harness.get_by_label("Arrangement view").click();
+    harness.run_steps(4);
+    harness.get_by_label("Track Drums").click();
+    harness.run_steps(4);
+    let volume = |h: &Harness<'static, App>| h.state().session().unwrap().project().channels[0].volume;
+    let tracks = |h: &Harness<'static, App>| h.state().session().unwrap().project().tracks.len();
+    let (level, count) = (volume(&harness), tracks(&harness));
+    harness.get_by_label("Track Drums").click_secondary();
+    harness.run_steps(4);
+    let on = |h: &Harness<'static, App>| {
+        h.query_by_label("Insert FX track").is_some_and(|entry| entry.accesskit_node().is_focused())
+    };
+    for _ in 0..80 {
+        if on(&harness) {
+            break;
+        }
+        harness.key_press(Key::ArrowDown);
+        harness.run_steps(3);
+    }
+    assert!(on(&harness), "the arrows reach the entry");
+    assert_eq!(volume(&harness), level, "and leave the volume");
+    harness.key_press(Key::Enter);
+    harness.run_steps(6);
+    assert_eq!(tracks(&harness), count + 1, "Enter runs it");
+    assert!(harness.query_by_label("Insert FX track").is_none(), "and the menu closed");
+    harness.get_by_label("Track Drums").click();
+    harness.run_steps(4);
+    harness.key_press(Key::ArrowDown);
+    harness.run_steps(4);
+    assert!(volume(&harness) < level, "closed, the arrows mix the track again");
 }

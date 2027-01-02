@@ -100,6 +100,8 @@ fn project(length: f64, two: bool, devices: Vec<Device>) -> Project {
             folder: false,
             crossfade_assign: Default::default(),
             frozen: false,
+            bus: false,
+            among_tracks: false,
             id: TrackId(1),
             name: "T".into(),
             color: None,

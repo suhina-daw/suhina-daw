@@ -451,3 +451,95 @@ fn a_group_panned_hard_left_renders_like_its_golden_file() {
     assert!(max_diff(&bus[..plain.len()], &plain) < 1e-6);
     assert!(bus[plain.len()..].iter().all(|s| s.abs() < 1e-7));
 }
+
+/// [`grouped`] with its group turned into a bus: tracks 1 and 2 stand on their own and play into
+/// it through their outputs.
+fn bussed(bus_devices: Vec<Device>, outside: bool) -> Project {
+    let mut project = grouped(bus_devices, outside);
+    for track in &mut project.tracks {
+        track.parent = None;
+        track.bus = track.id == TrackId(3);
+    }
+    project.channels[2].role = ChannelRole::Submix;
+    project
+}
+
+#[test]
+fn a_bus_plays_what_a_group_with_the_same_tracks_plays() {
+    let devices = || vec![device("utility", &[("gain", -6.0206)]), device("limiter", &[])];
+    let shaped = |mut project: Project| {
+        project.channels[0].volume = 0.7;
+        project.channels[2].volume = 0.5;
+        project.channels[2].pan = -0.4;
+        render_offline(&project, SR, 512, suhina_device_registry::factory()).unwrap()
+    };
+    assert_eq!(shaped(bussed(devices(), true)), shaped(grouped(devices(), true)));
+}
+
+#[test]
+fn a_bus_into_a_bus_into_a_group_plays_what_three_nested_groups_play() {
+    let groups = nested([half(), half(), half()]);
+    let mut buses = groups.clone();
+    for track in &mut buses.tracks {
+        track.bus = matches!(track.id.0, 10 | 11);
+        // Only track 3 is inside the group; the inner two and their tracks play into it by output.
+        if track.id != TrackId(3) {
+            track.parent = None;
+        }
+    }
+    assert_eq!(buses.validate(), Ok(()));
+    let render = |project: &Project| render_offline(project, SR, 512, suhina_device_registry::factory()).unwrap();
+    let out = render(&buses);
+    assert_eq!(out, render(&groups));
+    assert_scaled(&out, &one_track(), 0.125 + 0.25 + 0.5 + 1.0, "through both buses and the group");
+}
+
+#[test]
+fn a_track_that_plays_and_sends_into_a_bus_is_summed_once_per_path() {
+    let one = render_offline(&one_through_a_bus(0.0), SR, 512, suhina_device_registry::factory()).unwrap();
+    let both = render_offline(&one_through_a_bus(1.0), SR, 512, suhina_device_registry::factory()).unwrap();
+    let expected: Vec<f32> = one.iter().map(|s| s * 2.0).collect();
+    let end = one.len().min(both.len());
+    assert!(max_diff(&both[..end], &expected[..end]) < 1e-5, "{}", max_diff(&both[..end], &expected[..end]));
+}
+
+/// Track 1 alone through the bus, by its output and by a send at `level`.
+fn one_through_a_bus(level: f64) -> Project {
+    let mut project = bussed(vec![device("utility", &[])], false);
+    project.channels[1].mute = true;
+    project.channels[0].sends = vec![Send { target: ChannelId(3), level, pre_fader: false }];
+    project
+}
+
+#[test]
+fn a_lookahead_device_on_a_bus_keeps_the_other_tracks_in_time() {
+    let start =
+        |project: &Project| first_sound(&render_offline(project, SR, 512, suhina_device_registry::factory()).unwrap());
+    let reference = start(&bussed(vec![], true));
+    let project = bussed(vec![device("limiter", &[])], true);
+    let latency = Renderer::new(&project, SR, suhina_device_registry::factory()).unwrap().latency() as usize;
+    assert!(latency > 0);
+    for alone in [0usize, 1, 3] {
+        let mut one = project.clone();
+        for (i, channel) in one.channels.iter_mut().enumerate().filter(|(i, _)| *i != 2) {
+            channel.mute = i != alone;
+        }
+        assert_eq!(start(&one), reference + latency, "track index {alone}");
+    }
+}
+
+#[test]
+fn solo_and_mute_follow_a_bus_both_ways() {
+    let render = |change: &dyn Fn(&mut Project)| {
+        let mut project = bussed(vec![device("utility", &[])], true);
+        change(&mut project);
+        peak(&render_offline(&project, SR, 512, suhina_device_registry::factory()).unwrap())
+    };
+    let all = render(&|_| ());
+    // Three tracks play the same note, so what is heard is a number of thirds.
+    let thirds = |level: f32| (level / all * 3.0 * 100.0).round() / 100.0;
+    assert_eq!(thirds(render(&|p| p.channels[0].solo = true)), 1.0, "a soloed track is heard through its bus");
+    assert_eq!(thirds(render(&|p| p.channels[2].solo = true)), 2.0, "a soloed bus keeps what plays into it");
+    assert_eq!(thirds(render(&|p| p.channels[3].solo = true)), 1.0, "the bus is silent beside a soloed track");
+    assert_eq!(thirds(render(&|p| p.channels[2].mute = true)), 1.0, "a muted bus silences what plays into it");
+}

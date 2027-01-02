@@ -24,7 +24,9 @@ change. An action is one of:
 
 Keys go to the actions, not to moving between buttons: Tab and the arrow keys never move the
 keyboard focus from widget to widget (a button holding it would also make every shortcut wait).
-Only a text field keeps the keys while it is being typed in.
+Only a text field keeps the keys while it is being typed in. While a menu or a list is open, the
+arrows move through its entries and Enter runs the one they are on; actions on those keys, or on
+Home, End or a page key, wait until it is closed.
 
 ## Changing keys
 
@@ -112,6 +114,7 @@ Arrangement or the Launcher (the clip and slot keys below, the Arrangement's too
 | Arm the selected tracks for recording, or disarm them when all are armed (`selection.arm`): arming disarms the other tracks, as a click on an arm button does, so select a MIDI and an audio track to arm both; with no track selected, the selected clip's track ([recording](spec/recording.md)) | none; give it one in Settings › Keys |
 | Switch between Launcher and Arrangement (`view.toggle`) | Tab |
 | Show or hide the detail area (`view.detail`) | Shift+Tab |
+| Show or hide the mixer of the view on show (`view.mixer`; [spec](spec/arrangement-mixer.md)) | Shift+M |
 | Hide the clip editor, or show it again (`view.editor`; [spec](spec/ui-clip-editor.md) › Least height and closing). Escape in the piano roll keeps clearing the note selection | Ctrl+Shift+E |
 | Let go of the drag under way in the Arrangement without doing what its release would ([spec](spec/arrangement-editing.md#one-drag-at-a-time)); not a rebindable shortcut | Escape |
 | Pull the clip editor (or the track's devices) to the top of the Arrangement, or let it go again ([spec](spec/ui-clip-editor.md) › Pulled to the top); not a rebindable shortcut | Escape twice |
@@ -170,6 +173,8 @@ Arrangement or the Launcher (the clip and slot keys below, the Arrangement's too
 | Group the selected tracks (`selection.group`); with devices picked in a strip's list or the chain, put them into a device group ([spec](spec/device-groups.md)) | Ctrl+G |
 | Take the picked device group of one branch apart (`selection.ungroup`) | Ctrl+Shift+G |
 | In the Launcher view, with a clip slot selected: launch it (`selection.launch`); select the slot above, below, in the track to the left or right (`selection.up`, `.down`, `.left`, `.right`; [spec](spec/ui-session-view.md) › Launching and selecting) | Enter; Up, Down, Left, Right |
+| With a track picked and nothing picked on it since: its volume 1 dB up or down, with Shift 0.1 dB, and its pan (`selection.up`, `.down`, `.upFine`, `.downFine`, `.left`, `.right`; [spec](spec/arrangement-editing.md#the-arrow-keys-on-a-track)) | Up, Down; Shift+Up, Shift+Down; Left, Right |
+| Select the track before or after the selected one (`selection.previousTrack`, `selection.nextTrack`) | Ctrl+Up; Ctrl+Down |
 | Quantise the piano roll's selected notes, the notes that start in its time selection, or all its notes, with the settings Quantise in the note tools' Transform tab keeps (`pianoRoll.quantize`, [spec](spec/ui-clip-editor.md) › Quantise) | Ctrl+U |
 | Open or close the shown track's plug-in editor — the device the chain panel selects, else the track's first running plug-in (`view.plugin`; [spec](spec/ui-clip-editor.md) › The device chain) | P |
 | Add an arrangement marker at the playhead, or at the play start marker while stopped (`marker.addAtPlayhead`; [spec](spec/arrangement-editing.md#markers)) | M |

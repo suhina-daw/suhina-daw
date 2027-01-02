@@ -2448,3 +2448,90 @@ fn parsed_sheet_shares_valid_sheets_across_threads_and_rejects_broken_syntax() {
     assert!(cache.get_or_parse("button { content: \"open\n }").is_none());
     assert!(native::parsed_sheet("button { content: \"open\n }").is_none());
 }
+
+/// [`full_window`] with the Arrangement view's mixer: `wanted` points of content, 70 at the least,
+/// with 160 left for the view.
+fn mixer_window(height: f32, wanted: f32) -> WindowInput {
+    let mut input = full_window(Vec2::new(1000.0, height));
+    input.set(Region::Mixer, [None, Some(wanted)]);
+    input.mixer_room = Some((70.0, 160.0));
+    input
+}
+/// Under the view and over the detail area, beside the browser, with its splitter's 6 points; as
+/// wide as the view with the detail area below the browser too, or beside the view.
+#[test]
+fn the_mixer_lies_between_the_view_and_the_detail_area() {
+    prepare("", 1000.0);
+    for detail in [DetailPlace::Below, DetailPlace::FullWidth, DetailPlace::Beside] {
+        let mut input = WindowInput { detail, ..mixer_window(800.0, 180.0) };
+        if detail == DetailPlace::Beside {
+            input.set(Region::Detail, [Some(300.0), None]);
+        }
+        let laid = window(&input).unwrap();
+        let (main, mixer) = (laid.rect(Region::Main).unwrap(), laid.rect(Region::Mixer).unwrap());
+        let area = laid.rect(Region::Detail).unwrap();
+        assert_eq!((mixer.height(), mixer.top() - main.bottom()), (180.0, 6.0), "{detail:?}");
+        assert_eq!((mixer.left(), mixer.right()), (main.left(), main.right()), "{detail:?}");
+        if detail == DetailPlace::Beside {
+            assert_eq!((area.top(), area.bottom()), (main.top(), mixer.bottom()));
+        } else {
+            assert_eq!((area.top() - mixer.bottom(), area.height()), (6.0, 200.0), "{detail:?}");
+        }
+        assert!(laid.mixer_follows && !laid.mixer_left_out, "{detail:?}");
+    }
+    skin::configure(&skin::Skin::default());
+}
+/// With less room the mixer is lower, then not there at all; the detail area keeps its height and
+/// the view its least one while the mixer is there. A theme's template from before the mixer has
+/// it along the bottom of the view, by the same limits.
+#[test]
+fn the_mixer_gives_way_to_the_view_and_the_detail_area() {
+    let old = "window { grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto auto auto; \
+               grid-template-areas: 'menu menu menu menu' 'tabs tabs tabs tabs' 'toolbar toolbar toolbar toolbar' \
+               'top top top top' 'notice notice notice notice' 'left main side right' 'left detail detail right' \
+               'bottom bottom bottom bottom' 'status status status status'; }";
+    for css in ["", old] {
+        prepare(css, 1000.0);
+        let (mut lower, mut gone) = (false, false);
+        for height in (400..=800).rev().step_by(10) {
+            let laid = window(&mixer_window(height as f32, 180.0)).unwrap();
+            let main = laid.rect(Region::Main).unwrap();
+            assert_eq!(laid.rect(Region::Detail).unwrap().height(), 200.0, "{height}: {css}");
+            let Some(mixer) = laid.rect(Region::Mixer) else {
+                gone = true;
+                assert!(laid.mixer_left_out, "{height}: {css}");
+                continue;
+            };
+            assert!(!gone, "gone, it stays away in a lower window ({height}): {css}");
+            assert_eq!(mixer.top() - main.bottom(), 6.0, "{height}: {css}");
+            assert!(mixer.height() >= 70.0 && main.height() >= 160.0, "{height}: {mixer:?} {main:?} {css}");
+            if mixer.height() < 180.0 {
+                lower = true;
+                assert_eq!(main.height(), 160.0, "it gives no more than the view needs ({height}): {css}");
+            }
+            assert!(laid.mixer_follows, "{css}");
+        }
+        assert!(lower && gone, "lower: {lower}, gone: {gone}: {css}");
+    }
+    skin::configure(&skin::Skin::default());
+}
+/// `display: none` hides it, under an older template too, and a height of the sheet's own takes its
+/// splitter away.
+#[test]
+fn a_theme_hides_or_sizes_the_mixer() {
+    let old = "window { grid-template-areas: 'menu menu menu menu' 'tabs tabs tabs tabs' \
+               'toolbar toolbar toolbar toolbar' 'top top top top' 'notice notice notice notice' \
+               'left main side right' 'left detail detail right' 'bottom bottom bottom bottom' \
+               'status status status status'; }";
+    for css in ["#panel-mixer { display: none; }".to_owned(), format!("{old} #panel-mixer {{ display: none; }}")] {
+        prepare(&css, 1000.0);
+        let laid = window(&mixer_window(800.0, 180.0)).unwrap();
+        assert_eq!(laid.rect(Region::Mixer), None, "{css}");
+        assert!(!laid.mixer_left_out, "hidden, not without room: {css}");
+    }
+    prepare("#panel-mixer { height: 120px; }", 1000.0);
+    let laid = window(&mixer_window(800.0, 180.0)).unwrap();
+    assert_eq!(laid.rect(Region::Mixer).map(|rect| rect.height()), Some(120.0));
+    assert!(!laid.mixer_follows);
+    skin::configure(&skin::Skin::default());
+}

@@ -12,6 +12,7 @@ use suhina_device_api::{DeviceInfo, ParamKind, Role, Unit};
 use suhina_engine::param_id;
 use suhina_model::{AutomationLane, AutomationPoint, Device, DeviceKind, DeviceParam, Project};
 
+use crate::clipboards::Folds;
 use crate::commands::{Args, device_channel, device_channel_read, track_or_main_id, with_override};
 use crate::device_groups::{device_path, path_value};
 use crate::{CommandError, ParamEdit, Session};
@@ -1993,6 +1994,7 @@ pub(crate) fn copy(session: &mut Session, params: &Value) -> Result<Value, Comma
     paths.reverse();
     let copied: Vec<Device> = paths.iter().filter_map(|p| device_at(&channel.devices, p).cloned()).collect();
     let names: Vec<String> = copied.iter().map(|d| d.name.clone()).collect();
+    session.clipboards.device_folds = copied.iter().map(|d| folds_of(&session.project, d)).collect();
     session.clipboards.devices = copied;
     Ok(json!({ "copied": names }))
 }
@@ -2003,12 +2005,31 @@ pub(crate) fn copy(session: &mut Session, params: &Value) -> Result<Value, Comma
 /// The chain's rules hold for the result (one instrument, MIDI effects first); a copy that would
 /// break them is refused (#803).
 pub(crate) fn duplicate_many(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let mut paths = device_list(&device_channel_read(session, params)?.devices, params)?;
+    paths.reverse();
+    let last = paths.last().ok_or("devices must name at least one device")?;
+    let (&index, parent) = last.split_last().ok_or("a device path is empty")?;
+    // The copies go in one place, so the picks must share it: a copy of a top-level device does
+    // not belong inside a group's branch.
+    if paths.iter().any(|p| p.split_last().is_none_or(|(_, other)| other != parent)) {
+        return Err("the devices must be in the same chain or branch".into());
+    }
+    put_copies(session, params, &paths, parent, index + 1)
+}
+
+/// Puts copies of the devices at `paths`, in that order, at `at` in the list `parent` of the same
+/// track. A running plug-in's copy starts with its state as it is now.
+fn put_copies(
+    session: &mut Session,
+    params: &Value,
+    paths: &[Vec<usize>],
+    parent: &[usize],
+    at: usize,
+) -> Result<Value, CommandError> {
     let track = track_or_main_id(&session.project, params)?;
     let (heard, _) = session.heard();
     let heard_devices = heard.channel_of_track(track).map(|c| c.devices.clone());
     let own = device_channel_read(session, params)?.devices.clone();
-    let mut paths = device_list(&own, params)?;
-    paths.reverse();
     let copies: Vec<Device> = paths
         .iter()
         .map(|p| {
@@ -2020,28 +2041,61 @@ pub(crate) fn duplicate_many(session: &mut Session, params: &Value) -> Result<Va
                 .ok_or_else(|| CommandError::from("a device is missing"))
         })
         .collect::<Result<_, _>>()?;
-    let last = paths.last().ok_or("devices must name at least one device")?;
-    let (&index, parent) = last.split_last().ok_or("a device path is empty")?;
-    // The copies go in one place, so the picks must share it: a copy of a top-level device does
-    // not belong inside a group's branch.
-    if paths.iter().any(|p| p.split_last().is_none_or(|(_, other)| other != parent)) {
-        return Err("the devices must be in the same chain or branch".into());
-    }
     let count = copies.len();
+    let folds: Vec<Folds> =
+        paths.iter().filter_map(|p| device_at(&own, p)).map(|d| folds_of(&session.project, d)).collect();
+    let channel = device_channel_read(session, params)?.id;
+    let places: Vec<Vec<usize>> = (at..at + count).map(|i| [parent, &[i]].concat()).collect();
     crate::device_groups::edit_chain(session, params, |devices| {
         let list = crate::device_groups::container_mut(devices, parent).ok_or("the device is missing")?;
-        for (offset, copy) in copies.into_iter().enumerate() {
-            list.insert(index + 1 + offset, copy);
+        if at > list.len() {
+            return Err("to is past the end of the track's chain".into());
         }
-        let made: Vec<Value> = (index + 1..index + 1 + count)
-            .map(|i| {
-                let mut path = parent.to_vec();
-                path.push(i);
-                path_value(&path)
-            })
-            .collect();
-        Ok(json!({ "devices": made }))
-    })
+        list.splice(at..at, copies);
+        Ok(())
+    })?;
+    fold_copies(&mut session.project, channel, &places, &folds)?;
+    Ok(json!({ "devices": places.iter().map(|path| path_value(path)).collect::<Vec<_>>() }))
+}
+
+/// Whether `device` is an instrument, and whether it is a MIDI effect: the two that only go on a
+/// track that plays notes. A group is what its branches start with (`kind_of`); a single device is
+/// its own role, or a plug-in's in the catalog.
+fn needs_notes(session: &Session, device: &Device) -> (bool, bool) {
+    let grouped = crate::device_groups::kind_of(session, device);
+    let role = chain_role(device);
+    let instrument = grouped == crate::device_groups::Kind::Instrument
+        || match role {
+            Some(role) => role == Role::Instrument,
+            None => session
+                .plugins
+                .env()
+                .and_then(|env| crate::device_plugin(&env.catalog, device))
+                .is_some_and(|(found, _)| crate::is_instrument(found.plugin)),
+        };
+    let midi_effect =
+        !instrument && (grouped == crate::device_groups::Kind::MidiEffect || role == Some(Role::MidiEffect));
+    (instrument, midi_effect)
+}
+
+impl Session {
+    /// The devices of `from` that go when its whole chain is taken to `to`, by their places in it:
+    /// all but a clip host, which belongs to the track's clips, and, when `to` plays no notes, but
+    /// the instrument and the MIDI effects too.
+    pub fn chain_that_goes(&self, from: suhina_model::TrackId, to: suhina_model::TrackId) -> Vec<usize> {
+        let notes = self.project.track(to).is_some_and(|t| t.content.notes);
+        let devices = self.project.channel_of_track(from).map_or(&[][..], |c| &c.devices);
+        let goes = |d: &Device| !d.clip_host && (notes || needs_notes(self, d) == (false, false));
+        devices.iter().enumerate().filter(|(_, d)| goes(d)).map(|(at, _)| at).collect()
+    }
+
+    /// The effects of `track`'s chain, by their places in it: what a copy of the whole chain along
+    /// itself takes, as a track holds one instrument, with its MIDI effects before it.
+    pub fn chain_effects(&self, track: suhina_model::TrackId) -> Vec<usize> {
+        let devices = self.project.channel_of_track(track).map_or(&[][..], |c| &c.devices);
+        let effect = |d: &Device| !d.clip_host && needs_notes(self, d) == (false, false);
+        devices.iter().enumerate().filter(|(_, d)| effect(d)).map(|(at, _)| at).collect()
+    }
 }
 
 /// `device.moveToTrack {track, device, to_track, copy?}`: a device (a group with everything in
@@ -2050,6 +2104,21 @@ pub(crate) fn duplicate_many(session: &mut Session, params: &Value) -> Result<Va
 /// effects that lead the chain (on a track that plays notes), an effect at the end. A running
 /// plug-in's state goes with it as it is now.
 pub(crate) fn move_to_track(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let Landed { track, at, copied, replaced } = land(session, params)?;
+    Ok(json!({ "track": track.0, "device": at, "copied": copied, "replaced": replaced.map(|(_, name)| name) }))
+}
+
+/// Where a device came to on another track.
+struct Landed {
+    track: suhina_model::TrackId,
+    at: usize,
+    copied: bool,
+    /// The instrument it took the place of: where that was in the chain, and its name.
+    replaced: Option<(usize, String)>,
+}
+
+/// Takes the device of [`move_to_track`]'s `params` to its other track.
+fn land(session: &mut Session, params: &Value) -> Result<Landed, CommandError> {
     let from = track_or_main_id(&session.project, params)?;
     let to = crate::commands::track_or_main_at(&session.project, params, "toTrack")?;
     if from == to {
@@ -2073,20 +2142,7 @@ pub(crate) fn move_to_track(session: &mut Session, params: &Value) -> Result<Val
         .or_else(|| device_at(devices, &path))
         .cloned()
         .ok_or("the device is missing")?;
-    // A group is what its branches start with (`kind_of`); a single device is its own role, or a
-    // plug-in's in the catalog.
-    let grouped = crate::device_groups::kind_of(session, &device);
-    let instrument = grouped == crate::device_groups::Kind::Instrument
-        || match chain_role(&device) {
-            Some(role) => role == Role::Instrument,
-            None => session
-                .plugins
-                .env()
-                .and_then(|env| crate::device_plugin(&env.catalog, &device))
-                .is_some_and(|(found, _)| crate::is_instrument(found.plugin)),
-        };
-    let midi_effect = !instrument
-        && (grouped == crate::device_groups::Kind::MidiEffect || chain_role(&device) == Some(Role::MidiEffect));
+    let (instrument, midi_effect) = needs_notes(session, &device);
     let plays_notes = session.project.track(to).is_some_and(|t| t.content.notes);
     if (instrument || midi_effect) && !plays_notes {
         let what = if instrument { "an instrument" } else { "a MIDI effect" };
@@ -2104,6 +2160,7 @@ pub(crate) fn move_to_track(session: &mut Session, params: &Value) -> Result<Val
         return Err(format!("a track holds at most {MAX_DEVICES} devices").into());
     }
     let position = if instrument || midi_effect { midi_prefix(chain) } else { chain.len() };
+    let folds = folds_of(&session.project, &device);
     if copy {
         device.forget_ids();
     } else {
@@ -2125,7 +2182,88 @@ pub(crate) fn move_to_track(session: &mut Session, params: &Value) -> Result<Val
         .devices;
     let position = take_out(chain, replaced.as_ref(), position);
     chain.insert(position, device);
-    Ok(json!({ "track": to.0, "device": position, "copied": copy, "replaced": replaced.map(|(_, name)| name) }))
+    if copy {
+        fold_copies(&mut session.project, target, &[vec![position]], &[folds])?;
+    }
+    Ok(Landed { track: to, at: position, copied: copy, replaced })
+}
+
+/// `device.moveMany {track, devices, toTrack?, copy?, to?}`: several devices dragged together, in
+/// their order, as one undo step: to another track, each as `device.moveToTrack` takes it, or
+/// before the position `to` on their own, moved there or with `copy` copied.
+pub(crate) fn move_many(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let args = Args::new(params);
+    let mut paths = device_list(&device_channel_read(session, params)?.devices, params)?;
+    paths.reverse();
+    let to = args.value("to").filter(|v| !v.is_null());
+    let copy = args.value("copy").cloned().unwrap_or(Value::Bool(false));
+    let copies = copy.as_bool().ok_or("copy must be true or false")?;
+    let Some(to_track) = args.value("toTrack").filter(|v| !v.is_null()) else {
+        let to = to.and_then(Value::as_u64).ok_or("give toTrack, or to as a position on the track")? as usize;
+        let mut indexes = Vec::with_capacity(paths.len());
+        for path in &paths {
+            let [index] = path.as_slice() else {
+                return Err("only devices on the track itself move along its chain together".into());
+            };
+            indexes.push(*index);
+        }
+        if copies {
+            return put_copies(session, params, &paths, &[], to);
+        }
+        return crate::device_groups::edit_chain(session, params, |devices| {
+            if to > devices.len() {
+                return Err("to is past the end of the track's chain".into());
+            }
+            let first = to - indexes.iter().filter(|index| **index < to).count();
+            let mut moved = Vec::with_capacity(indexes.len());
+            for index in indexes.iter().rev() {
+                moved.push(devices.remove(*index));
+            }
+            let count = moved.len();
+            devices.splice(first..first, moved.into_iter().rev());
+            Ok(json!({ "devices": (first..first + count).collect::<Vec<_>>() }))
+        });
+    };
+    if to.is_some() {
+        return Err("give toTrack or to, not both".into());
+    }
+    let track = args.value("track").cloned().unwrap_or_default();
+    let to = crate::commands::track_or_main_at(&session.project, params, "toTrack")?;
+    let there = session.project.channel_of_track(to).map_or(0, |c| c.devices.len());
+    let had_instrument = instrument_in(session, &json!({ "track": to_track }))?.is_some();
+    let mut replaced = Value::Null;
+    let mut landed: Vec<usize> = Vec::with_capacity(paths.len());
+    for (done, path) in paths.iter().enumerate() {
+        // What has left the lists before this one moved it up.
+        let mut now = path.clone();
+        for gone in paths.iter().take(if copies { 0 } else { done }) {
+            if let Some((index, parent)) = gone.split_last()
+                && path.starts_with(parent)
+                && path.get(parent.len()).is_some_and(|step| step > index)
+                && let Some(step) = now.get_mut(parent.len())
+            {
+                *step -= 1;
+            }
+        }
+        let one = json!({ "track": track, "device": path_value(&now), "toTrack": to_track, "copy": copies });
+        let out = land(session, &one)?;
+        // Those before it moved with the instrument it replaced, and with its own place.
+        if let Some((gone, name)) = out.replaced {
+            landed.iter_mut().filter(|at| **at > gone).for_each(|at| *at -= 1);
+            replaced = Value::from(name);
+        }
+        landed.iter_mut().filter(|at| **at >= out.at).for_each(|at| *at += 1);
+        landed.push(out.at);
+    }
+    landed.sort_unstable();
+    // One instrument may take the place of the track's own; a second would throw away the first.
+    let left = there + paths.len() - usize::from(had_instrument && !replaced.is_null());
+    if session.project.channel_of_track(to).map_or(0, |c| c.devices.len()) != left {
+        return Err("a track holds one instrument; move them to tracks of their own".into());
+    }
+    Ok(json!({
+        "track": to.0, "count": paths.len(), "devices": landed, "copied": copies, "replaced": replaced,
+    }))
 }
 
 /// `device.paste {track, position?}`: puts the copied devices into a track's chain at
@@ -2136,6 +2274,7 @@ pub(crate) fn paste(session: &mut Session, params: &Value) -> Result<Value, Comm
     }
     let copied = session.clipboards.devices.clone();
     let count = copied.len();
+    let mut places = Vec::with_capacity(count);
     let pasted = crate::device_groups::edit_chain(session, params, |devices| {
         let (parent, position) = crate::device_groups::position_path(devices, params, "position")?
             .unwrap_or_else(|| (Vec::new(), devices.len()));
@@ -2148,11 +2287,15 @@ pub(crate) fn paste(session: &mut Session, params: &Value) -> Result<Value, Comm
             .map(|i| {
                 let mut path = parent.clone();
                 path.push(i);
-                path_value(&path)
+                places.push(path);
+                path_value(places.last().map_or(&[], Vec::as_slice))
             })
             .collect();
         Ok(json!({ "devices": pasted }))
     })?;
+    let channel = device_channel_read(session, params)?.id;
+    let folds = session.clipboards.device_folds.clone();
+    fold_copies(&mut session.project, channel, &places, &folds)?;
     // The files the person chose for these devices where they were copied from run here too,
     // from the sync after this edit.
     let chosen = session.clipboards.chosen_files.clone();
@@ -2316,6 +2459,43 @@ pub(crate) fn rename(session: &mut Session, params: &Value) -> Result<Value, Com
     Ok(json!({ "device": path_value(&path), "name": name }))
 }
 
+/// Which of `device` and the devices in it `project` shows folded to a strip.
+pub(crate) fn folds_of(project: &suhina_model::Project, device: &Device) -> Folds {
+    let folded = |d: &Device| d.id.is_some() && project.collapsed_devices.contains(&d.id);
+    suhina_model::walk_devices(std::slice::from_ref(device)).into_iter().map(|(_, d)| folded(d)).collect()
+}
+
+/// Folds the copies as what they are copies of was: the devices at `places` (paths) on `channel`, each
+/// by the [`Folds`] in the same place of `folds`. Gives the copies their ids first.
+pub(crate) fn fold_copies(
+    project: &mut suhina_model::Project,
+    channel: suhina_model::ChannelId,
+    places: &[Vec<usize>],
+    folds: &[Folds],
+) -> Result<(), CommandError> {
+    if !folds.iter().flatten().any(|folded| *folded) {
+        return Ok(());
+    }
+    project.assign_ids()?;
+    let devices = project.channel(channel).map_or(&[][..], |c| &c.devices);
+    let mut ids = Vec::new();
+    for (place, folds) in places.iter().zip(folds) {
+        let Some(copy) = device_at(devices, place) else { continue };
+        let copies = suhina_model::walk_devices(std::slice::from_ref(copy));
+        ids.extend(copies.iter().zip(folds).filter(|(_, folded)| **folded).map(|((_, d), _)| d.id));
+    }
+    fold(project, ids);
+    Ok(())
+}
+
+/// Adds `ids` to the project's folded devices.
+pub(crate) fn fold(project: &mut suhina_model::Project, ids: Vec<suhina_model::DeviceId>) {
+    let folded = &mut project.collapsed_devices;
+    folded.extend(ids);
+    folded.sort_unstable_by_key(|d| d.0);
+    folded.dedup();
+}
+
 /// `device.setCollapsed {track, device, collapsed}`: folds a device to a thin strip in its chain,
 /// or opens it again (#1082). Only how the chain looks: the project's `collapsed_devices`, saved
 /// with it and one undo step, the device itself and what it plays left as they are.
@@ -2327,11 +2507,9 @@ pub(crate) fn set_collapsed(session: &mut Session, params: &Value) -> Result<Val
         let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
         (device.id, path)
     };
-    let folded = &mut session.project.collapsed_devices;
-    folded.retain(|d| *d != id);
+    session.project.collapsed_devices.retain(|d| *d != id);
     if collapsed {
-        folded.push(id);
-        folded.sort_unstable_by_key(|d| d.0);
+        fold(&mut session.project, vec![id]);
     }
     Ok(json!({ "device": path_value(&path), "collapsed": collapsed }))
 }

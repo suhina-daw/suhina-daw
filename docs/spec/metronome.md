@@ -77,7 +77,9 @@ the state of the earlier settings already accepted by the engine.
 
 `transport.setMetronome {db}`, at most +6 dB, -6 dB at first. The metronome button, in the
 control bar and in the main strip, is held and dragged for it
-([Session view](ui-session-view.md)). The level applies wherever the click plays.
+([Session view](ui-session-view.md)); a drag starts from the level it has. The window keeps the
+level in its settings (`metronome_level`): it is the same in every project and the next time
+Suhina starts. The level applies wherever the click plays.
 
 ## Where the click plays
 

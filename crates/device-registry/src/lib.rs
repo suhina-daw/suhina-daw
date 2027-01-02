@@ -227,7 +227,6 @@ pub const ENTRIES: [Entry; 28] = [
             &[
                 ("background-dark", include_bytes!("../../../devices/nam-amp-modeler/panel/background-dark.jpg")),
                 ("background-light", include_bytes!("../../../devices/nam-amp-modeler/panel/background-light.jpg")),
-                ("knob", include_bytes!("../../../devices/nam-amp-modeler/panel/knob.png")),
             ],
         ),
         file: Some(FileKind {
@@ -248,7 +247,6 @@ pub const ENTRIES: [Entry; 28] = [
             &[
                 ("background-dark", include_bytes!("../../../devices/nam-cab-loader/panel/background-dark.jpg")),
                 ("background-light", include_bytes!("../../../devices/nam-cab-loader/panel/background-light.jpg")),
-                ("knob", include_bytes!("../../../devices/nam-cab-loader/panel/knob.png")),
             ],
         ),
         file: Some(FileKind {
