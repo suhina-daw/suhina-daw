@@ -137,6 +137,7 @@ fn harness(
     app.effects_when_still(true);
     let mut builder = Harness::builder()
         .allow_missing_glyphs()
+        .with_context_setup(theme::install)
         .with_size((width, SIZE.1))
         .with_pixels_per_point(scale)
         .with_step_dt(STEP)
@@ -146,7 +147,7 @@ fn harness(
     }
     let initial = subject.clone();
     let mut initialized = false;
-    let harness = builder.build_ui_state(
+    builder.build_ui_state(
         move |ui, app: &mut App| {
             if !initialized {
                 initialized = true;
@@ -158,10 +159,7 @@ fn harness(
             finish_frame(ui.ctx());
         },
         app,
-    );
-    let ctx = harness.ctx.clone();
-    theme::install(&ctx);
-    harness
+    )
 }
 
 fn choose_app(app: &mut App, ctx: &egui::Context, subject: &Subject) {

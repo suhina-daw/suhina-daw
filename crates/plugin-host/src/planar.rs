@@ -111,29 +111,45 @@ impl Planar {
     }
 }
 
+/// Only changes made in a plug-in's own editor go back to the session as edits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParamSource {
+    Host,
+    Editor,
+}
+
+struct PendingParam {
+    id: u32,
+    value: f64,
+    source: ParamSource,
+}
+
 /// Parameter values waiting for an instance's next block: parameter id and value (CLAP's plain
 /// value, VST3's normalized one), in the order they were set. The main thread pushes; the audio
 /// thread takes with [`ParamQueue::take`], which never waits for the lock and never allocates.
 /// Cloning gives another handle on the same queue.
 #[derive(Clone, Default)]
-pub(crate) struct ParamQueue(Arc<Mutex<Vec<(u32, f64)>>>);
+pub(crate) struct ParamQueue(Arc<Mutex<Vec<PendingParam>>>);
 
 impl ParamQueue {
-    /// Adds a value for the next block. Main thread only: it waits for the lock.
-    pub(crate) fn push(&self, id: u32, value: f64) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).push((id, value));
-    }
-
     /// Sets the value `id` gets with the next block, in place of any still waiting for it.
-    pub(crate) fn replace(&self, id: u32, value: f64) {
-        let mut queue = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        queue.retain(|(other, _)| *other != id);
-        queue.push((id, value));
+    pub(crate) fn replace(&self, id: u32, value: f64, source: ParamSource) {
+        self.replace_with(id, value, source, || {});
     }
 
-    /// Adds several values for the next block, in order. Main thread only.
+    /// Main thread only. Retire a superseded report while the audio thread cannot take
+    /// another edit from this queue. A later edit can then be reported as usual.
+    pub(crate) fn replace_with(&self, id: u32, value: f64, source: ParamSource, retire: impl FnOnce()) {
+        let mut queue = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        queue.retain(|param| param.id != id);
+        queue.push(PendingParam { id, value, source });
+        retire();
+    }
+
+    /// Adds several values set by the host for the next block, in order. Main thread only.
     pub(crate) fn extend(&self, values: impl IntoIterator<Item = (u32, f64)>) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).extend(values);
+        let mut queue = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        queue.extend(values.into_iter().map(|(id, value)| PendingParam { id, value, source: ParamSource::Host }));
     }
 
     /// Drops the values still waiting. Main thread only: it waits for the lock.
@@ -149,11 +165,11 @@ impl ParamQueue {
     /// Gives `each` the oldest values waiting, at most `limit` of them, in the order they were
     /// pushed, and leaves the rest for the next block. Real-time safe: when the main thread holds
     /// the lock it takes nothing and the values wait, and it neither allocates nor frees.
-    pub(crate) fn take(&self, limit: usize, mut each: impl FnMut(u32, f64)) {
+    pub(crate) fn take(&self, limit: usize, mut each: impl FnMut(u32, f64, ParamSource)) {
         let Ok(mut queue) = self.0.try_lock() else { return };
         let room = queue.len().min(limit);
-        for (id, value) in queue.drain(..room) {
-            each(id, value);
+        for param in queue.drain(..room) {
+            each(param.id, param.value, param.source);
         }
     }
 }
@@ -210,17 +226,15 @@ mod tests {
     #[test]
     fn values_come_out_in_order_and_past_the_limit_wait_for_the_next_block() {
         let queue = ParamQueue::default();
-        queue.push(3, 0.3);
-        queue.extend([(1, 0.1), (2, 0.2)]);
-        queue.push(3, 0.4);
+        queue.extend([(3, 0.3), (1, 0.1), (2, 0.2), (3, 0.4)]);
         assert!(!queue.is_empty());
         let mut taken = Vec::new();
-        queue.clone().take(3, |id, value| taken.push((id, value)));
+        queue.clone().take(3, |id, value, _| taken.push((id, value)));
         assert_eq!(taken, [(3, 0.3), (1, 0.1), (2, 0.2)]);
         taken.clear();
-        queue.take(3, |id, value| taken.push((id, value)));
+        queue.take(3, |id, value, _| taken.push((id, value)));
         assert_eq!(taken, [(3, 0.4)], "the rest came with the next block");
-        queue.take(3, |id, value| taken.push((id, value)));
+        queue.take(3, |id, value, _| taken.push((id, value)));
         assert_eq!(taken, [(3, 0.4)], "nothing is left");
         assert!(queue.is_empty());
     }
@@ -228,24 +242,23 @@ mod tests {
     #[test]
     fn replacing_drops_the_value_still_waiting_for_that_parameter() {
         let queue = ParamQueue::default();
-        queue.push(1, 0.1);
-        queue.push(2, 0.2);
-        queue.replace(1, 0.9);
+        queue.extend([(1, 0.1), (2, 0.2)]);
+        queue.replace(1, 0.9, ParamSource::Editor);
         let mut taken = Vec::new();
-        queue.take(8, |id, value| taken.push((id, value)));
+        queue.take(8, |id, value, _| taken.push((id, value)));
         assert_eq!(taken, [(2, 0.2), (1, 0.9)]);
     }
 
     #[test]
     fn a_take_while_the_main_thread_holds_the_lock_takes_nothing() {
         let queue = ParamQueue::default();
-        queue.push(1, 0.5);
+        queue.extend([(1, 0.5)]);
         let held = queue.0.lock().unwrap();
         let mut taken = 0;
-        queue.take(8, |_, _| taken += 1);
+        queue.take(8, |_, _, _| taken += 1);
         assert_eq!(taken, 0);
         drop(held);
-        queue.take(8, |_, _| taken += 1);
+        queue.take(8, |_, _, _| taken += 1);
         assert_eq!(taken, 1, "the value waited for the next block");
     }
 }

@@ -28,8 +28,8 @@ pub fn settled(subject: &Subject, scene: &Scene) -> Result<Harness<'static, App>
     (scene.drive)(&mut h)?;
     // As for the pictures: wait for the background picture and the sample map, then settle.
     h.state_mut().wait_for_workers();
-    // A scene that keeps repainting is inspected in its last frame all the same.
-    let _ = h.try_run();
+    // As in painted::scene, inspect the frame after the last repaint request.
+    let _ = h.run_ok();
     h.step();
     Ok(h)
 }

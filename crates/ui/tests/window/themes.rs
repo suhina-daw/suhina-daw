@@ -928,6 +928,41 @@ fn choosing_another_themes_folder_asks_before_its_themes_move() {
     assert!(h.state_mut().take_theme_move().is_some_and(|(_, to)| to == chosen));
 }
 
+/// The settings folder moved with its themes: a setting that names their old folder follows them to
+/// the new default, and one that names another folder stays.
+#[test]
+fn a_themes_folder_setting_follows_the_settings_folder() {
+    let base = std::env::temp_dir();
+    let (old, new) = (base.join("suhina-old/themes"), base.join("suhina-new/themes"));
+    let mut app = demo_app();
+    app.set_default_themes_folder(new.clone());
+    for (named, expected) in [(old.clone(), new), (base.join("elsewhere"), base.join("elsewhere"))] {
+        let mut settings = app.settings().clone();
+        settings.themes_folder = named.display().to_string();
+        app.set_settings(&egui::Context::default(), settings);
+        app.themes_folder_moved(&old);
+        assert_eq!(app.themes_folder(), expected);
+    }
+}
+
+/// Themes that could not move are read where they are, and the setting is saved so.
+#[test]
+fn a_themes_folder_that_could_not_move_goes_back() {
+    let base = std::env::temp_dir();
+    let (default, own) = (base.join("suhina-default/themes"), base.join("own-themes"));
+    let mut app = demo_app();
+    app.set_default_themes_folder(default.clone());
+    let _start = app.take_changed_settings();
+    for (folder, setting) in [(default, String::new()), (own.clone(), own.display().to_string())] {
+        let mut settings = app.settings().clone();
+        settings.themes_folder = base.join("refused").display().to_string();
+        app.set_settings(&egui::Context::default(), settings);
+        app.revert_themes_folder(&folder);
+        assert_eq!(app.themes_folder(), folder);
+        assert_eq!(app.take_changed_settings().map(|s| s.themes_folder), Some(setting));
+    }
+}
+
 #[test]
 fn a_theme_with_a_background_image_lets_the_window_rest() {
     // Its window style changes the window's colors; the background once set them again each

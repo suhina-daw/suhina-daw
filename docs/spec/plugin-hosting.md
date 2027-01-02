@@ -3,7 +3,7 @@ description: How Suhina hosts plug-ins in detail - host processes and instances,
 read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, rtkit, MMCSS, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, generated parameter panel, Configure, hidden parameters, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit, AUv3, preset file, fxp, SerumPreset, drop a preset
 type: spec
 status: current
-last_verified: 2026-12-31
+last_verified: 2027-01-02
 covers:
   - crates/plugins/**
   - crates/plugin-host/**
@@ -166,8 +166,13 @@ set, an automation lane) also goes to the edit controller on the main thread
 so the plug-in's editor follows the sound; and the host reports what was changed in its
 editor back (`param_changed`, #828; each one wakes the window, so its lane and panel follow at once, #1205), so the session keeps
 the project's values in step with it — no undo step of its own, and a change since the
-last save. A change there of a parameter an enabled lane plays turns the lane off as one undo
-step, unless it is a value the lane sent (#1205, [automation](automation.md#a-manual-change-turns-the-lane-off)).
+last save. The VST3 host keeps the source of each queued value. Only a change from the
+plug-in's editor (`performEdit`) goes back as an edit. Otherwise a value Suhina set earlier
+could overwrite a newer setting on restart. When Suhina sets a control, the host and session
+discard older edits still waiting for that control, keeping later edits and changes to other
+controls. An editor change to a parameter an enabled lane
+plays turns the lane off as one undo step, unless it is a value the lane sent
+(#1205, [automation](automation.md#a-manual-change-turns-the-lane-off)).
 While the transport is stopped, a lane sends its value at the playhead when the playhead moves
 or the lane changes, so the editor follows it stopped too; a plug-in that starts keeps the state
 it was given until then, so opening a project changes nothing in it. For automation lanes the host also names any value of a parameter in the plug-in's own
@@ -839,7 +844,9 @@ same protocol over the same shared memory, whose words are fixed-width (`u32` at
   again and settled so. The 32-bit programs' folders are no longer standard folders then, so
   the plug-ins found only there leave the list (a folder added by hand stays). A project that
   uses a 32-bit plug-in loads it as missing.
-- **What it leaves out.** ARA: its bindings are generated for 64-bit processors and check
+- **What it leaves out.** Only VST2, VST3 and CLAP files can select the bridge. Faust
+  source runs in the native host, so the Windows x86 host omits the Faust compiler and
+  its Cranelift backend. The bridge also omits ARA. Its bindings target 64-bit processors and check
   their layout as they compile, so the 32-bit host builds `ara_off.rs` in place of `ara.rs`,
   which binds no document. States read and write the same in both hosts
   (`suhina_plugins::protocol::wrap_ara_state`). An editor embedded in Suhina's window gets the window's handle, which

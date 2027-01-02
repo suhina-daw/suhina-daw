@@ -3,7 +3,7 @@ description: How the browser behaves: places, categories, search, the tree, prev
 read_when: browser, quick add, quick-add palette, Ctrl+P, add by name, library, samples, drag from the browser, drop files, preview, audition, search, folders, pinned, recent, color tags, tag folders, tag ids, collapsible sections, section order, track.add, clip.addFiles, library commands, preview.play, MIDI file import, .mid, presets, .syx, .sd, new track, empty area
 type: spec
 status: draft
-last_verified: 2026-12-31
+last_verified: 2027-01-01
 covers:
   - crates/library/**
   - crates/media/src/midi.rs
@@ -719,7 +719,8 @@ shape — tags without ids, `tagged` by tag names — is read in with the ids ha
 name references mapped onto them, and the next save rewrites it in the new shape; parts the
 shape refuses (an unknown group, a tag without a name, a color that is not `#RRGGBB`, a
 reference to a tag the folder does not hold) are skipped with a warning; lists longer than
-their limits are cut. The file index is kept beside it (ADR 0012). Panel width, side,
+their limits are cut. The file index is kept beside it (ADR 0012), and both move
+with the settings folder (`docs/spec/ui-settings.md`). Panel width, side,
 whether it is shown, auto-play, preview volume, how several files are dropped and the warp mode
 are in `settings.txt`.
 

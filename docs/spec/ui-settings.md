@@ -3,7 +3,7 @@ description: The Settings window's pages and their headed sections, which settin
 read_when: Settings window, settings page, where a setting goes, adding a setting, settings scroll, settings search, settings table, settings_rows, page order, General page, Appearance page
 type: spec
 status: current
-last_verified: 2026-12-30
+last_verified: 2027-01-01
 covers:
   - crates/ui/src/settings/settings_view.rs
   - crates/ui/src/settings/settings_rows.rs
@@ -72,7 +72,7 @@ what is inside it).
 
 | Page | Group | Settings |
 |---|---|---|
-| Projects and backups | Projects | Open projects in, Startup project, Projects folder, Templates folder, Settings folder (used from the next start; changing it asks, backs up and moves the files), Startup template (shown with Startup project › Template) |
+| Projects and backups | Projects | Open projects in, Startup project, Projects folder, Templates folder, Settings folder (used at once; changing it asks, backs up and moves the files), Startup template (shown with Startup project › Template) |
 | Projects and backups | Backups | Backup interval (the note names the newest backup of the active project), Delete old backups |
 | Projects and backups | Frozen tracks | Space for frozen tracks (2, 5 or 10 GB, Custom, No limit; 5 GB by default), Custom space (shown with Custom, 1 to 1000 GB, 20 by default; [track freeze](track-freeze.md) › The cache) |
 | Audio | Status | Audio status: the output and input in use, how long sound takes to come out, dropouts, the render threads and their late blocks, List devices again (a panel, not a setting) |
@@ -267,13 +267,29 @@ Under the gallery, *Themes folder* (`themes_folder`) is where themes are kept an
 shown, not typed into: **Browse** chooses a folder and **Reset** goes back to `themes` in Suhina's
 data. Either asks *Move the folder?* first; **Move** makes a backup of the current folder beside it
 (`<name>-backup-<date and time>`), moves its themes into the new one (keeping what that has) and
-reads the themes from there at once; **Cancel** changes nothing. `SUHINA_THEMES` wins over it.
+reads the themes from there at once; a folder that is itself a link stays as it is, with its
+themes; themes that cannot be copied stay in use where they are, and
+the setting goes back; **Cancel** changes nothing. `SUHINA_THEMES` wins over it.
 
 Projects and backups › Projects › *Settings folder* (`data_folder`) chooses Suhina's data folder: its
-settings, keys, recent projects and themes. It is not written in the settings file, which lives
-in that folder: `data-location.txt` in the default folder names it. It changes as *Themes folder*
+settings, keys, recent projects, themes, extensions, the browser's library with the sample map's
+analysis, the backups of projects never saved, crash files and frozen tracks' files. It is not
+written in the settings file, which lives in that folder: `data-location.txt` in the default
+folder names it. It changes as *Themes folder*
 does, through Browse or Reset and the same question; **Move** backs the files up beside the
-current folder, moves them into the new one (keeping what it has) and uses it at once.
+current folder, moves them into the new one (keeping what it has) and uses it at once: settings,
+keys and recent projects the new folder has already replace the ones in use, as they would at the
+next start, and an audio output that is open stays open. The files
+are copied first and taken out of the old folder only once `data-location.txt` names the new one:
+when a copy fails or that file cannot be written, the old folder stays whole and in use, and what
+the move made in the new one is taken out again. A file that cannot be taken out of the old folder
+afterwards stays there, and the status bar says so. A folder in the place of one of the files
+stops the move, and so do two lists of backups too large to be joined in one that can be read.
+Frozen tracks' files, which are rendered again when they are missing, move without
+a backup. Links stay where they are, neither backed up nor moved, and the question says so; saving
+the settings or keys through one writes the file it names, and is an error when that file is not
+there. Settings that cannot be saved do not move the folder. A
+*Themes folder* that names the themes in the old folder goes back to the default, since they moved.
 `--data-dir` and `SUHINA_DATA` win over it.
 
 ## Scrolling

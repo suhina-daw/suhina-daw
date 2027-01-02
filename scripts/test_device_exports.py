@@ -2,15 +2,33 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Validate bundle layout on any OS without loading or pretending to run foreign binaries."""
+import json
 import plistlib
 from pathlib import Path
 import tempfile
 import unittest
 
-from device_exports import package_library
+from device_exports import find_test_library, package_library
 
 
 class PackageTests(unittest.TestCase):
+    def test_packages_the_library_that_cargo_selected_for_the_test(self):
+        for filename in ("suhina_device_exports.dll", "libsuhina_device_exports.dylib", "libsuhina_device_exports.so"):
+            with self.subTest(filename=filename):
+                library = Path("test build") / "out" / filename
+                messages = [
+                    {"reason": "compiler-artifact", "target": {"name": "other"}, "filenames": [filename]},
+                    {"reason": "compiler-artifact", "target": {"name": "suhina_device_exports"},
+                     "fresh": True, "filenames": [str(library) + ".lib", str(library), "other.rlib"]},
+                    {"reason": "build-finished", "success": True},
+                ]
+                output = "\n".join(map(json.dumps, messages))
+                self.assertEqual(find_test_library(output, filename), library)
+                with self.assertRaises(RuntimeError):
+                    find_test_library(output, "missing.so")
+                with self.assertRaises(RuntimeError):
+                    find_test_library(output + "\n" + output, filename)
+
     def test_native_bundle_layouts_preserve_the_library_bytes(self):
         for system, machine, folder, binary in [
             ("win32", "AMD64", "x86_64-win", "SuhinaDevices.vst3"),

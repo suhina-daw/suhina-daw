@@ -75,6 +75,16 @@ impl ParamNotes {
         let _ = slot.seq.fetch_add(1, Ordering::AcqRel);
     }
 
+    /// Mark the reports for this parameter as read. Called with the queue lock held:
+    /// the audio thread writes the editor report inside that same queue's take.
+    pub(crate) fn discard(&self, read: &mut Reads, id: u32) {
+        for (slot, seen) in self.slots.iter().zip(read) {
+            if slot.id.load(Ordering::Relaxed) == u64::from(id) {
+                *seen = Some(slot.seq.load(Ordering::Relaxed));
+            }
+        }
+    }
+
     /// What has been noted since `read` last saw the slots, in the order the writes were
     /// made, each pair a slot's latest; `read` is left holding what was reported now. The
     /// writes the audio thread makes while the read runs wait for the next read, so what a

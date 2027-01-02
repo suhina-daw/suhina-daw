@@ -222,6 +222,62 @@ fn a_backup_left_by_a_crash_is_offered_and_opens_unsaved_tied_to_its_file() {
     let _ = std::fs::remove_dir_all(music);
 }
 
+/// The settings folder moved with its backups (#1010): what a crash would leave is offered from
+/// where it is now, and saving the project takes its backups out of there.
+#[test]
+fn backups_follow_a_settings_folder_that_moved() {
+    let (old, new, music) = (temporary("moved-from"), temporary("moved-to"), temporary("moved-music"));
+    let (mut projects, id) = changed_projects(&old);
+    projects.back_up(id).unwrap();
+    assert!(projects.pause_backups(Duration::from_secs(10)));
+    let before = projects.get(id).and_then(|s| s.last_backup().cloned()).expect("the pause waited for it").path;
+    // The new folder has a backup of that name, of another project.
+    let other = new.join(before.file_name().unwrap());
+    std::fs::write(&other, "another project's").unwrap();
+    let backup = moved_place(&other).unwrap();
+    assert_ne!(backup, other);
+    std::fs::rename(&before, &backup).unwrap();
+    let places = [(before, backup.clone())];
+    std::fs::write(new.join(JOURNAL), merged_journal(&old, &new, &places).unwrap().unwrap()).unwrap();
+    projects.backups_moved_to(new.clone(), &places);
+    assert_eq!(projects.get(id).and_then(|s| s.last_backup().cloned()).map(|b| b.path), Some(backup.clone()));
+    let mut next_run = Projects::new();
+    next_run.set_backup_folder(Some(new.clone()));
+    let offered: Vec<PathBuf> = next_run.leftover_backups().into_iter().map(|l| l.backup).collect();
+    assert_eq!(offered, vec![backup.clone()]);
+    projects.execute("project.save", &json!({ "path": music.join("Song.suhina").display().to_string() })).unwrap();
+    assert!(projects.backups.flush(Duration::from_secs(10)));
+    assert!(!backup.exists(), "a saved project's backups go");
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "another project's");
+    for folder in [old, new, music] {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
+/// Two journals become one within the limit: an entry of the same project in the same run is the
+/// one that moved, and past the limit the first ones go.
+#[test]
+fn merged_journals_keep_one_entry_a_project_within_the_limit() {
+    let (old, new) = (temporary("merge-from"), temporary("merge-to"));
+    let entry = |run: &str, project, backup: &str| Entry {
+        run: run.into(),
+        project,
+        file: None,
+        backup: PathBuf::from(backup),
+    };
+    assert_eq!(merged_journal(&old, &new, &[]), Ok(None), "nothing to add");
+    let theirs: Vec<Entry> = (0..256).map(|n| entry("theirs", n, "there")).chain([entry("ours", 1, "stale")]).collect();
+    save_journal(Some(&new.join(JOURNAL)), &theirs[1..]);
+    save_journal(Some(&old.join(JOURNAL)), &[entry("ours", 1, "fresh"), entry("ours", 2, "other")]);
+    let merged = parse_journal(&merged_journal(&old, &new, &[("fresh".into(), "moved".into())]).unwrap().unwrap());
+    assert_eq!(merged.len(), MAX_ENTRIES);
+    assert_eq!(merged.first(), Some(&theirs[2]));
+    assert_eq!(merged[MAX_ENTRIES - 2..], [entry("ours", 1, "moved"), entry("ours", 2, "other")]);
+    for folder in [old, new] {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
 #[test]
 fn closing_and_quitting_normally_leave_nothing_to_offer() {
     let settings = temporary("quit");

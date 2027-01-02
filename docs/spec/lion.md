@@ -3,7 +3,7 @@ description: The built-in Lion multi-stage saturation and coloring effect - its 
 read_when: lion, roar, multi-stage saturation, shaper, soft sine, digital clip, bit crusher, diode clipper, tube preamp, rectifier, polynomial, fractal, tri fold, noise injection, shards, tone tilt, color compensation, multimode filter, dispersion, feedback delay, modulation matrix, importing Roar, presets
 type: spec
 status: current
-last_verified: 2026-12-31
+last_verified: 2027-01-02
 covers:
   - devices/lion/**
   - presets/lion/**

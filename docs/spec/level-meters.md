@@ -3,7 +3,7 @@ description: What the level meters measure (tracks, groups, returns, the main ou
 read_when: level meter, meters, peak, RMS, clip indicator, clipping, peak hold, mixer.levels, mixer.resetClip, MeterMonitor, track header meter, mixer strip meter, dBFS
 type: spec
 status: current
-last_verified: 2026-12-31
+last_verified: 2027-01-01
 covers:
   - crates/engine/src/meters.rs
   - crates/engine/src/meters_tests.rs
@@ -22,6 +22,9 @@ compact Arrangement meters retain two 4 px bars. The drawing fills the allocated
 without changing the scale, ballistics or clip reset behaviour.
 
 ## What is measured
+
+While a song plays, the strip meters follow live volume and pan changes and automation,
+including a move still in progress. There is no need to stop or make another edit first.
 
 - **A track** is measured at its own level: after its own devices, volume and pan, before the
   groups and the main channel it plays through. Turning the main volume or a group's volume down

@@ -328,13 +328,21 @@ fn a_saved_graph_with_an_unknown_key_inside_still_plays() {
     };
     let clean = parent(child.clone());
     DeviceGraph::import_sd(&clean).unwrap();
+    // A number too large for a float and arrays past the parser's depth limit are skipped too, not
+    // read; a node's own keys never took them.
+    let nested = format!("{}0{}", "[".repeat(200), "]".repeat(200));
     for at in ["", "/device", "/device/parameters/0", "/nodes/0"] {
-        let mut json: serde_json::Value = serde_json::from_str(&child).unwrap();
-        json.pointer_mut(at).unwrap()["smoothing"] = 0.into();
-        let saved = parent(json.to_string());
-        assert_eq!(render(&saved), render(&clean), "{at}");
-        let refused = DeviceGraph::import_sd(&saved).unwrap_err().to_string();
-        assert!(refused.contains("node \"gain\"") && refused.contains("smoothing"), "{at}: {refused}");
+        for value in ["0", "1e400", &nested] {
+            if at.starts_with("/nodes") && value != "0" {
+                continue;
+            }
+            let mut json: serde_json::Value = serde_json::from_str(&child).unwrap();
+            json.pointer_mut(at).unwrap()["smoothing"] = "VALUE".into();
+            let saved = parent(json.to_string().replace("\"VALUE\"", value));
+            assert_eq!(render(&saved), render(&clean), "{at}");
+            let refused = DeviceGraph::import_sd(&saved).unwrap_err().to_string();
+            assert!(refused.contains("node \"gain\"") && refused.contains("smoothing"), "{at}: {refused}");
+        }
     }
 }
 
