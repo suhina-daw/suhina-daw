@@ -107,6 +107,7 @@ mlua = { version = "0.12", default-features = false, features = ["lua54", "vendo
 serde = { version = "1", features = ["derive"] }  # MIT OR Apache-2.0
 nam-rs = "0.4"  # MIT; NAM model inference for the two NAM devices
 rtrb = "0.4"  # MIT OR Apache-2.0
+cpu-pin = "0.1.3"  # MIT; physical performance cores for Automatic render threads
 midir = "0.11"  # MIT
 notify-debouncer-full = "0.8"  # MIT OR Apache-2.0; with notify (CC0-1.0)
 memory-stats = "1.2"  # MIT; the process's RAM, for the control bar

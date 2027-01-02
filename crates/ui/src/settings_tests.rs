@@ -398,6 +398,22 @@ fn the_audio_output_is_a_choice_and_nonsense_keeps_the_default() {
 }
 
 #[test]
+fn render_thread_choices_include_manual_counts_above_the_old_range() {
+    assert_eq!(Settings::default().render_threads, 1, "Off stays the fresh-install default");
+    assert_eq!(RENDER_THREAD_CHOICES, [1, 0, 2, 4, 8, 16, 24, 32]);
+    for choice in RENDER_THREAD_CHOICES {
+        let (settings, warnings) = Settings::from_text(&format!("render_threads = {choice}\n"));
+        assert_eq!(settings.render_threads, choice);
+        assert!(warnings.is_empty(), "{choice}: {warnings:?}");
+    }
+    for choice in [3, 9, 31, 33] {
+        let (settings, warnings) = Settings::from_text(&format!("render_threads = {choice}\n"));
+        assert_eq!(settings.render_threads, 1, "{choice}: keeps the default");
+        assert_eq!(warnings.len(), 1, "{choice}: reports the unsupported choice");
+    }
+}
+
+#[test]
 fn a_map_window_out_of_bounds_or_misread_is_not_kept() {
     let (settings, warnings) = Settings::from_text(
         "map_window = on

@@ -78,7 +78,7 @@ what is inside it).
 | Audio | Status | Audio status: the output and input in use, how long sound takes to come out, dropouts, the render threads and their late blocks, List devices again (a panel, not a setting) |
 | Audio | Output | Audio device: Driver, Device, Sample rate, Buffer size (or Engine block), Exclusive mode, Input; Default track input (None, each channel and each pair of the input device; each audio device keeps its own with its Input, so choosing another Device brings both back; only a note while Input is Off) |
 | Audio | Cue | Headphone output: Cue output, Cue volume |
-| Audio | Advanced | Render threads (Off, Automatic, 2, 4, 8; [render threads](render-threads.md)) |
+| Audio | Advanced | Render threads (Off, Automatic, 2, 4, 8, 16, 24, 32; [render threads](render-threads.md)) |
 | MIDI | MIDI inputs | Each MIDI input port, on or off |
 | MIDI | Expression | MPE mode per input (Off, Automatic, Manual); manual lower/upper member counts and member/manager bend ranges. Independent expression works in FM Synth, Sampler, direct SDK voice groups and Faust instruments; other chains use ordinary-note compatibility. |
 | MIDI | Arming | Arm selected track |

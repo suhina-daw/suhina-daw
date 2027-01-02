@@ -223,7 +223,7 @@ fn returning_projects_use_the_current_process_render_pool() {
     let identity = projects.get(first).unwrap().player().unwrap().meter_monitor_arc();
     let second = projects.add(Session::new(Project::default()), None).unwrap();
     projects.open_output(None).unwrap();
-    for threads in [3, 1] {
+    for threads in [0, 8, 16, 24, 32, 3, 1] {
         projects.execute("audio.setRenderThreads", &json!({ "threads": threads })).unwrap();
         projects.switch(first).unwrap();
         projects.open_output(None).unwrap();
@@ -235,7 +235,7 @@ fn returning_projects_use_the_current_process_render_pool() {
         projects.switch(second).unwrap();
         projects.open_output(None).unwrap();
     }
-    assert_eq!(projects.outputs_opened(), 3, "only the settings changes reopen the device");
+    assert_eq!(projects.outputs_opened(), 8, "only the settings changes reopen the device");
 }
 
 /// Reconfiguring retained processors to a new sample rate keeps the parameter metadata that

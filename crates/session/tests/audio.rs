@@ -668,7 +668,7 @@ fn render_threads_are_chosen_and_the_playing_output_opens_again() {
         json!({ "threads": -1 }),
         json!({ "threads": 2.5 }),
         json!({ "threads": "four" }),
-        json!({ "threads": 10 }),
+        json!({ "threads": 33 }),
     ] {
         let err = run(&mut projects, "audio.setRenderThreads", bad.clone()).unwrap_err();
         assert!(err.contains("threads"), "{bad}: {err}");

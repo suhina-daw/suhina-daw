@@ -410,8 +410,8 @@ impl Descriptions {
 }
 
 /// The choices of Settings › Audio › Advanced › Render threads, as saved: 1 Off, 0 Automatic,
-/// otherwise the threads (`audio.setRenderThreads`).
-pub const RENDER_THREAD_CHOICES: [u32; 5] = [1, 0, 2, 4, 8];
+/// otherwise the threads, the render thread included (`audio.setRenderThreads`).
+pub const RENDER_THREAD_CHOICES: [u32; 8] = [1, 0, 2, 4, 8, 16, 24, 32];
 
 /// The choices of Settings › Clip editor › MPE › Bent note thickness, as saved: how much of a
 /// row's height a bent note's band takes, in percent, with their names.

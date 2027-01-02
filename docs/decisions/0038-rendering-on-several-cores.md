@@ -19,6 +19,7 @@ covers:
   [#1504](https://github.com/suhina-daw/suhina-daw/issues/1504), which holds the phases
 - **Amends, when the phases land:** [ADR 0005](0005-edits-while-playing.md) › 3,
   [ADR 0006](0006-plug-in-hosting.md) › 4 and 6, [ADR 0017](0017-inputs-and-latency.md) › 6
+- **Amended:** 2027-01-01 (#2061, #1522: the render-thread range and what Automatic counts)
 
 ## Context
 
@@ -222,6 +223,24 @@ Suhina's offline renders are its test oracle (AGENTS.md rule 4), so it has to.
     sample rate, on a warmed-up machine; the median and the worst of N runs are reported, with
     the callback's time against its period at p50, p99 and maximum. The tools are
     [#1512](https://github.com/suhina-daw/suhina-daw/issues/1512).
+
+## Amendment: the render-thread range and Automatic (2027-01-01)
+
+Decision 1's pool size is now selectable up to 32 threads in total, the render thread included
+(31 workers), and Automatic chooses the physical performance cores where the system reports
+them, all physical cores where it does not, and logical processors only when the topology cannot
+be read (#1522, #2061). On a 16-core / 32-thread processor Automatic therefore chooses 16, not
+32. The 32 total threads are a manual ceiling, not Automatic's preference.
+
+On a 16-core / 32-thread Ryzen 9 5950X playing a 68-track imported project at 44.1 kHz through
+FL Studio ASIO at 512 frames, 8, 16 and 32 render threads gave 14.6, 4.7 and 13.7 device
+underruns per second while late plug-in blocks fell from 945 to 597 and 427 per second. The
+runs were a local diagnostic build with the same 13 protected plug-ins unavailable in each, so
+the absolute rates are not a complete project's. At 16 threads audio dropouts fell about
+threefold against 8; 32 reduced plug-in lateness further but brought dropouts back near 8's
+rate. The setting remains Off by default until multi-thread rendering has been measured on
+every platform. `cpu-pin` supplies the OS topology; its physical-core count is the fallback
+when core types are unknown, and `automatic_threads_from` is tested with fake counts.
 
 ## Consequences
 

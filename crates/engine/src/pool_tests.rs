@@ -14,6 +14,20 @@ fn the_variable_asks_for_one_thread_unless_it_names_more() {
 }
 
 #[test]
+fn automatic_uses_physical_performance_cores_instead_of_logical_processors() {
+    // A 16-core / 32-thread 5950X: 16 was the measured best; all 32 logical threads regressed.
+    assert_eq!(automatic_threads_from(Some(16), 32), 16);
+    // A hybrid processor reports its physical performance cores, not all physical cores.
+    assert_eq!(automatic_threads_from(Some(8), 24), 8);
+    assert_eq!(automatic_threads_from(Some(1), 2), 1);
+    assert_eq!(automatic_threads_from(Some(64), 128), MAX_RENDER_THREADS);
+    // Without a core count, use the processors offered; never leave the pool empty.
+    assert_eq!(automatic_threads_from(None, 24), 24);
+    assert_eq!(automatic_threads_from(None, 0), 1);
+    assert_eq!(automatic_threads_from(Some(0), 24), 24);
+}
+
+#[test]
 fn a_pool_of_none_is_no_pool() {
     assert!(RenderPool::new(0, PoolKind::RealTime).is_none());
     let pool = RenderPool::new(3, PoolKind::RealTime);
@@ -175,6 +189,15 @@ fn render_threads_can_be_changed_and_turned_off() {
     assert_eq!(renderer.render_threads(), 1);
     renderer.set_render_threads(usize::MAX);
     assert_eq!(renderer.render_threads(), MAX_RENDER_THREADS);
+}
+
+#[test]
+fn automatic_and_manual_thread_choices_start_exactly_that_many_threads() {
+    let mut renderer = Renderer::new(&project(), SR, suhina_device_registry::factory()).unwrap();
+    for threads in [automatic_render_threads(), 1, 2, 4, 8, 16, 24, 32] {
+        renderer.set_render_threads(threads);
+        assert_eq!(renderer.render_threads(), threads, "the renderer starts {threads} render threads");
+    }
 }
 
 #[test]

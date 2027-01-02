@@ -22,15 +22,24 @@ included ([#1507](https://github.com/suhina-daw/suhina-daw/issues/1507)).
 
 ## Choosing the threads
 
-- **Settings › Audio › Advanced › Render threads**: Off (the default), Automatic, 2, 4 or 8, the
-  render thread included. Saved as `render_threads` (1 Off, 0 Automatic, otherwise the number).
-- **`audio.setRenderThreads {threads}`**: 0 Automatic, 1 the render thread alone, 2 to 9 that
+- **Settings › Audio › Advanced › Render threads**: Off (the default), Automatic, 2, 4, 8, 16, 24
+  or 32, the render thread included. Saved as `render_threads` (1 Off, 0 Automatic, otherwise the
+  number).
+- **`audio.setRenderThreads {threads}`**: 0 Automatic, 1 the render thread alone, 2 to 32 that
   many; anything else is refused. It opens the output in use again, so its renderer is built
   with the new pool, and answers with the threads chosen, the threads the process renders on
   and whether `SUHINA_RENDER_THREADS` decided it. Agents attached over MCP may not run it.
 - **`SUHINA_RENDER_THREADS=n`**, when set, wins over both, for diagnosis.
-- **Automatic** is the threads the system offers (`std::thread::available_parallelism`, logical
-  cores), at most 9: the render thread and 8 workers.
+- **Automatic** is the processor's physical performance cores, the render thread included, at
+  most 32: its physical cores where the system does not distinguish their types, and the
+  logical processors only when the topology cannot be read. On a 16-core / 32-thread processor
+  it is 16, not 32; the 8 / 16 / 32 measurements behind that choice are in
+  [#2061](https://github.com/suhina-daw/suhina-daw/issues/2061). The benchmark range is a manual
+  ceiling, not what Automatic chooses.
+- **The test of Automatic** supplies fake performance-core and logical-processor counts to the
+  choice (`automatic_uses_physical_performance_cores_instead_of_logical_processors`); the
+  platform query itself comes from `cpu-pin`. A separate test starts the renderer at Automatic
+  and at every manual choice and checks the worker-pool thread count.
 - A choice `audio.setRenderThreads` refuses (an open ASIO control panel) puts the setting back to
   the one the engine runs with.
 
@@ -112,9 +121,7 @@ line gives the late blocks, the track and the thread count.
 
 ## Not yet
 
-- Physical and performance cores for Automatic
-  ([#1522](https://github.com/suhina-daw/suhina-daw/issues/1522)); the workers in a macOS audio
-  workgroup and the thread allowance under rtkit
+- The macOS audio workgroup for the workers and rtkit's thread allowance remain to be built
   ([#1511](https://github.com/suhina-daw/suhina-daw/issues/1511)).
 - Flush-to-zero on every engine thread (ADR 0038 › 15), a change of its own that blesses the
   golden renders again ([#1521](https://github.com/suhina-daw/suhina-daw/issues/1521)).
