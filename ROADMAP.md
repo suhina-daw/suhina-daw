@@ -462,6 +462,8 @@ refused or suspended, never by losing its edits.
   its header instead of the device's own name, and hovering the title says "Preset of <device>";
   a device added without a preset keeps its own name.
 
+- Lion, a multi-stage saturation and coloring effect: three shaper-and-filter stages in seven routings, tilt tone with color compensation, feedback delay, two LFOs, envelope follower and noise through a 36 by 4 modulation matrix, compressor and output clip; a Live Set's multi-stage saturation device imports into it ([spec](docs/spec/lion.md)).
+
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and
   macOS for every change; macOS does not block merging yet.
