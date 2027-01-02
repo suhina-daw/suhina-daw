@@ -642,6 +642,35 @@ fn a_state_given_for_one_device_replaces_the_saved_one() {
     assert!((gain(Some(given)) - 0.125).abs() < 1e-4, "the given state replaces it");
 }
 
+/// A value set in the project before the plug-in ever ran is in no state yet: a device started for
+/// one render plays it as an export does (#1966), over a saved state too. A state given in place
+/// of the project's leaves it out.
+#[test]
+fn one_device_started_for_a_render_plays_the_values_the_project_holds() {
+    let env = env();
+    let input: Vec<f32> = vec![0.8; 2 * 4096];
+    let gain = |saved: Option<f32>, given: Option<f32>| {
+        let mut project = project();
+        let device = &mut project.channels[0].devices[0];
+        device.params = vec![DeviceParam::new("0", 0.25)];
+        device.state = saved.map(|gain| gain.to_le_bytes().to_vec().into());
+        assert_eq!(project.assign_ids(), Ok(()));
+        let key = plugin_keys(&project)[0];
+        let given = given.map(|gain| gain.to_le_bytes().to_vec().into());
+        let mut started = suhina_session::start_offline_device(&project, &AudioPool::new(), &env, key, SR, given)
+            .unwrap()
+            .expect("the test plug-in is installed");
+        let events = std::mem::take(&mut started.set_values);
+        let rendered =
+            suhina_plugins::offline::render_started(&mut started.control, &mut started.audio, &input, &events, 0)
+                .unwrap();
+        rendered.samples.iter().fold(0.0f32, |m, s| m.max(s.abs())) / 0.8
+    };
+    assert!((gain(None, None) - 0.25).abs() < 1e-4, "the value plays without a state");
+    assert!((gain(Some(0.75), None) - 0.25).abs() < 1e-4, "and over the saved state");
+    assert!((gain(Some(0.75), Some(0.125)) - 0.125).abs() < 1e-4, "a state given replaces both");
+}
+
 /// Removes the folder a test's frozen files are in.
 struct Settings(PathBuf);
 

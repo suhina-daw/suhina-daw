@@ -521,9 +521,10 @@ fn edit_device<'a>(
 }
 
 /// `run-device`: `stereo` and `events` through the device's plug-in, started as the session
-/// starts it for a project's offline render (the same installed plug-in, saved state, process
-/// group and clips), or with `state` in place of the saved one. Unlike a render it gets no
-/// song position, tempo or transport, and none of the project's automation.
+/// starts it for a project's offline render (the same installed plug-in, saved state, parameter
+/// values, process group and clips), or with `state` in place of the saved state and values.
+/// Unlike a render it gets no song position, tempo or transport, and none of the project's
+/// automation.
 fn render_device(
     device: &ProjectDevice,
     env: &suhina_session::PluginEnv,
@@ -538,8 +539,11 @@ fn render_device(
         suhina_session::start_offline_device(project, device.session.audio(), env, device.key, sample_rate, state)
             .map_err(|e| e.to_string())?
             .ok_or("no installed plug-in stands for the device; `suhina-cli plugins check` says why")?;
+    let mut all = std::mem::take(&mut started.set_values);
+    all.extend_from_slice(events);
+    all.sort_by_key(|event| event.frame);
     let rendered =
-        suhina_plugins::offline::render_started(&mut started.control, &mut started.audio, stereo, events, tail_frames)
+        suhina_plugins::offline::render_started(&mut started.control, &mut started.audio, stereo, &all, tail_frames)
             .map_err(|e| e.to_string())?;
     Ok(suhina_plugins::offline::Rendered { state_refused: started.refused, ..rendered })
 }

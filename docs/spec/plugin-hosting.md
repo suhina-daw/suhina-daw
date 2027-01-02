@@ -1099,10 +1099,10 @@ they run `device.pluginParams`, `device.openEditor` and `device.closeEditor`, as
 would. They keep no backups of the plug-in's state, so a backup read never finds it busy.
 `--save` asks the plug-in for its state right then (`Rack::state_now`) and fails if it does not
 answer; it never falls back to a state read earlier. `plugin run-device` starts the device as an
-export starts it (`start_offline_device`: the same installed plug-in, saved state, process group
-and clips), with a `--state` file in place of the saved state. It then runs the input and the
-track's notes through it in blocks (`offline::render_started`). Unlike an export, the plug-in
-gets no song position, tempo or transport, and none of the project's automation.
+export starts it (`start_offline_device`: the same installed plug-in, saved state, parameter values,
+process group and clips), with a `--state` file in place of the saved state and values. It then
+runs the input and the track's notes through it in blocks (`offline::render_started`). Unlike an
+export, the plug-in gets no song position, tempo or transport, and none of the project's automation.
 
 ## Latency
 

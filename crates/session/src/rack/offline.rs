@@ -47,6 +47,10 @@ pub struct OfflineDevice {
     pub instrument: bool,
     /// Whether imported parameter ids match the installed plug-in.
     pub parameter_identity_matches: bool,
+    /// The parameter values the project holds for the plug-in, as the events that set them: the
+    /// engine sends them to a render's plug-in over its saved state. Empty when a state was given
+    /// in place of the saved one, or when the ids are another plug-in's.
+    pub set_values: Vec<suhina_plugins::Event>,
     /// The imported lanes' parameters to look for in a plug-in that stands in.
     imported: Vec<super::catalog::ImportedParam>,
     /// Why the plug-in did not take the state the project saved, if it did not; it runs with
@@ -245,6 +249,20 @@ pub(super) fn device_of<'a>(project: &'a Project, found: &suhina_engine::PluginD
         .and_then(|c| suhina_model::device_at(&c.devices, &found.path))
 }
 
+/// The events that set the parameter values of `device`, as many a block as the engine sends.
+fn set_values(device: &Device) -> Vec<suhina_plugins::Event> {
+    let values = device.params.iter().filter(|p| p.value.is_finite());
+    values
+        .filter_map(|p| Some((suhina_engine::param_id(&p.id)?, p.value)))
+        .enumerate()
+        .map(|(n, (id, value))| {
+            let block = u32::try_from(n / suhina_engine::MAX_BLOCK_PARAMS).unwrap_or(u32::MAX);
+            let frame = block.saturating_mul(suhina_plugins::offline::BLOCK_FRAMES);
+            suhina_plugins::Event::param(frame, id, value.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32)
+        })
+        .collect()
+}
+
 /// Starts the plug-in device `found` for an offline render, in the ARA document
 /// `ara_document`, with the supplied state or else the state the project saved; `Ok(None)` when it is not
 /// installed.
@@ -278,6 +296,7 @@ fn start_one(
     if device.clip_host && !env.catalog.ara_enabled(&spec) {
         return Ok(None);
     }
+    let set_values = if setup.state.is_none() && parameter_identity_matches { set_values(device) } else { Vec::new() };
     let state = setup.state.or_else(|| saved_state(device));
     let mut ara_sources = Vec::new();
     // Bound to its clips as the live rack binds it ([`crate::ara::binds_clips`]).
@@ -307,6 +326,7 @@ fn start_one(
         audio,
         instrument,
         parameter_identity_matches,
+        set_values,
         imported,
         refused,
         _ara_sources: ara_sources,
