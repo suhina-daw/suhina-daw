@@ -36,7 +36,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::param_notes::{Notes, ParamNotes, Reads};
-use crate::planar::{ParamQueue, Planar};
+use crate::planar::{ParamQueue, ParamSource, Planar};
 use clack_extensions::audio_ports::{AudioPortFlags, AudioPortInfoBuffer, PluginAudioPorts};
 use clack_extensions::gui::{GuiApiType, GuiConfiguration, GuiSize, HostGui, HostGuiImpl, PluginGui};
 use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
@@ -811,7 +811,7 @@ impl ClapPlugin {
             .ok_or_else(|| format!("no parameter {id}"))?;
         let (low, high) = (crate::vst3::finite(info.min_value, 0.0), crate::vst3::finite(info.max_value, 1.0));
         let value = value.clamp(low.min(high), high.max(low));
-        self.pending.replace(id, value);
+        self.pending.replace(id, value, ParamSource::Host);
         Ok(describe_param(&params, &handle, &info, value))
     }
 
@@ -1024,7 +1024,7 @@ impl crate::audio::Block for ClapBlock {
         out_events.clear();
         in_events.clear();
         // Parameter values first, at the block's start; then the notes, in time order.
-        pending.take(MAX_PARAM_CHANGES, |id, value| {
+        pending.take(MAX_PARAM_CHANGES, |id, value, _| {
             if let Some(id) = ClapId::from_raw(id) {
                 in_events.push(&ParamValueEvent::new(0, id, Pckn::match_all(), value));
             }

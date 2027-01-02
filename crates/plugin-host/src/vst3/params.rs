@@ -3,7 +3,7 @@
 
 //! Parameter changes for a VST3 processor. A processor learns new parameter values only through
 //! `process`: each block carries an `IParameterChanges` list with a queue of values per
-//! parameter. The control thread puts `(id, value)` pairs in a [`ParamQueue`]; the audio
+//! parameter. The control thread queues each value with its source in a [`ParamQueue`]; the audio
 //! thread moves them into a list made before processing starts, so it does not allocate.
 
 use std::cell::Cell;
@@ -13,7 +13,7 @@ use vst3::Steinberg::*;
 use vst3::{Class, ComPtr, ComWrapper};
 
 use crate::param_notes::Notes;
-use crate::planar::ParamQueue;
+use crate::planar::{ParamQueue, ParamSource};
 
 /// Most parameter changes one block carries; more wait for the next block.
 pub(crate) const MAX_CHANGES: usize = 4096;
@@ -166,10 +166,12 @@ impl BlockChanges {
             }
         };
         let applied = &self.applied;
-        self.pending.take(MAX_CHANGES, |id, value| {
+        self.pending.take(MAX_CHANGES, |id, value, source| {
             add(id, 0, value);
-            // Past the room the report loses the rest; the next edit reports again.
-            applied.note(id, value);
+            // Echoing a host set as an editor edit can overwrite a newer set on restart.
+            if source == ParamSource::Editor {
+                applied.note(id, value);
+            }
         });
         for (id, offset, value) in extra {
             add(id, offset, value);
@@ -204,9 +206,23 @@ mod tests {
     use crate::param_notes::ParamNotes;
 
     #[test]
+    fn only_editor_changes_go_back_to_the_session() {
+        let pending = ParamQueue::default();
+        pending.push(0, 1.0);
+        pending.replace(1, 0.5, ParamSource::Editor);
+        pending.extend([(2, 0.75), (0, 0.25)]);
+        let applied = Notes::new(ParamNotes::new());
+        let engine = Notes::new(ParamNotes::new());
+        let mut changes = BlockChanges::new(pending, applied.clone(), engine.clone());
+        changes.take(std::iter::empty());
+        assert_eq!(applied.take(&mut ParamNotes::fresh_reads()), [(1, 0.5)]);
+        assert_eq!(engine.take(&mut ParamNotes::fresh_reads()), [(0, 0.25), (1, 0.5), (2, 0.75)]);
+    }
+
+    #[test]
     fn a_parameter_changed_several_times_in_a_block_gets_each_value() {
         let pending = ParamQueue::default();
-        pending.push(5, 0.1);
+        pending.replace(5, 0.1, ParamSource::Editor);
         let applied = Notes::new(ParamNotes::new());
         let engine = Notes::new(ParamNotes::new());
         let mut applied_read = ParamNotes::fresh_reads();
