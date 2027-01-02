@@ -253,18 +253,20 @@ pub(crate) struct ChainPicture {
 
 /// Draws `track`'s devices out of sight and takes what was painted. They are drawn by the same
 /// code as the detail area's, as a track with an id of its own, so nothing of theirs meets the
-/// panels on show; what they do reaches nothing. `None` for a track without devices.
+/// panels on show; what they do reaches nothing. A plug-in's panel is drawn from its report in
+/// `plugins`. `None` for a track without devices.
 pub(crate) fn chain_picture(
     ui: &mut Ui,
     project: &suhina_engine::model::Project,
     track: TrackId,
+    plugins: &mut dyn FnMut(TrackId, &[usize]) -> Option<suhina_session::PluginReport>,
     nam: crate::detail::device_widgets::Lists,
 ) -> Option<ChainPicture> {
     /// Far above the window: nothing there is seen or takes the pointer.
     const AWAY: f32 = -20_000.0;
     /// Room for the longest chain.
     const WIDE: f32 = 40_000.0;
-    let mut chain = model::chain(project, track, &mut |_, _| None, &mut |_, _| None, nam, None);
+    let mut chain = model::chain(project, track, plugins, &mut |_, _| None, nam, None);
     if chain.devices.is_empty() {
         return None;
     }

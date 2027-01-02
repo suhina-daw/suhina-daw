@@ -243,7 +243,13 @@ fn the_picture_of_the_devices_takes_no_analyser_or_scope_row() {
                     d.insert_temp(id, Arc::clone(&given));
                 });
             }
-            let picture = chain_picture(ui, &project, TrackId(1), crate::detail::device_widgets::Lists::default());
+            let picture = chain_picture(
+                ui,
+                &project,
+                TrackId(1),
+                &mut |_, _| None,
+                crate::detail::device_widgets::Lists::default(),
+            );
             *drawn = picture.map(|picture| picture.panels.len());
             for id in ids {
                 assert!(ui.data(|d| d.get_temp::<Arc<MeterMonitor>>(id)).is_some(), "the panels on show get it back");
@@ -255,6 +261,40 @@ fn the_picture_of_the_devices_takes_no_analyser_or_scope_row() {
     assert_eq!(*harness.state(), Some(3), "the picture shows the LFO, the Utility and the EQ");
     assert_eq!(monitor.spectrum().watch(row, TrackId(1), eq), analyser, "the EQ's row kept its owner");
     assert_eq!(watch_scopes(&monitor), scopes, "every LFO kept its row");
+}
+
+/// The picture has a running plug-in's parameters in it, and its panel is as wide as the one on show.
+#[test]
+fn the_picture_of_the_devices_has_a_plug_ins_parameters() {
+    let (mut project, _, _) = lfo_project(false);
+    let plugin = suhina_engine::model::DeviceKind::Vst3 { id: "ABC".into() };
+    project.channels[0].devices = vec![Device::new("Verb", plugin)];
+    project.assign_ids().unwrap();
+    let words = |running: bool| {
+        let project = project.clone();
+        let mut harness = egui_kittest::Harness::builder().allow_missing_glyphs().build_ui_state(
+            move |ui, drawn: &mut Vec<String>| {
+                let _frame = crate::kit::native_css::frame(ui);
+                let _window = crate::kit::element::WINDOW.enter();
+                let report = || listing(if running { PluginStatus::Running } else { PluginStatus::Missing });
+                let nam = crate::detail::device_widgets::Lists::default();
+                let picture = chain_picture(ui, &project, TrackId(1), &mut |_, _| Some(report()), nam).unwrap();
+                assert_eq!(picture.panels.len(), 1);
+                let text = |shape: &egui::Shape| match shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                };
+                *drawn = picture.shapes.iter().filter_map(|entry| text(&entry.shape)).collect();
+            },
+            Vec::new(),
+        );
+        harness.run_steps(2);
+        harness.state().clone()
+    };
+    let has = |words: &[String], word: &str| words.iter().any(|w| w == word);
+    let running = words(true);
+    assert!(has(&running, "Mix") && has(&running, "Open editor"), "{running:?}");
+    assert!(!has(&words(false), "Mix"), "one that is missing has none");
 }
 
 /// The LFO panel's Map button arms a slot; clicking a target parameter on another device of the

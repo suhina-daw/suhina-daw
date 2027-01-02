@@ -567,22 +567,11 @@ impl App {
         // Where each plug-in on the shown track stands, read first: reading it needs the session
         // itself, building the detail only the project; and an editor embedded in the panel
         // decides how tall the panel is.
-        let mut reports = std::collections::HashMap::new();
-        if let Some(shown_track) = clip.map(ClipRef::track).or(track)
-            && let Ok(session) = self.projects.session_mut(None)
-        {
-            // Every device's path, inside device groups too.
-            let paths: Vec<Vec<usize>> = session.project().channel_of_track(shown_track).map_or_else(Vec::new, |c| {
-                suhina_engine::model::walk_devices(&c.devices).into_iter().map(|(path, _)| path).collect()
-            });
-            for path in paths {
-                // Its generated panel follows the parameters it lists (#679).
-                session.list_plugin_params_at(shown_track, &path);
-                if let Some(report) = session.plugin_report_at(shown_track, &path) {
-                    reports.insert((shown_track, path), report);
-                }
-            }
-        }
+        let shown_track = clip.map(ClipRef::track).or(track);
+        let mut reports: std::collections::HashMap<_, _> = shown_track
+            .into_iter()
+            .flat_map(|t| self.plugin_reports(t).into_iter().map(move |(path, report)| ((t, path), report)))
+            .collect();
         // An editor embedded in a panel: the area opens tall enough for it, once, as it opens;
         // after that the user sets the height and the editor is fitted to it (#689). An ARA
         // editor in the clip's place is fitted to the room there instead.
