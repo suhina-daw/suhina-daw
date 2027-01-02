@@ -16,6 +16,7 @@ suhina-device-eq.workspace = true
 suhina-device-vinyl-distortion.workspace = true
 suhina-device-overdrive.workspace = true
 suhina-device-saturator.workspace = true
+suhina-device-lion.workspace = true
 suhina-device-drum-enhancer.workspace = true
 suhina-device-fm-synth.workspace = true
 suhina-device-subtractive.workspace = true

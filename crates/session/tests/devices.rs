@@ -17,6 +17,45 @@ fn project_built() -> Project {
 }
 
 #[test]
+fn an_als_file_with_a_roar_opens_it_as_a_lion_device() {
+    let dir = crate::temp_dir::TempDir::new("roar-lion");
+    let file = dir.join("Roar.als");
+    let xml = r#"<Ableton><LiveSet><Tracks>
+      <AudioTrack Id="8"><Name><EffectiveName Value="Audio"/></Name><DeviceChain>
+        <Mixer><Sends><TrackSendHolder Id="0"><Send><Manual Value="0"/></Send></TrackSendHolder></Sends>
+          <Speaker><Manual Value="true"/></Speaker><Pan><Manual Value="0"/></Pan><Volume><Manual Value="1"/></Volume></Mixer>
+        <DeviceChain><Devices>
+          <Roar Id="0"><On><Manual Value="true"/></On><UserName Value=""/>
+            <Input_ToneAmount><Manual Value="0.5"/><AutomationTarget Id="9002"/></Input_ToneAmount>
+            <Stage1_Shaper_Type><Manual Value="6"/></Stage1_Shaper_Type>
+          </Roar>
+        </Devices></DeviceChain>
+      </DeviceChain></AudioTrack>
+      <ReturnTrack Id="9"><Name><EffectiveName Value="A-Return"/></Name><DeviceChain>
+        <Mixer><Sends/><Speaker><Manual Value="true"/></Speaker><Pan><Manual Value="0"/></Pan>
+          <Volume><Manual Value="1"/></Volume></Mixer>
+      </DeviceChain></ReturnTrack>
+    </Tracks><MainTrack><DeviceChain><Mixer>
+      <Speaker><Manual Value="true"/></Speaker><Pan><Manual Value="0"/></Pan><Volume><Manual Value="1"/></Volume>
+      <Tempo><Manual Value="120"/></Tempo><TimeSignature><Manual Value="201"/></TimeSignature>
+    </Mixer></DeviceChain></MainTrack></LiveSet></Ableton>"#;
+    use std::io::Write;
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(xml.as_bytes()).unwrap();
+    std::fs::write(&file, gz.finish().unwrap()).unwrap();
+    let mut projects = suhina_session::Projects::new();
+    let (session, warnings) = projects.open_path(&file, suhina_session::OpenOptions { audio: false }).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(session.project().validate(), Ok(()));
+    let channel = session.project().channels.iter().find(|c| c.name == "Audio").unwrap();
+    let device = &channel.devices[0];
+    assert_eq!(device.kind, DeviceKind::Builtin("lion".into()));
+    assert_eq!(device.name, "Lion");
+    assert_eq!(device.params.iter().find(|p| p.id == "toneAmount").map(|p| p.value), Some(0.5));
+    assert_eq!(device.params.iter().find(|p| p.id == "stage1ShaperType").map(|p| p.value), Some(6.0));
+}
+
+#[test]
 fn lists_the_built_in_devices_and_their_parameters() {
     let mut session = Session::new(project());
     let list = run(&mut session, "device.list", json!({})).unwrap();

@@ -314,7 +314,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "device.setKey",
-        label: "Make a device read another track's signal as its key (sidechain): a compressor or a plug-in with a sidechain input ducks to it; source \"none\" removes the key",
+        label: "Make a device read another track's signal as its key (sidechain): a keyed built-in effect or a plug-in with a sidechain input ducks or modulates to it; source \"none\" removes the key",
         params: &[
             DEVICE_TRACK,
             DEVICE,

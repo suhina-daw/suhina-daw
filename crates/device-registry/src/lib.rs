@@ -80,7 +80,7 @@ enum LayoutSource {
 }
 
 /// The built-in effects, instruments and MIDI effects, in the order a device browser lists them.
-pub const ENTRIES: [Entry; 27] = [
+pub const ENTRIES: [Entry; 28] = [
     Entry {
         info: &suhina_device_instrument::INFO,
         make: |rate| boxed(suhina_device_instrument::Instrument::with_rate(rate)),
@@ -181,6 +181,12 @@ pub const ENTRIES: [Entry; 27] = [
         info: &suhina_device_saturator::INFO,
         make: |rate| boxed(suhina_device_saturator::Saturator::with_rate(rate)),
         layout: LayoutSource::Generated,
+        file: None,
+    },
+    Entry {
+        info: &suhina_device_lion::INFO,
+        make: |rate| boxed(suhina_device_lion::Lion::with_rate(rate)),
+        layout: LayoutSource::Rust(suhina_device_lion::panel::layout),
         file: None,
     },
     Entry {
@@ -1273,6 +1279,26 @@ const STOCK_FILES: &[(&str, &str)] = &[
         "nam-cab-loader/second-cab",
         include_str!("../../../presets/nam-cab-loader/Second Cab.nam-cab-loader.preset.suhina"),
     ),
+    ("lion/gentle-glue", include_str!("../../../presets/lion/Gentle Glue.lion.preset.suhina")),
+    ("lion/tube-warmth", include_str!("../../../presets/lion/Tube Warmth.lion.preset.suhina")),
+    ("lion/parallel-crunch", include_str!("../../../presets/lion/Parallel Crunch.lion.preset.suhina")),
+    ("lion/three-band-lift", include_str!("../../../presets/lion/Three-Band Lift.lion.preset.suhina")),
+    ("lion/wide-air", include_str!("../../../presets/lion/Wide Air.lion.preset.suhina")),
+    ("lion/echo-throw", include_str!("../../../presets/lion/Echo Throw.lion.preset.suhina")),
+    ("lion/resonant-loop", include_str!("../../../presets/lion/Resonant Loop.lion.preset.suhina")),
+    ("lion/crushed-circuit", include_str!("../../../presets/lion/Crushed Circuit.lion.preset.suhina")),
+    ("lion/moving-filter", include_str!("../../../presets/lion/Moving Filter.lion.preset.suhina")),
+    ("lion/static-storm", include_str!("../../../presets/lion/Static Storm.lion.preset.suhina")),
+    ("lion/octave-spark", include_str!("../../../presets/lion/Octave Spark.lion.preset.suhina")),
+    ("lion/megaphone", include_str!("../../../presets/lion/Megaphone.lion.preset.suhina")),
+    ("lion/polynomial-bass", include_str!("../../../presets/lion/Polynomial Bass.lion.preset.suhina")),
+    ("lion/fractal-chimes", include_str!("../../../presets/lion/Fractal Chimes.lion.preset.suhina")),
+    ("lion/folded-lead", include_str!("../../../presets/lion/Folded Lead.lion.preset.suhina")),
+    ("lion/pluck-bloom", include_str!("../../../presets/lion/Pluck Bloom.lion.preset.suhina")),
+    ("lion/hollow-sweep", include_str!("../../../presets/lion/Hollow Sweep.lion.preset.suhina")),
+    ("lion/tuned-chamber", include_str!("../../../presets/lion/Tuned Chamber.lion.preset.suhina")),
+    ("lion/pulse-gate", include_str!("../../../presets/lion/Pulse Gate.lion.preset.suhina")),
+    ("lion/solid-center", include_str!("../../../presets/lion/Solid Center.lion.preset.suhina")),
 ];
 
 /// The stock presets, read once. A file that does not read is left out; a test keeps there being none.

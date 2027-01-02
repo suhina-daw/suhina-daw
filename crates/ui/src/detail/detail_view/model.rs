@@ -459,9 +459,9 @@ pub(super) fn graph_parameters(
 }
 
 /// A device's stored values by id, as a device with hundreds of parameters is listed every frame.
-/// The first of an id wins, as a search through them would have it.
+/// The last of an id wins, as the engine and the commands read a duplicate parameter id.
 fn stored_values(device: &suhina_engine::model::Device) -> std::collections::HashMap<&str, f64> {
-    device.params.iter().rev().map(|p| (p.id.as_str(), p.value)).collect()
+    device.params.iter().map(|p| (p.id.as_str(), p.value)).collect()
 }
 
 /// A plug-in device's own texts for values it was asked about, by its track and its place on the
@@ -2042,5 +2042,22 @@ pub(super) fn duration_text(us: u32) -> String {
         0..1_000 => format!("{us} µs"),
         1_000..10_000 => format!("{:.1} ms", f64::from(us) / 1000.0),
         _ => format!("{} ms", (u64::from(us) + 500) / 1000),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stored_values;
+    use suhina_engine::model::{Device, DeviceKind, DeviceParam};
+
+    #[test]
+    fn duplicate_parameter_ids_take_the_last_value() {
+        let mut device = Device::new("Lion", DeviceKind::Builtin("lion".into()));
+        device.params = vec![DeviceParam::new("sidechainOn", 0.0), DeviceParam::new("sidechainOn", 1.0)];
+        let stored = stored_values(&device);
+        assert_eq!(stored.get("sidechainOn"), Some(&1.0));
+        device.params.reverse();
+        let stored = stored_values(&device);
+        assert_eq!(stored.get("sidechainOn"), Some(&0.0));
     }
 }

@@ -2493,13 +2493,17 @@ fn pointer_gesture_at(
     actions
 }
 
-fn utility_graph() -> crate::detail::detail_view::GraphBox {
+fn device_graph(device: &str) -> crate::detail::detail_view::GraphBox {
     use crate::detail::detail_view::{Detail, build};
     use suhina_engine::model::{Device, DeviceKind};
     let mut project = crate::demo::demo_project();
-    project.channels[0].devices = vec![Device::new("Utility", DeviceKind::Builtin("utility".into()))];
+    project.channels[0].devices = vec![Device::new(device, DeviceKind::Builtin(device.into()))];
     let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
     chain.devices.into_iter().next().unwrap().graph.unwrap()
+}
+
+fn utility_graph() -> crate::detail::detail_view::GraphBox {
+    device_graph("utility")
 }
 
 #[test]
@@ -2610,16 +2614,17 @@ fn utility_arrows_start_from_the_readout_after_a_continuous_edit_and_clamp_at_th
     }
 }
 
-#[test]
-fn utility_drags_stop_at_the_exact_default_and_can_move_past_it() {
-    let graph = utility_graph();
-    let canvas = graph.canvas.as_ref().unwrap();
+fn assert_drags_stop_at_default(label: &str, canvas: &Arc<DeviceUi>, parameters: &[GraphParameter], ids: &[&str]) {
     let size = Vec2::from(canvas.size);
-    for id in ["balance", "midSide", "gain", "width", "balanceValue", "midSideValue", "bassMonoFrequency"] {
-        let control = canvas.controls.iter().find(|c| c.id == id).unwrap();
+    for id in ids {
+        let control = canvas.controls.iter().find(|c| c.id == *id).unwrap_or_else(|| panic!("{label} {id}"));
         let binding = control.x.as_ref().or(control.y.as_ref()).unwrap();
         let [x, y, w, h] = control.bounds;
-        let mut p = graph.parameters.iter().find(|p| p.id == binding.parameter).unwrap().clone();
+        let mut p = parameters
+            .iter()
+            .find(|p| p.id == binding.parameter)
+            .unwrap_or_else(|| panic!("{label} {id} parameter"))
+            .clone();
         let default = normalized_value(&p, p.default, binding.logarithmic);
         let slider = control.gesture == UiGesture::Slide;
         let travel = if slider { f64::from(w) } else { crate::kit::widgets::PARAMETER_DRAG_PIXELS };
@@ -2634,37 +2639,143 @@ fn utility_drags_stop_at_the_exact_default_and_can_move_past_it() {
             for distance in 11..=18 {
                 events.push(vec![egui::Event::PointerMoved(at(distance as f32))]);
             }
-            let edits = frames(canvas, size, std::slice::from_ref(&p), events);
+            let mut shown_parameters: Vec<GraphParameter> =
+                parameters.iter().filter(|q| q.id.starts_with('#')).cloned().collect();
+            shown_parameters.push(p.clone());
+            let edits = frames(canvas, size, &shown_parameters, events);
             let values: Vec<_> =
                 edits.iter().filter(|a| a.params["param"] == p.id).filter_map(|a| a.params["value"].as_f64()).collect();
-            assert_eq!(values.first(), Some(&p.default), "{id}: {values:?}");
-            assert_eq!(values.get(2), Some(&p.default), "{id}: {values:?}");
-            assert!((values.last().unwrap() - p.default) * sign > 0., "{id}: {values:?}");
+            assert_eq!(values.first(), Some(&p.default), "{label} {id}: {values:?}");
+            assert_eq!(values.get(2), Some(&p.default), "{label} {id}: {values:?}");
+            assert!((values.last().unwrap() - p.default) * sign > 0., "{label} {id}: {values:?}");
+
+            // Released on the default, the value stays there.
+            let release = vec![
+                vec![egui::Event::PointerMoved(start)],
+                press(start, true),
+                vec![egui::Event::PointerMoved(at(12.0))],
+                vec![egui::Event::PointerButton {
+                    pos: at(12.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                }],
+                vec![],
+            ];
+            let ctx = egui::Context::default();
+            let device_at = crate::detail::detail_view::DeviceAt::at(0);
+            let mut run_parameters = shown_parameters.clone();
+            let mut current = p.clone();
+            current.value = value_at_share(&p, default - sign * 12. / travel, binding.logarithmic);
+            let mut actions = Vec::new();
+            for events in release {
+                if let Some(last) = run_parameters.last_mut() {
+                    *last = current.clone();
+                }
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size + Vec2::splat(12.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    show(
+                        ui,
+                        Rect::from_min_size(Pos2::ZERO, size),
+                        canvas,
+                        &crate::detail::device_widgets::PanelState::none(),
+                        &run_parameters,
+                        TrackId(1),
+                        &device_at,
+                        &mut actions,
+                    );
+                });
+                output.textures_delta.clear();
+                if let Some(value) = actions.last().and_then(|a| a.params["value"].as_f64()) {
+                    current.value = value;
+                }
+            }
+            assert_eq!(current.value, p.default, "{label} {id} released at default: {actions:?}");
         }
     }
 }
 
-#[test]
-fn utility_shift_drag_can_set_a_value_right_beside_the_default() {
-    let graph = utility_graph();
-    let canvas = graph.canvas.as_ref().unwrap();
+fn assert_shift_drag_beside_default(label: &str, canvas: &Arc<DeviceUi>, parameters: &[GraphParameter], ids: &[&str]) {
     let size = Vec2::from(canvas.size);
-    for id in ["balance", "midSide", "gain", "width"] {
-        let [x, y, w, h] = canvas.controls.iter().find(|c| c.id == id).unwrap().bounds;
-        let p = graph.parameters.iter().find(|p| p.id == id).unwrap();
+    for id in ids {
+        let control = canvas.controls.iter().find(|c| c.id == *id).unwrap_or_else(|| panic!("{label} {id}"));
+        let binding = control.x.as_ref().or(control.y.as_ref()).unwrap();
+        let [x, y, w, h] = control.bounds;
+        let p =
+            parameters.iter().find(|p| p.id == binding.parameter).unwrap_or_else(|| panic!("{label} {id} parameter"));
         let start = Pos2::new(x + w / 2., y + h / 2.);
-        let slider = matches!(id, "balance" | "midSide");
+        let slider = control.gesture == UiGesture::Slide;
         let delta = if slider { Vec2::X } else { -Vec2::Y };
         let events = vec![
             vec![egui::Event::PointerMoved(start)],
             press(start, true),
             vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT), egui::Event::PointerMoved(start + delta * 10.)],
         ];
-        let edits = frames(canvas, size, &graph.parameters, events);
+        let mut shown_parameters: Vec<GraphParameter> =
+            parameters.iter().filter(|q| q.id.starts_with('#')).cloned().collect();
+        shown_parameters.push(p.clone());
+        let edits = frames(canvas, size, &shown_parameters, events);
         let travel = if slider { f64::from(w) } else { crate::kit::widgets::PARAMETER_DRAG_PIXELS };
-        let expected = value_at_share(p, normalized(p, false) + 1. / travel, false);
-        assert!((last_value(&edits).unwrap() - expected).abs() < 1e-6, "{id}: {edits:?}");
+        let expected = value_at_share(p, normalized(p, binding.logarithmic) + 1. / travel, binding.logarithmic);
+        assert!((last_value(&edits).unwrap() - expected).abs() < 1e-6, "{label} {id}: {edits:?}");
     }
+}
+
+#[test]
+fn utility_drags_stop_at_the_exact_default_and_can_move_past_it() {
+    let graph = utility_graph();
+    let canvas = graph.canvas.as_ref().unwrap();
+    assert_drags_stop_at_default(
+        "utility",
+        canvas,
+        &graph.parameters,
+        &["balance", "midSide", "gain", "width", "balanceValue", "midSideValue", "bassMonoFrequency"],
+    );
+}
+
+#[test]
+fn utility_shift_drag_can_set_a_value_right_beside_the_default() {
+    let graph = utility_graph();
+    let canvas = graph.canvas.as_ref().unwrap();
+    assert_shift_drag_beside_default("utility", canvas, &graph.parameters, &["balance", "midSide", "gain", "width"]);
+}
+
+#[test]
+fn lion_controls_stop_at_their_defaults_and_dry_wet_reaches_both_ends() {
+    let graph = device_graph("lion");
+    let expanded = graph.expanded.as_ref().expect("Lion expanded panel");
+    assert_drags_stop_at_default("lion", expanded, &graph.parameters, &["drive", "toneFrequency", "feedbackWidth"]);
+    assert_shift_drag_beside_default("lion", expanded, &graph.parameters, &["drive", "toneFrequency", "feedbackWidth"]);
+    let mut matrix_parameters = graph.parameters.clone();
+    matrix_parameters.push(GraphParameter::host_value(crate::detail::detail_view::SAVED_PAGE_ID, 4.0));
+    assert_drags_stop_at_default("lion matrix", expanded, &matrix_parameters, &["modInputLfo1"]);
+    assert_shift_drag_beside_default("lion matrix", expanded, &matrix_parameters, &["modInputLfo1"]);
+
+    let compact = graph.canvas.as_ref().expect("Lion compact panel");
+    let mix = compact.controls.iter().find(|c| c.id == "mix").expect("Dry/Wet");
+    let [x, y, w, h] = mix.bounds;
+    let start = Pos2::new(x + w / 2., y + h / 2.);
+    let mut p = graph.parameters.iter().find(|p| p.id == "mix").unwrap().clone();
+    p.value = 0.5;
+    let size = Vec2::from(compact.size);
+    let down = vec![
+        vec![egui::Event::PointerMoved(start)],
+        press(start, true),
+        vec![egui::Event::PointerMoved(start + Vec2::new(0., 2_000.))],
+    ];
+    let edits = frames(compact, size, std::slice::from_ref(&p), down);
+    assert_eq!(last_value(&edits), Some(p.min), "Dry/Wet reaches 0");
+    let up = vec![
+        vec![egui::Event::PointerMoved(start)],
+        press(start, true),
+        vec![egui::Event::PointerMoved(start - Vec2::new(0., 2_000.))],
+    ];
+    let edits = frames(compact, size, std::slice::from_ref(&p), up);
+    assert_eq!(last_value(&edits), Some(p.max), "Dry/Wet reaches 100 %");
 }
 
 #[test]
@@ -4294,6 +4405,398 @@ fn a_typed_number_is_read_in_the_unit_its_value_shows_in() {
     assert_eq!(typed_in_shown_unit(440.0, TextFormat::Frequency, 1000.0), 440.0);
 }
 
+/// A percent readout drawn as a `Draw::Value` inverts its displayed expression for typed input
+/// and keeps its readout line, though only `Draw::Text` carries a `TextFormat`.
+#[test]
+fn a_draw_value_percent_readout_keeps_its_unit_and_line() {
+    use suhina_device_sdk::ui::{Draw, TextAlign, UiValue};
+    let expression = UiValue::parameter("mix", false) * UiValue::from(100.0);
+    let control = CustomControl {
+        widget: None,
+        visible_when: None,
+        active_when: None,
+        id: "mix".into(),
+        name: "Dry/Wet".into(),
+        tooltip: String::new(),
+        bounds: [0.0, 0.0, 64.0, 24.0],
+        gesture: UiGesture::Drag,
+        x: None,
+        y: Some(UiBinding::new("mix")),
+        drawing: vec![Draw::Value {
+            align: TextAlign::Center,
+            position: [UiValue::from(32.0), UiValue::from(6.0)],
+            value: expression.clone(),
+            prefix: String::new(),
+            suffix: " %".into(),
+            color: [255; 4],
+            size: 10.0,
+            decimals: 1,
+        }],
+    };
+    let mut percent = parameter("mix", false);
+    percent.unit = "%".into();
+    let parameters = [percent];
+    let values = Values::new(&parameters);
+    let bounds = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(64.0, 24.0));
+    let drawings = control.drawings_with_palette(&widget_palette());
+    let shown = shown_format(&control, &drawings, &parameters);
+    assert!(matches!(shown, ShownFormat::Readout { .. }));
+    let raw = shown.typed(50.0, parameters[0].value, &values);
+    assert!((raw - 0.5).abs() < 1e-9, "50 % should set 0.5: {raw}");
+    let shown_again = readout_at(&expression, &parameters[0], raw, &values);
+    assert!((shown_again - 50.0).abs() < 1e-6, "the display should read 50 %, not {shown_again}");
+    let line = readout_line(&control, &drawings, bounds, &values).expect("a Draw::Value readout line");
+    assert_eq!((line.left(), line.right()), (bounds.left(), bounds.right()));
+    assert!((line.top() - (bounds.top() + 6.0)).abs() < 0.01, "{line:?}");
+}
+
+/// A value drawing's scaled expression decides its typed unit: seconds shown as milliseconds
+/// multiply by 1000, while a raw millisecond or percentage expression keeps the raw number.
+#[test]
+fn a_draw_value_readout_inverts_its_expression_and_keeps_raw_units() {
+    use suhina_device_sdk::ui::{Draw, TextAlign, UiValue};
+    let control = |expression: UiValue, suffix: &str, id: &str| CustomControl {
+        widget: None,
+        visible_when: None,
+        active_when: None,
+        id: id.into(),
+        name: id.into(),
+        tooltip: String::new(),
+        bounds: [0.0, 0.0, 64.0, 24.0],
+        gesture: UiGesture::Drag,
+        x: None,
+        y: Some(UiBinding::new(id)),
+        drawing: vec![Draw::Value {
+            align: TextAlign::Center,
+            position: [UiValue::from(32.0), UiValue::from(6.0)],
+            value: expression,
+            prefix: String::new(),
+            suffix: suffix.into(),
+            color: [255; 4],
+            size: 10.0,
+            decimals: 1,
+        }],
+    };
+    let mut attack = parameter("attack", false);
+    attack.unit = "s".into();
+    let parameters = [attack];
+    let expression = UiValue::parameter("attack", false) * UiValue::from(1000.0);
+    let ms = control(expression.clone(), " ms", "attack");
+    let drawings = ms.drawings_with_palette(&widget_palette());
+    let values = Values::new(&parameters);
+    let shown = shown_format(&ms, &drawings, &parameters);
+    assert!(matches!(shown, ShownFormat::Readout { .. }));
+    let raw = shown.typed(250.0, parameters[0].value, &values);
+    assert!((raw - 0.25).abs() < 1e-9, "250 ms should set 0.25 s: {raw}");
+    let shown_again = readout_at(&expression, &parameters[0], raw, &values);
+    assert!((shown_again - 250.0).abs() < 1e-6, "the display should read 250 ms, not {shown_again}");
+
+    let mut delay = parameter("delay", false);
+    delay.min = 0.0;
+    delay.max = 4000.0;
+    delay.value = 1200.0;
+    delay.unit = "ms".into();
+    let parameters = [delay];
+    let expression = UiValue::parameter("delay", false);
+    let raw_ms = control(expression.clone(), " ms", "delay");
+    let drawings = raw_ms.drawings_with_palette(&widget_palette());
+    let values = Values::new(&parameters);
+    let shown = shown_format(&raw_ms, &drawings, &parameters);
+    let raw = shown.typed(250.0, parameters[0].value, &values);
+    assert!((raw - 250.0).abs() < 1e-9, "a raw millisecond display stores 250: {raw}");
+    assert!((readout_at(&expression, &parameters[0], raw, &values) - 250.0).abs() < 1e-6);
+
+    let mut gain = parameter("gain", false);
+    gain.min = -24.0;
+    gain.max = 24.0;
+    gain.value = 0.0;
+    gain.unit = "dB".into();
+    let db = control(UiValue::parameter("gain", false), " dB", "gain");
+    let drawings = db.drawings_with_palette(&widget_palette());
+    let parameters = [gain];
+    let values = Values::new(&parameters);
+    let shown = shown_format(&db, &drawings, &parameters);
+    assert!((shown.typed(-6.0, parameters[0].value, &values) + 6.0).abs() < 1e-9);
+
+    let mut amount = parameter("amount", false);
+    amount.min = 0.0;
+    amount.max = 100.0;
+    amount.value = 40.0;
+    amount.unit = "%".into();
+    let parameters = [amount];
+    let raw_percent = control(UiValue::parameter("amount", false), " %", "amount");
+    let drawings = raw_percent.drawings_with_palette(&widget_palette());
+    let values = Values::new(&parameters);
+    let shown = shown_format(&raw_percent, &drawings, &parameters);
+    let raw = shown.typed(50.0, parameters[0].value, &values);
+    assert!((raw - 50.0).abs() < 1e-9, "a raw percentage display stores 50: {raw}");
+}
+
+/// A dial's computed readout is inverted so a typed number sets the value shown, and typed input
+/// follows the primary binding even when the control has an X binding too.
+#[test]
+fn dial_readouts_and_two_axis_controls_pick_the_primary_unit() {
+    use suhina_device_sdk::ui::TextFormat;
+    let layout =
+        suhina_device_registry::layout("fm-synth").and_then(|layout| layout.as_ref().ok()).expect("FM Synth layout");
+    let canvas = layout.ui.as_ref().expect("compact canvas");
+    let dial = canvas.controls.iter().find(|c| c.id == "op1.phase_wave").expect("Op Phase dial");
+    let mut phase = parameter("op1.phase", false);
+    phase.unit = "%".into();
+    let parameters = [phase];
+    let drawings = dial.drawings_with_palette(&widget_palette());
+    let values = Values::new(&parameters);
+    let shown = shown_format(dial, &drawings, &parameters);
+    assert!(matches!(shown, ShownFormat::Readout { .. }), "Phase shows degrees, not raw 0..1");
+    let half = shown.typed(180.0, parameters[0].value, &values);
+    assert!((half - 0.5).abs() < 1e-9, "180 degrees should set phase 0.5: {half}");
+    let quarter = shown.typed(90.0, parameters[0].value, &values);
+    assert!((quarter - 0.25).abs() < 1e-9, "90 degrees should set phase 0.25: {quarter}");
+
+    let rate = canvas.controls.iter().find(|c| c.id == "lfo2Rate_main_low").expect("LFO 2 Rate dial");
+    let rate_parameters = [parameter("lfo2Rate", false)];
+    let drawings = rate.drawings_with_palette(&widget_palette());
+    let values = Values::new(&rate_parameters);
+    let shown = shown_format(rate, &drawings, &rate_parameters);
+    let one_hz = shown.typed(1.0, rate_parameters[0].value, &values);
+    let expected = 3.912023005428146 / 7.313220387090301;
+    assert!((one_hz - expected).abs() < 1e-6, "typing 1 Hz should set the mapped rate: {one_hz} vs {expected}");
+
+    let expanded = layout.expanded.as_ref().expect("expanded canvas");
+    let handle = expanded.controls.iter().find(|c| c.id == "filter_point_x").expect("filter handle");
+    let mut frequency = parameter("filterFreq", true);
+    frequency.unit = "Hz".into();
+    let mut resonance = parameter("filterRes", false);
+    resonance.unit = "%".into();
+    let parameters = [frequency, resonance];
+    let drawings = handle.drawings_with_palette(&widget_palette());
+    let values = Values::new(&parameters);
+    let shown = shown_format(handle, &drawings, &parameters);
+    assert_eq!(shown, ShownFormat::Format(TextFormat::Percent), "typed input edits Y (resonance)");
+    assert_eq!(shown.typed(50.0, 0.2, &values), 0.5);
+}
+
+/// A non-monotonic computed readout is not inverted by endpoint direction alone, and falls back
+/// to its format; a value drawing falls back to its raw parameter value.
+#[test]
+fn a_non_monotonic_readout_is_not_inverted_as_monotonic() {
+    use suhina_device_sdk::ui::{TextFormat, UiValue};
+    let parameters = [parameter("phase", false)];
+    let expression = (UiValue::parameter("phase", false) * UiValue::from((2.5 * std::f64::consts::PI) as f32)).sin();
+    let values = Values::new(&parameters);
+    assert_eq!(
+        invert_readout(&expression, &parameters[0], 0.5, &values),
+        None,
+        "a folded sin readout has no monotonic inverse"
+    );
+    let dial = ShownFormat::Readout {
+        expression: expression.clone(),
+        parameter: "phase".into(),
+        fallback: TextFormat::Percent,
+    };
+    assert_eq!(dial.typed(50.0, parameters[0].value, &values), 0.5, "the dial format applies on fallback");
+    let value = ShownFormat::Readout { expression, parameter: "phase".into(), fallback: TextFormat::Number };
+    assert_eq!(value.typed(0.7, parameters[0].value, &values), 0.7, "a value drawing falls back to the raw value");
+}
+
+/// Inversion evaluates computed readouts against the canvas's host values, not zero for `#time`.
+#[test]
+fn a_computed_readout_inverts_with_the_canvases_host_values() {
+    use suhina_device_sdk::ui::UiValue;
+    let mut phase = parameter("phase", false);
+    phase.min = 0.0;
+    phase.max = 100.0;
+    phase.value = 25.0;
+    let parameters = [phase];
+    let expression = UiValue::parameter("phase", false) * UiValue::from(2.0)
+        + UiValue::parameter(suhina_device_sdk::ui::TIME_ID, false) * UiValue::from(-1.0);
+    let timed = Values { time: 10.0, ..Values::new(&parameters) };
+    let raw = invert_readout(&expression, &parameters[0], 10.0, &timed).expect("p = 10 shows 10 at time 10");
+    assert!((raw - 10.0).abs() < 1e-6, "typing the shown 10 sets 10: {raw}");
+    let untimed = Values::new(&parameters);
+    let raw = invert_readout(&expression, &parameters[0], 10.0, &untimed).expect("2p = 10 without time");
+    assert!((raw - 5.0).abs() < 1e-6, "without the host time the same readout would set 5: {raw}");
+}
+
+/// A composite control's typed line follows its primary parameter, not an unrelated value
+/// drawing that happens to come first; several tied value drawings (a meter's scale ticks) are
+/// not a single readout and typed input sets the parameter directly.
+#[test]
+fn a_composite_controls_value_readouts_follow_its_primary_parameter() {
+    use suhina_device_sdk::ui::{Draw, TextAlign, TextFormat, UiValue};
+    let layout =
+        suhina_device_registry::layout("multiband").and_then(|layout| layout.as_ref().ok()).expect("Multiband layout");
+    let canvas = layout.ui.as_ref().expect("compact canvas");
+    let meter = canvas.controls.iter().find(|c| c.id == "meter").expect("Output meter");
+    let mut meter_range = parameter("meterRange", false);
+    meter_range.min = 12.0;
+    meter_range.max = 96.0;
+    meter_range.value = 60.0;
+    meter_range.unit = "dB".into();
+    let parameters = [meter_range];
+    let values = Values::new(&parameters);
+    let bounds = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(meter.bounds[2], meter.bounds[3]));
+    let drawings = meter.drawings_with_palette(&widget_palette());
+    let line = readout_line(meter, &drawings, bounds, &values).expect("meter range readout line");
+    assert!((line.top() - (bounds.top() + 136.0)).abs() < 0.01, "the range readout is at the meter's bottom: {line:?}");
+    assert!((line.top() - (bounds.top() + 11.0)).abs() > 50.0, "the line must not sit on the Peak readout: {line:?}");
+    let shown = shown_format(meter, &drawings, &parameters);
+    assert_eq!(shown, ShownFormat::Format(TextFormat::Number), "the scale ticks are not a single readout");
+    assert_eq!(shown.typed(60.0, parameters[0].value, &values), 60.0, "typing 60 dB keeps a 60 dB range");
+
+    let control = CustomControl {
+        widget: None,
+        visible_when: None,
+        active_when: None,
+        id: "composite".into(),
+        name: "Composite".into(),
+        tooltip: String::new(),
+        bounds: [0.0, 0.0, 64.0, 24.0],
+        gesture: UiGesture::Drag,
+        x: None,
+        y: Some(UiBinding::new("gain")),
+        drawing: vec![
+            Draw::Value {
+                align: TextAlign::Center,
+                position: [UiValue::from(32.0), UiValue::from(2.0)],
+                value: UiValue::from(0.0),
+                prefix: String::new(),
+                suffix: " %".into(),
+                color: [255; 4],
+                size: 10.0,
+                decimals: 0,
+            },
+            Draw::Value {
+                align: TextAlign::Center,
+                position: [UiValue::from(32.0), UiValue::from(14.0)],
+                value: UiValue::parameter("gain", false),
+                prefix: String::new(),
+                suffix: " dB".into(),
+                color: [255; 4],
+                size: 10.0,
+                decimals: 1,
+            },
+        ],
+    };
+    let mut gain = parameter("gain", false);
+    gain.unit = "dB".into();
+    let parameters = [gain];
+    let values = Values::new(&parameters);
+    let drawings = control.drawings_with_palette(&widget_palette());
+    let bounds = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(64.0, 24.0));
+    let line = readout_line(&control, &drawings, bounds, &values).expect("gain readout line");
+    assert!((line.top() - (bounds.top() + 14.0)).abs() < 0.01, "the gain readout, not the unrelated percent: {line:?}");
+    let shown = shown_format(&control, &drawings, &parameters);
+    assert!(matches!(shown, ShownFormat::Readout { .. }));
+    assert_eq!(shown.typed(0.75, parameters[0].value, &values), 0.75, "the gain identity readout keeps the raw value");
+}
+
+/// Typing a new range into the Multiband meter's canvas sets the range directly, rather than
+/// inverting one of its scale ticks and clamping it to the tick range.
+#[test]
+fn typing_a_meter_range_on_the_canvas_sets_the_range() {
+    use suhina_device_sdk::ui::DeviceUi;
+    let layout =
+        suhina_device_registry::layout("multiband").and_then(|layout| layout.as_ref().ok()).expect("Multiband layout");
+    let compact = layout.ui.as_ref().expect("compact canvas");
+    let meter = compact.controls.iter().find(|c| c.id == "meter").expect("Output meter");
+    let mut control = meter.clone();
+    control.bounds = [0.0, 0.0, 48.0, 148.0];
+    let canvas = Arc::new(DeviceUi { size: [48.0, 148.0], controls: vec![control], ..Default::default() });
+    let mut meter_range = parameter("meterRange", false);
+    meter_range.min = 12.0;
+    meter_range.max = 96.0;
+    meter_range.value = 30.0;
+    meter_range.unit = "dB".into();
+    let mut events = click_to_focus(Pos2::new(24.0, 74.0));
+    events.push(vec![egui::Event::Text("60".into())]);
+    events.push(key(egui::Key::Enter));
+    let actions = frames(&canvas, Vec2::new(48.0, 148.0), &[meter_range], events);
+    let typed = actions
+        .iter()
+        .filter(|a| a.params["param"] == "meterRange")
+        .filter_map(|a| a.params["value"].as_f64())
+        .next_back();
+    assert_eq!(typed, Some(60.0), "typing 60 sets a 60 dB range: {actions:?}");
+}
+
+/// Typing a percentage into a Lion matrix cell stores the bipolar fraction shown.
+#[test]
+fn typing_a_matrix_cell_percent_sets_the_bipolar_amount() {
+    use suhina_device_sdk::ui::DeviceUi;
+    let layout = suhina_device_registry::layout("lion").and_then(|layout| layout.as_ref().ok()).expect("Lion layout");
+    let expanded = layout.expanded.as_ref().expect("expanded canvas");
+    let cell = expanded
+        .controls
+        .iter()
+        .find(|c| c.y.as_ref().is_some_and(|b| b.parameter == "modInputLfo1"))
+        .expect("matrix cell");
+    let mut control = cell.clone();
+    control.bounds = [0.0, 0.0, 59.0, 13.0];
+    control.visible_when = None;
+    let canvas = Arc::new(DeviceUi { size: [59.0, 13.0], controls: vec![control], ..Default::default() });
+    let mut amount = parameter("modInputLfo1", false);
+    amount.min = -1.0;
+    amount.max = 1.0;
+    amount.value = 0.0;
+    amount.unit = "%".into();
+    let mut events = click_to_focus(Pos2::new(29.5, 6.5));
+    events.push(vec![egui::Event::Text("50".into())]);
+    events.push(key(egui::Key::Enter));
+    let actions = frames(&canvas, Vec2::new(59.0, 13.0), &[amount], events);
+    let typed = actions
+        .iter()
+        .filter(|a| a.params["param"] == "modInputLfo1")
+        .filter_map(|a| a.params["value"].as_f64())
+        .next_back();
+    assert_eq!(typed, Some(0.5), "typing 50 sets half: {actions:?}");
+}
+
+/// A two-axis control's typed line and shown format follow its primary (Y) axis, not an X-axis
+/// text drawing that comes first.
+#[test]
+fn a_two_axis_controls_typed_line_follows_its_primary_axis() {
+    use suhina_device_sdk::ui::{Draw, TextAlign, TextFormat, UiValue};
+    let text = |parameter: &str, format: TextFormat, y: f32| Draw::Text {
+        position: [UiValue::from(32.0), UiValue::from(y)],
+        text: String::new(),
+        color: [255; 4],
+        size: 10.0,
+        parameter: Some(parameter.into()),
+        decimals: 0,
+        align: TextAlign::Center,
+        format,
+    };
+    let control = CustomControl {
+        widget: None,
+        visible_when: None,
+        active_when: None,
+        id: "two-axis".into(),
+        name: "Two axis".into(),
+        tooltip: String::new(),
+        bounds: [0.0, 0.0, 64.0, 32.0],
+        gesture: UiGesture::Drag,
+        x: Some(UiBinding::new("cutoff")),
+        y: Some(UiBinding::new("gain")),
+        drawing: vec![text("cutoff", TextFormat::Frequency, 2.0), text("gain", TextFormat::Decibels, 18.0)],
+    };
+    let mut cutoff = parameter("cutoff", false);
+    cutoff.unit = "Hz".into();
+    let mut gain = parameter("gain", false);
+    gain.unit = "dB".into();
+    let parameters = [cutoff, gain];
+    let values = Values::new(&parameters);
+    let bounds = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(64.0, 32.0));
+    let drawings = control.drawings_with_palette(&widget_palette());
+    let line = readout_line(&control, &drawings, bounds, &values).expect("Y axis readout line");
+    assert!((line.top() - (bounds.top() + 18.0)).abs() < 0.01, "the gain readout, not cutoff: {line:?}");
+    assert_eq!(shown_format(&control, &drawings, &parameters), ShownFormat::Format(TextFormat::Decibels));
+    let x_only = CustomControl { drawing: vec![text("cutoff", TextFormat::Frequency, 2.0)], ..control };
+    let drawings = x_only.drawings_with_palette(&widget_palette());
+    let line = readout_line(&x_only, &drawings, bounds, &values).expect("X axis text fallback");
+    assert!((line.top() - (bounds.top() + 2.0)).abs() < 0.01, "the only bound text is on the X axis: {line:?}");
+}
+
 /// The Bus Compressor's compact Dry/Wet readout carries its percentage format, so typing 50 sets
 /// 50 % rather than clamping to 100 % as a raw value.
 #[test]
@@ -4305,9 +4808,9 @@ fn bus_compressor_dry_wet_takes_a_typed_percentage() {
     let control = canvas.controls.iter().find(|c| c.id == "mix").expect("Dry/Wet control");
     let parameter = parameters.iter().find(|p| p.id == "mix").expect("Dry/Wet parameter");
     let drawings = control.drawings_with_palette(&widget_palette());
-    let format = shown_format(control, &drawings, parameter, canvas, &values);
-    assert_eq!(format, suhina_device_sdk::ui::TextFormat::Percent);
-    assert_eq!(typed_in_shown_unit(50.0, format, parameter.value), 0.5);
+    let shown = shown_format(control, &drawings, &parameters);
+    assert_eq!(shown, ShownFormat::Format(suhina_device_sdk::ui::TextFormat::Percent));
+    assert_eq!(shown.typed(50.0, parameter.value, &values), 0.5);
 }
 
 /// The EQ's canvas follows its room: given a taller place it grows to it (its display with it),
