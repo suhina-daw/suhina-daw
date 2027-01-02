@@ -185,17 +185,22 @@ The engine signals the host, the host processes and signals
 back. Primitives: a futex in the shared memory on Linux; duplicated auto-reset events on
 Windows, waited on together with a high-resolution waitable timer that wakes the wait 1 ms
 before the deadline, the rest spent yielding, so a miss ends on time and not on the system
-timer's next 15.6 ms tick (#211); on macOS, checks with short naps between them — measured on
-an M3, a mac wait that only yields never sleeps, and the timeshare scheduler then demotes the
-thread for burning a core and steers it to the efficiency cores, where its round trip misses
-the deadline: 138 µs at rest, p50 651 µs and growing to 17 % of blocks late with three busy
-processes on the machine. A nap counts as waiting and the demotion does not accumulate;
-250 µs caps each requested sleep, although OS scheduling can delay the actual wake-up. A semaphore wait
-remains the surest wake, and the reason it has not landed: Mach semaphores live in one task
-and cannot be shared with another process by name (their send rights would have to go over
-Mach IPC), and named POSIX semaphores answer `sem_open` across processes but Darwin has no
-`sem_timedwait` to end a wait by its deadline. The host's
-audio thread runs at the engine's real-time priority (MMCSS "Pro Audio" on Windows;
+timer's next 15.6 ms tick (#211).
+
+On macOS 14.4 and later both sides use Apple's
+[shared address waits](https://github.com/apple-oss-distributions/libplatform/blob/main/include/os/os_sync_wait_on_address.h).
+Opening the link looks up `os_sync_wait_on_address_with_timeout` and
+`os_sync_wake_by_address_all` together. After a short spin the kernel compares the shared
+32-bit word and waits only if it still has the expected value. This covers a reply that
+arrives just before the wait. The timeout is the remaining time in nanoseconds on the
+Mach absolute clock. After a wake, interruption or timeout the caller checks the word
+and deadline again. Each side can wake the other as soon as its work is ready.
+
+If either function is missing or the system refuses a wait, the fallback spins for up
+to 40 µs and sleeps for up to 250 µs at a time. Scheduling can delay the wake. Yielding
+alone kept the thread runnable and led to scheduler demotion on an M3 under load.
+
+The host's audio thread runs at the engine's real-time priority (MMCSS "Pro Audio" on Windows;
 `SCHED_FIFO` on macOS). The engine waits at most the rest of the block's time.
 On a miss it outputs the plug-in's input (an effect) or silence (an instrument) for that block
 and counts the miss. Repeated unanswered requests, a dead process or an unanswered ping mark the plug-in
@@ -262,19 +267,32 @@ rely on `crates/dsp` flooring filter state at `DENORMAL_FLOOR` and software stat
 A late reply resets the hang counter when the next request is accepted: missing
 an audio deadline does not mean the host stopped answering. Superseded starts
 after a rate change are unloaded off the session thread, like accepted instances.
-With measured render lead, the deadline is when the device will take the block: the complete
-device periods covered by queued frames, plus what is left until the device's next take, a
-period after its last one (each read of the ring marks the time once its frames are gone),
-minus 3 ms. When that take needs more frames than the block (a device period longer than the
-engine block), the block has only its share of the time left, by frames, so the blocks after
-it still have theirs. No take yet, or one more than a period ago (overdue), adds nothing, and
-half a render batch is the floor in every case. Counting from
-the next take matters most with an armed track's queue of one block, which is empty after
-every take: from the queued periods alone each block had half its playing time, a quarter
-less again before a bus with plug-ins, though the device needed it a whole period later, and
-a heavy instrument with an effect after it missed nearly every block while its track was
-armed (#1494). All internal chunks
-of the batch share that absolute deadline: the 1024-frame internal limit must neither
+
+With measured render lead, the engine counts complete device periods in the queue and the
+time left until the next take, one period after the last callback (#1494). When the next take
+needs several more blocks, each gets its share of the remaining time by frame count. Before
+the first callback or when the next one is overdue, that share is zero.
+
+The engine normally reserves 3 ms of this total for finishing the mix and scheduling. It
+always leaves the plug-ins at least 80 % of this block's share of the time until the next
+take. The half-batch minimum still applies. With a track armed, the queue can empty on
+every take. At 48 kHz with 128 frames, a block starting immediately then gets 2.13 ms of
+the 2.67 ms period before any bus shares. One downstream bus with a plug-in, including
+Main, leaves the track 1.60 ms. A later start leaves less time until the half-batch
+minimum applies. This changes neither the queue depth nor delay compensation.
+
+The 0.53 ms left in the immediate-start example must cover the remaining mix and any
+early callback (#1497). A late plug-in can use up its entire share. If the rest of the
+work takes longer than the time left, the device can run out of audio. Compare device
+and input underruns alongside late plug-in blocks in the audio trace.
+
+For the relationship between the device period and real-time work, see Apple's
+[Understanding Audio Workgroups](https://developer.apple.com/documentation/audiotoolbox/understanding-audio-workgroups)
+and Ardour's [Core Audio backend](https://github.com/Ardour/ardour/blob/060b6c53ff2607c1940042a85ad65bcbd22e5c3f/libs/backends/coreaudio/coreaudio_backend.cc#L1348-L1461)
+and [thread scheduling](https://github.com/Ardour/ardour/blob/060b6c53ff2607c1940042a85ad65bcbd22e5c3f/libs/pbd/pthread_utils.cc#L465-L528).
+Suhina sets its own 80 % share for waiting on out-of-process plug-ins.
+
+All internal chunks of the batch share that absolute deadline. The 1024-frame internal limit must neither
 cap a short processing burst while queued audio covers it nor renew the time allowed
 for a hanging processor. Sustained overload still exhausts the queue and misses its
 deadline; extra processing time does not add buffered audio or latency. Playback keeps four engine blocks
@@ -329,8 +347,9 @@ longer keeps the render thread spinning for the whole wait (without that timer, 
 before 1803, on the events with their own timeout, cut a tick short, and with more than 63
 links a millisecond at a time, which may end on the system timer's next tick); on Linux and macOS on the first
 link still out, as a single link waits, which an answer on another link does not wake: on
-Linux, with several links out, it sleeps at most 100 µs at a time (`RECHECK`) and looks at
-all of them again, and on macOS each nap of at most 250 µs ends with a look at all of them. A plug-in the engine cannot watch (a
+Linux and macOS with several links out, the kernel address wait lasts at most 100 µs
+(`RECHECK`) before checking all links again. The macOS polling fallback rechecks all
+links after each nap. A plug-in the engine cannot watch (a
 stand-in in tests) is waited on for at most 50 µs at a time (`ANSWER_SLICE`), and the others
 looked at again. A wait that Windows refuses (`WAIT_FAILED`) falls back to the event's own,
 coarser timeout instead of returning at once (a wait over several links on the first link's

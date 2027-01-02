@@ -92,8 +92,8 @@ workspace forbids.
    versions are in [the plug-in protocol](../spec/plugin-protocol.md).
 4. **Block sync and deadline.** The engine signals the host, the host processes and signals
    back, on the system's own primitive (a futex on Linux, events with a high-resolution timer on
-   Windows, short naps on macOS). The host's audio thread runs at the engine's real-time
-   priority (`suhina-realtime`). The engine waits at most until the block's deadline, the one
+   Windows, shared address waits on macOS 14.4 and later, short naps on older Macs).
+   The host's audio thread runs at the engine's real-time priority (`suhina-realtime`). The engine waits at most until the block's deadline, the one
    block allowed on the audio thread (AGENTS.md rule 3); on a miss it outputs the plug-in's input
    (an effect) or silence (an instrument) and counts the miss. Repeated misses, a dead process or
    an unanswered ping mark the plug-in *crashed* or *hung*, and the engine ends the process and
@@ -209,7 +209,7 @@ Decision 7 is amended in place; scanning, editors and latency apply to them as t
   speaking the same protocol, so one hop instead of two and one place for crashes, scanning and
   editors). Decided after native CLAP and VST3 work and the cost of the yabridge path has been
   measured; yabridge's code (GPL-3.0) can be read for how it solves the same problems.
-- macOS block sync and audio workgroup details, after the prototype.
+- macOS audio workgroup details, after the prototype.
 - LV2 on Linux. ARA (LOOP-15) is [ADR 0033](0033-ara-hosting.md) (proposed).
 
 ## Consequences
