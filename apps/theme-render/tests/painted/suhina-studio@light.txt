@@ -4,9 +4,9 @@
 agent-dialog suhina-studio@light 4d63e7545f74dcdf
 arrangement suhina-studio@light ce550c3b73da2f14
 arrangement-scrolled suhina-studio@light 4b913eed81391d00
-browser suhina-studio@light c56458a663bd1c66
+browser suhina-studio@light 25c9b12cbeb4b7a5
 browser-plug-ins suhina-studio@light e3ebc156d30ff19b
-browser-search suhina-studio@light c6e1ee068b26386a
+browser-search suhina-studio@light dbbace5d98164b34
 clip-audio suhina-studio@light 5d7905b61c6ccbb7
 clip-midi suhina-studio@light 32fc77f6c33b3757
 color-menu-saved suhina-studio@light 68d6fa4ac7a9c744
@@ -53,7 +53,7 @@ new-theme-dialog suhina-studio@light c8967f9fb6098e4d
 piano-roll suhina-studio@light cfa2738affca1344
 project-dialog suhina-studio@light 0d6b05e24a5f9cf9
 quantize-menu suhina-studio@light 9b3239ced14d09ea
-quick-add suhina-studio@light 583db04e6a80011f
+quick-add suhina-studio@light a2453f70df9d353b
 sample-map suhina-studio@light 9968c5975fb704a7
 save-dialog suhina-studio@light aca536d35425dade
 settings suhina-studio@light 228c7b75bad40266

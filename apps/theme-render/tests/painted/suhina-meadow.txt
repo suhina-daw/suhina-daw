@@ -4,9 +4,9 @@
 agent-dialog suhina-meadow d4e79f695c745066
 arrangement suhina-meadow 968c8727143da17d
 arrangement-scrolled suhina-meadow 1dceab0da0ac5441
-browser suhina-meadow eca13fd4ebc40b41
+browser suhina-meadow 186240451d2c8970
 browser-plug-ins suhina-meadow 3a116af1b0ffb69f
-browser-search suhina-meadow 20e6e6abc4fcb764
+browser-search suhina-meadow 147b4b5d536d0a44
 clip-audio suhina-meadow 4237972cfaa5aa36
 clip-midi suhina-meadow 7b98c6b92aee141b
 color-menu-saved suhina-meadow 65c5f25beb856350
@@ -53,7 +53,7 @@ new-theme-dialog suhina-meadow 55f39647b3434e51
 piano-roll suhina-meadow 3d86e026311dc166
 project-dialog suhina-meadow 244b71f933d3b570
 quantize-menu suhina-meadow f08171bfd56e9f0c
-quick-add suhina-meadow 9723670f73edd891
+quick-add suhina-meadow 83da101e4f97c3fd
 sample-map suhina-meadow 5e346cb8d8f353b6
 save-dialog suhina-meadow 7422cfb0c3dd1f14
 settings suhina-meadow 8f3d092acd7d66c3

@@ -4,9 +4,9 @@
 agent-dialog nord ec48b83189c8557a
 arrangement nord 21bf03c1baa7aa2d
 arrangement-scrolled nord 35a7c8de5eae07df
-browser nord 0a9fbd3009c133d6
+browser nord 9b1527c90bbd9c89
 browser-plug-ins nord 9ce0f55d220ec84f
-browser-search nord c185a1803abcf079
+browser-search nord d9f919391140c0d3
 clip-audio nord fa1b1da51ebd4b6d
 clip-midi nord 3fdca37f0070aa74
 color-menu-saved nord ac93a28439f4034b
@@ -53,7 +53,7 @@ new-theme-dialog nord c1475fac6d674f1d
 piano-roll nord 08f108fa2c5e2397
 project-dialog nord 031c8484323f303a
 quantize-menu nord 9b64a27474b55dd5
-quick-add nord 4df2ccecc8d93c89
+quick-add nord a20c4a854c2997c5
 sample-map nord 6dd909473f578897
 save-dialog nord 2dfb6481e5b8521d
 settings nord b1db557edd61cbd5

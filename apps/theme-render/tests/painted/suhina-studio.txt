@@ -4,9 +4,9 @@
 agent-dialog suhina-studio 289dac52a4dd6d5f
 arrangement suhina-studio c12cc2334c3e0e97
 arrangement-scrolled suhina-studio 362a2f64fc763711
-browser suhina-studio c25bf927ae3c3e93
+browser suhina-studio 3f2a2b2a21185877
 browser-plug-ins suhina-studio b0141f25d59e6920
-browser-search suhina-studio c6901895f0687a18
+browser-search suhina-studio 6ccac4ede232a7d2
 clip-audio suhina-studio 097e68e9e1fab8ff
 clip-midi suhina-studio 8314ab042097fee4
 color-menu-saved suhina-studio 88c4bface0abf3ea
@@ -53,7 +53,7 @@ new-theme-dialog suhina-studio 96917ca5218250d1
 piano-roll suhina-studio cfda211c7cc7da19
 project-dialog suhina-studio e33f21be326035f0
 quantize-menu suhina-studio f46b1dc7ed78d5c6
-quick-add suhina-studio 93f062620b9e5b6e
+quick-add suhina-studio 5e47c5166767edc2
 sample-map suhina-studio d16ebdf62c1b5b63
 save-dialog suhina-studio 7cde055c0d20b2e3
 settings suhina-studio 10d213883ab96e03

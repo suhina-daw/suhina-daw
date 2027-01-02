@@ -4,9 +4,9 @@
 agent-dialog suhina-blocks c8c346e3e803f1b9
 arrangement suhina-blocks 9fefa66f22e0c82d
 arrangement-scrolled suhina-blocks 4ded1a95f5557424
-browser suhina-blocks 821f09f47b6f45c7
+browser suhina-blocks 0ec7dd2aa6ec0e14
 browser-plug-ins suhina-blocks 76b463bff12dfd93
-browser-search suhina-blocks d793be4b4fbcf656
+browser-search suhina-blocks b7b49f133f2f9dea
 clip-audio suhina-blocks 479833276235cd25
 clip-midi suhina-blocks 4c08e17d7da96417
 color-menu-saved suhina-blocks 002638e4c03b241d
@@ -53,7 +53,7 @@ new-theme-dialog suhina-blocks 03f1dba980381b7f
 piano-roll suhina-blocks 7f8fb3fef02a47e7
 project-dialog suhina-blocks d075708ed8d2b78d
 quantize-menu suhina-blocks a5910324d34eef41
-quick-add suhina-blocks ce8d3303eefc9586
+quick-add suhina-blocks a9c16b8fc7c67346
 sample-map suhina-blocks 5c9686ff60af8ebd
 save-dialog suhina-blocks ed8900fce5bde324
 settings suhina-blocks 60b1255a12e71b78

@@ -4,9 +4,9 @@
 agent-dialog suhina-glass afae9c25b5d62c8f
 arrangement suhina-glass 4b604f4a1ee0c9fb
 arrangement-scrolled suhina-glass 97b7483110fe8820
-browser suhina-glass e029d780dbfd701b
+browser suhina-glass 27bb72ab33636a65
 browser-plug-ins suhina-glass 306697d77b4209e1
-browser-search suhina-glass ef0634f5e4d522da
+browser-search suhina-glass 13e4a54d123e9f80
 clip-audio suhina-glass 9b360836c19947c3
 clip-midi suhina-glass f3eec582381e2baf
 color-menu-saved suhina-glass 0a010b2c66dde3fb
@@ -53,7 +53,7 @@ new-theme-dialog suhina-glass 41b836344d648ec8
 piano-roll suhina-glass b5995d1e787aa019
 project-dialog suhina-glass 42e590ec49232663
 quantize-menu suhina-glass f257821ef72710e9
-quick-add suhina-glass f6e39cad2ecee32d
+quick-add suhina-glass e552fec2c17b7499
 sample-map suhina-glass 82d28a04ba4c66ee
 save-dialog suhina-glass b088ca071da9c736
 settings suhina-glass 5afa9344b7bd566f
