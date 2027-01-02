@@ -973,6 +973,9 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   Scan again to pick up the input counts of VST2
   effects already in the catalog (#1816).
 
+- When a VST3 plug-in restarts, a value Suhina set earlier can no longer replace the
+  latest setting for the same control.
+
 ### M8 UI (in progress)
 - `suhina` opens a Live Set (as an argument, or dropped on the window) or `--demo`, plays it
   stopped on the output chosen in Settings › Audio and shows the **Launcher view**: tracks as
