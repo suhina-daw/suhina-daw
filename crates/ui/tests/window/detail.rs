@@ -289,7 +289,7 @@ fn a_folded_strip_keeps_its_hint_under_the_preset_hover_text() {
 }
 
 /// The device menu's name fields drop a draft from another device at the same place, so a
-/// preset that replaces it shows its own name in Rename and Save as preset….
+/// preset that replaces it shows its own name in Rename and an empty one to save a preset under.
 #[test]
 fn a_devices_menu_fields_follow_a_new_device_at_the_same_place() {
     let mut session = Session::new(suhina_session::blank_project());
@@ -302,7 +302,7 @@ fn a_devices_menu_fields_follow_a_new_device_at_the_same_place() {
     harness.get_by_label("Device Warm FM Bass").click_secondary();
     harness.run();
     assert_eq!(harness.get_by_label("Rename Warm FM Bass").value().as_deref(), Some("Warm FM Bass"));
-    assert_eq!(harness.get_by_label("Preset name for Warm FM Bass").value().as_deref(), Some("Warm FM Bass"));
+    assert_eq!(harness.get_by_label("Preset name for Warm FM Bass").value().as_deref(), Some(""));
     harness.key_press(Key::Escape);
     harness.run();
     assert!(harness.query_by_label("Preset name for Warm FM Bass").is_none());
@@ -311,7 +311,7 @@ fn a_devices_menu_fields_follow_a_new_device_at_the_same_place() {
     harness.get_by_label("Device Struck FM Keys").click_secondary();
     harness.run();
     assert_eq!(harness.get_by_label("Rename Struck FM Keys").value().as_deref(), Some("Struck FM Keys"));
-    assert_eq!(harness.get_by_label("Preset name for Struck FM Keys").value().as_deref(), Some("Struck FM Keys"));
+    assert_eq!(harness.get_by_label("Preset name for Struck FM Keys").value().as_deref(), Some(""));
     // What is typed into the open menu survives the frames while typing.
     harness.get_by_label("Preset name for Struck FM Keys").click();
     harness.run();

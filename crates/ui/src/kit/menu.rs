@@ -51,7 +51,10 @@ pub(crate) fn scrolled<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R 
             let shown = content(ui);
             // The keys moved to an entry outside what shows: a delta, which this menu's scroll area
             // takes, where a target would reach the view behind the menu too.
-            let focused = ui.memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id));
+            // Not in the frame of a click: reading a widget that has the focus and is not under the
+            // pointer then takes the focus from it, as from the field an entry just gave it to.
+            let keys = ui.input(|i| !i.pointer.any_pressed() && !i.pointer.any_released());
+            let focused = ui.memory(|m| m.focused()).filter(|_| keys).and_then(|id| ui.ctx().read_response(id));
             if let Some(entry) = focused.filter(|r| r.layer_id == ui.layer_id() && r.gained_focus()) {
                 let view = ui.clip_rect();
                 let past = (entry.rect.bottom() - view.bottom()).max(0.0) - (view.top() - entry.rect.top()).max(0.0);
