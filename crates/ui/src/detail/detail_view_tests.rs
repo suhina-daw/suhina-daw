@@ -297,6 +297,26 @@ fn the_picture_of_the_devices_has_a_plug_ins_parameters() {
     assert!(!has(&words(false), "Mix"), "one that is missing has none");
 }
 
+/// A screen reader passes over the picture's controls, in the frame it is drawn too.
+#[test]
+fn the_picture_of_the_devices_has_nothing_to_press() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let (mut project, _, _) = lfo_project(false);
+    project.channels[0].devices = vec![Device::new("Verb", DeviceKind::Builtin("utility".into()))];
+    project.assign_ids().unwrap();
+    let mut harness = egui_kittest::Harness::builder().allow_missing_glyphs().build_ui(move |ui| {
+        let _frame = crate::kit::native_css::frame(ui);
+        let _window = crate::kit::element::WINDOW.enter();
+        let nam = crate::detail::device_widgets::Lists::default();
+        assert!(chain_picture(ui, &project, TrackId(1), &mut |_, _| None, nam).is_some());
+        ui.label("After");
+    });
+    harness.run_steps(2);
+    let hidden = |label: &str| harness.get_by_label(label).accesskit_node().is_hidden();
+    assert!(hidden("Device Verb"));
+    assert!(!hidden("After"), "what is drawn after it is still told");
+}
+
 /// The LFO panel's Map button arms a slot; clicking a target parameter on another device of the
 /// track emits `lfo.map` for that slot, target and parameter.
 #[test]

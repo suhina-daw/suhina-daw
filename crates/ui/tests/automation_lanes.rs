@@ -262,14 +262,14 @@ fn in_a_short_view_no_returns_lane_lies_over_mains() {
     };
     let apart = |h: &Harness<'static, App>| {
         let main = area(h, "Main").expect("Main's lane shows");
-        for name in ["A Return", "B Return"] {
+        for name in ["A FX", "B FX"] {
             let shared = area(h, name).map_or(0.0, |r| r.intersect(main).height().max(0.0));
             assert_eq!(shared, 0.0, "{name}'s lane lies over Main's");
         }
         main
     };
     let main = apart(&harness);
-    let returns = harness.get_by_label("Track A Return").rect();
+    let returns = harness.get_by_label("Track A FX").rect();
     harness.hover_at(returns.center());
     harness.run();
     harness.input_mut().events.push(egui::Event::MouseWheel {
@@ -281,11 +281,11 @@ fn in_a_short_view_no_returns_lane_lies_over_mains() {
     });
     harness.run();
     assert_eq!(apart(&harness), main, "Main stays where it is");
-    let b = area(&harness, "B Return").expect("the wheel brings B Return's lane into view");
+    let b = area(&harness, "B FX").expect("the wheel brings B FX's lane into view");
     assert!(b.height() > 20.0, "with room to edit it: {b:?}");
     let tracks: Vec<TrackId> = {
         let project = harness.state().session().expect("a session").project();
-        project.tracks.iter().filter(|t| t.name == "B Return").map(|t| t.id).collect()
+        project.tracks.iter().filter(|t| t.name == "B FX").map(|t| t.id).collect()
     };
     click_at(&mut harness, Pos2::new(b.left() + 200.0, b.center().y));
     assert_eq!((volume_beats(&harness, tracks[0]).len(), volume_beats(&harness, TrackId::MAIN).len()), (1, 0));

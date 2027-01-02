@@ -4499,6 +4499,8 @@ fn a_sample_dragged_from_the_system_highlights_the_pad_it_will_fill() {
         .input_mut()
         .hovered_files
         .push(egui::HoveredFile { path: Some(folder.join("Drums").join("Snare.wav")), ..Default::default() });
+    // Past the frame that draws the status bar's picture of the changed kit, its buttons included.
+    harness.step();
     let bank8 = harness.get_by_label("Show bank 8").rect().center();
     harness.hover_at(bank8);
     harness.step();

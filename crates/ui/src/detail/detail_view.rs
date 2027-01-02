@@ -293,6 +293,8 @@ pub(crate) fn chain_picture(
     {
         let mut away = ui.new_child(egui::UiBuilder::new().max_rect(area));
         away.set_clip_rect(area);
+        // A picture is nothing to read or press: a screen reader passes over its controls.
+        ctx.accesskit_node_builder(away.unique_id(), |node| node.set_hidden());
         let el = crate::kit::element::DETAIL.enter();
         let mut styled = el.ui(&mut away);
         let painter = styled.painter_at(area);
