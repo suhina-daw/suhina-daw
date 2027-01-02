@@ -9,6 +9,12 @@ fn admission_and_late_completion_have_no_timing_dependency() {
     let first = Permit::acquire().unwrap();
     let second = Permit::acquire().unwrap();
     assert!(Permit::acquire().is_err());
+    let mut session = crate::Session::new(crate::blank_project());
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/struck-chord.wav");
+    session.execute("clip.addFiles", &serde_json::json!({"paths":[file],"track":3,"start":0})).unwrap();
+    let find = serde_json::json!({"track":3,"index":0,"start":0,"end":2});
+    let error = session.execute("clip.findNotes", &find).unwrap_err();
+    assert!(String::from(error).contains("workers are busy"));
     drop(first);
     let replacement = Permit::acquire().unwrap();
     assert!(Permit::acquire().is_err());

@@ -49,6 +49,7 @@ mod metronome_sounds;
 mod midi;
 mod midi_output;
 mod modulation;
+mod note_edits;
 mod note_expression;
 mod note_gestures;
 mod note_ids;

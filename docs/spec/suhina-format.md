@@ -11,7 +11,7 @@ covers:
 
 # The .suhina project file
 
-Suhina's own project file ([ADR 0010](../decisions/0010-project-files.md)), version 36 (the last
+Suhina's own project file ([ADR 0010](../decisions/0010-project-files.md)), version 37 (the last
 row of *Versions* below; `VERSION` in `crates/project-file/src/lib.rs`). It is
 UTF-8 JSON, written pretty-printed. Its parts mirror the project model
 ([ADR 0001](../decisions/0001-daw-neutral-model.md)); this lists them and what a reader accepts.
@@ -19,7 +19,7 @@ UTF-8 JSON, written pretty-printed. Its parts mirror the project model
 ```json
 {
   "format": "suhina",
-  "version": 36,
+  "version": 37,
   "project": {
     "transport": { "tempo_bpm": 120.0, "time_signature": [4, 4] },
     "tracks": [ … ], "channels": [ … ], "contents": [ … ],
@@ -123,6 +123,7 @@ Before 1.0 the number may rise often. A file saved by a pull request's test buil
 | 34 | A VST2 effect can keep the selected build's input count alongside its id. Earlier devices keep their original lookup order ([plug-in hosting](plugin-hosting.md) › Finding the replacement) | #1816 |
 | 35 | High quality's `formants` in a clip's `warp_settings`, percent 0–100: at 0 the formants move with the pitch as before, at 100 a transposed clip keeps them ([clip panel](clip-panel.md) › Warp mode settings). New clips default to 100; a file before this version reads 0, so it sounds as it did | #1739 |
 | 36 | A device added from a preset keeps its own name in the `suhina/presetOf` device extension, for the header's "Preset of …" hover text; an earlier file has no marker | — |
+| 37 | An audio content's found chord notes: the `suhina/note_edits` content extension ([chord notes](audio-chord-notes.md) › What is kept); an earlier file has none | #1862 |
 
 ## Parts
 

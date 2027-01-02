@@ -454,7 +454,7 @@ pub(crate) fn free_path(folder: &Path, name: &str) -> Result<PathBuf, CommandErr
 /// Writes interleaved stereo as a 32-bit float WAV file, through the one writer every export
 /// and preview writes with (`media::write`). A bounce rewrites whatever it wrote before, by
 /// its own new name each time.
-fn write_wav(path: &Path, rate: u32, samples: &[f32]) -> Result<(), CommandError> {
+pub(crate) fn write_wav(path: &Path, rate: u32, samples: &[f32]) -> Result<(), CommandError> {
     use suhina_media::write::WriteMode;
     suhina_media::write::write_audio_file(
         path,

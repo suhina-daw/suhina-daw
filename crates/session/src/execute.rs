@@ -34,12 +34,22 @@ impl Session {
     /// records one undo step when it changes the project; if it fails, or leaves a project that
     /// does not validate, the project is restored and an error is returned.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value, CommandError> {
+        self.execute_checked(id, params, &|_| Ok(()))
+    }
+
+    pub(crate) fn execute_checked(
+        &mut self,
+        id: &str,
+        params: &Value,
+        check_notes: &dyn Fn(&std::path::Path) -> Result<(), String>,
+    ) -> Result<Value, CommandError> {
         let result = if id == "track.setArm" {
             self.arm(params)
         } else {
-            let result = self.run(id, params);
+            let result = self.run(id, params, check_notes);
             self.finish_instrument_analysis_command(result.is_ok());
             self.refresh_instrument_analysis();
+            self.refresh_note_search();
             result
         };
         // A removal takes the selection with it before an undo can bring the object back; a
@@ -56,7 +66,12 @@ impl Session {
         result
     }
 
-    fn run(&mut self, id: &str, params: &Value) -> Result<Value, CommandError> {
+    fn run(
+        &mut self,
+        id: &str,
+        params: &Value,
+        check_notes: &dyn Fn(&std::path::Path) -> Result<(), String>,
+    ) -> Result<Value, CommandError> {
         self.pending_disk_changes.clear();
         let prepared = self.prepare(id, params)?;
         let spec = prepared.spec;
@@ -106,17 +121,18 @@ impl Session {
                 {
                     self.project = replacing.base.clone();
                 }
-                match self.apply(&prepared, params, &before) {
-                    Ok(value) => {
-                        if let Err(error) = self.flush_pending_disk_changes() {
-                            self.pending_disk_changes.clear();
-                            self.project = before;
-                            return Err(error);
-                        }
-                        self.commit(&prepared, before).map(|()| value)
-                    }
+                let applied = self.apply(&prepared, params, &before).and_then(|value| {
+                    let loaded = self.note_audio_for(&self.project)?;
+                    self.flush_pending_disk_changes()?;
+                    self.finish_note_render(check_notes)?;
+                    self.sync_note_audio(loaded);
+                    Ok(value)
+                });
+                match applied {
+                    Ok(value) => self.commit(&prepared, before).map(|()| value),
                     Err(e) => {
                         self.pending_disk_changes.clear();
+                        self.note_search.pending = None;
                         self.project = before;
                         Err(e)
                     }
@@ -147,7 +163,7 @@ impl Session {
                 .map(|_| track)
         };
         let track = if arming { hears_nothing(self) } else { None };
-        let mut value = self.run("track.setArm", params)?;
+        let mut value = self.run("track.setArm", params, &|_| Ok(()))?;
         let Some(track) = track else { return Ok(value) };
         let first = || {
             let channels = self.player().and_then(crate::Player::output_info).map_or(0, |i| i.input_channels);
@@ -160,7 +176,7 @@ impl Session {
         match self.default_input().or_else(first) {
             Some(input) => {
                 let text = commands::input_channels_text(input);
-                self.run("track.setAudioInput", &serde_json::json!({ "track": track.0, "input": text }))?;
+                self.run("track.setAudioInput", &serde_json::json!({ "track": track.0, "input": text }), &|_| Ok(()))?;
                 value["input_given"] = Value::String(text);
             }
             None => value["no_input"] = Value::Bool(true),

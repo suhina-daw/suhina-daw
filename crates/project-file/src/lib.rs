@@ -49,7 +49,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 36;
+pub const VERSION: u64 = 37;
 /// The same encoded size limit applies to opening, saving and backing up a project.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -198,21 +198,22 @@ pub fn rebase_audio(project: &mut Project, from: &Path, to: &Path, found: FoundA
         }
     }
     for content in &mut project.contents {
-        // The file a reversed clip came from is moved as a clip's file is, so that an opened
-        // project still finds it under the name its audio is decoded by.
+        // A reversed or note-edited clip also needs its original after a move.
         for extension in &mut content.extensions.0 {
-            if (extension.format.as_str(), extension.key.as_str()) != REVERSED_FROM {
-                continue;
-            }
+            let (name, original) = match (extension.format.as_str(), extension.key.as_str()) {
+                REVERSED_FROM => ("file", "absoluteFile"),
+                ("suhina", "note_edits") => ("source", "absolute"),
+                _ => continue,
+            };
             let Ok(mut value) = serde_json::from_slice::<Value>(&extension.data) else { continue };
             let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
-            let Some(source) = text("file").filter(|f| !f.is_empty()) else { continue };
-            let (file, absolute) = place(&source, text("absoluteFile").as_deref());
+            let Some(source) = text(name).filter(|f| !f.is_empty()) else { continue };
+            let (file, absolute) = place(&source, text(original).as_deref());
             let Some(object) = value.as_object_mut() else { continue };
             if let Some(relative) = relative_to(&file, &to) {
-                object.insert("file".into(), slashes(&relative).into());
+                object.insert(name.into(), slashes(&relative).into());
             }
-            object.insert("absoluteFile".into(), absolute.unwrap_or_else(|| file.display().to_string()).into());
+            object.insert(original.into(), absolute.unwrap_or_else(|| file.display().to_string()).into());
             extension.data = value.to_string().into_bytes();
         }
         for lane in &mut content.lanes {

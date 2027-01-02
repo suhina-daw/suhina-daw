@@ -79,6 +79,7 @@ mod midi;
 mod modulation;
 mod mpe_config;
 mod named;
+mod note_edits;
 mod note_expression;
 mod note_tools;
 mod notes;
@@ -152,6 +153,11 @@ pub use midi::{
     midi_commands,
 };
 pub use mpe_config::{MpeConfig, MpeMode};
+pub use note_edits::{
+    AddedNote, AudioNote, Chord as AudioChord, MAX_ADDED as MAX_ADDED_NOTES, MAX_LENGTH as MAX_NOTE_LENGTH,
+    MAX_NOTES as MAX_CHORD_NOTES, MAX_RANGE_SECONDS as MAX_NOTE_SEARCH_SECONDS, MAX_SEMITONES as MAX_NOTE_SEMITONES,
+    MIN_LENGTH as MIN_NOTE_LENGTH, NoteEdits, NoteSearchView, SearchPhase,
+};
 pub use note_expression::{Lfo, Wave as LfoWave};
 pub use notes::{MAX_NOTES_PER_CLIP, MAX_NOTES_PER_COMMAND, midi_velocity};
 pub use player::{OutputHandle, Player};
@@ -436,6 +442,7 @@ impl PreparedDawproject {
 
 pub struct Session {
     analysis: instrument_analysis::Jobs,
+    note_search: note_edits::Search,
     project: Project,
     /// This open project's identity, counted from the process's first session: a reading that
     /// must be told apart from another tab's (`project.info`), never saved.
@@ -567,6 +574,7 @@ impl Session {
         project.order_launcher_columns();
         Self {
             analysis: instrument_analysis::Jobs::default(),
+            note_search: note_edits::Search::default(),
             project,
             identity: NEXT_IDENTITY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             source: None,
@@ -941,7 +949,11 @@ impl Session {
                 _ => None,
             }),
         );
-        for (file, absolute) in named {
+        // The unedited recording is needed for the next note edit even while the
+        // clip plays a render. Only a source actually loaded by this session is trusted.
+        let sources = note_edits::placed_contents(&self.project).filter_map(NoteEdits::of).collect::<Vec<_>>();
+        let originals = sources.iter().map(|edits| (edits.source.as_str(), edits.source_absolute.as_deref()));
+        for (file, absolute) in named.chain(originals) {
             if !out.iter().any(|(f, _)| f == file) {
                 // The file that was decoded, not whatever the project's absolute path names.
                 if let Some(path) = self.loaded_path(file, absolute).filter(|p| p.is_absolute()) {
@@ -1015,7 +1027,10 @@ impl Session {
             return true;
         }
         let absolute = region.absolute_file.as_deref();
-        let Some(path) = suhina_media::locate(&region.file, absolute, &self.audio_from(), &self.audio.trusted) else {
+        let Some(path) = self
+            .note_render_path(&region.file)
+            .or_else(|| suhina_media::locate(&region.file, absolute, &self.audio_from(), &self.audio.trusted))
+        else {
             return false;
         };
         let data = match region.stream {
@@ -2167,11 +2182,18 @@ impl Session {
             crate::relink::collect_imported(self, &to)?;
             self.imported_media.clear();
         }
+        let copies = if !copy && self.source().and_then(Path::parent).is_some_and(|from| from != to) {
+            note_edits::RenderCopies::prepare(self, &to)?
+        } else {
+            note_edits::RenderCopies::default()
+        };
         let (mut project, states) = self.heard();
+        copies.point(&mut project);
         suhina_project_file::rebase_audio(&mut project, &self.audio_from(), &to, &|f, a| self.loaded_path(f, a));
         suhina_project_file::rebase_faust(&mut project, &to);
         suhina_project_file::write_file(&path, &project).map_err(|e| CommandError::new(e.0))?;
         if !copy {
+            copies.commit(self);
             self.source = Some(path.clone());
             self.history.saved_at = self.history.changes;
             self.plugins.saved(&states);
@@ -2797,12 +2819,20 @@ impl Session {
 
     fn undo(&mut self) -> Result<bool, CommandError> {
         let Some(previous) = self.history.undo.pop() else { return Ok(false) };
+        let loaded = match self.note_audio_for(&previous.project) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                self.history.undo.push(previous);
+                return Err(error);
+            }
+        };
         if let Err(error) = history::apply_disk_changes(&previous.disk, false) {
             self.history.undo.push(previous);
             return Err(CommandError::new(error));
         }
         let history::Step { project: previous_project, disk } = previous;
         let undone = std::mem::replace(&mut self.project, previous_project);
+        self.sync_note_audio(loaded);
         self.keep_counter(&undone);
         self.keep_view(&undone);
         crate::devices::remember_removed_modulations(self, &undone);
@@ -2815,12 +2845,20 @@ impl Session {
 
     fn redo(&mut self) -> Result<bool, CommandError> {
         let Some(next) = self.history.redo.pop() else { return Ok(false) };
+        let loaded = match self.note_audio_for(&next.project) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                self.history.redo.push(next);
+                return Err(error);
+            }
+        };
         if let Err(error) = history::apply_disk_changes(&next.disk, true) {
             self.history.redo.push(next);
             return Err(CommandError::new(error));
         }
         let history::Step { project: next_project, disk } = next;
         let undone = std::mem::replace(&mut self.project, next_project);
+        self.sync_note_audio(loaded);
         self.keep_counter(&undone);
         self.keep_view(&undone);
         crate::devices::remember_removed_modulations(self, &undone);

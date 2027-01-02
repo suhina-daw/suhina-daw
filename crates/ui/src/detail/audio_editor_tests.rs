@@ -46,6 +46,7 @@ fn clip_with(id: u32, length: f64, markers: &[(f64, f64)]) -> AudioClip {
         bar_beats: 4.0,
         name: format!("clip {id}"),
         others: Vec::new(),
+        notes: ClipNotes::default(),
     }
 }
 
@@ -232,6 +233,7 @@ fn delete_removes_the_picked_markers_in_one_command_and_keeps_two() {
         bar_beats: 4.0,
         name: String::new(),
         others: Vec::new(),
+        notes: ClipNotes::default(),
     };
     let state = |picked: Vec<f64>| AudioEditorState { shown: Some(clip.address.clone()), picked, ..Default::default() };
     let action = state(vec![1.0, 2.0]).delete_key(&clip).map(|a| (a.id, a.params["beats"].clone()));
@@ -254,6 +256,7 @@ fn the_loop_key_loops_a_selection_from_before_the_clips_first_beat_from_beat_0()
         bar_beats: 4.0,
         name: String::new(),
         others: Vec::new(),
+        notes: ClipNotes::default(),
     };
     let state = AudioEditorState { shown: Some(clip.address.clone()), span: Some((-0.375, 2.0)), ..Default::default() };
     let actions = state.loop_key(&clip);

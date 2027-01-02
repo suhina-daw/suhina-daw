@@ -920,3 +920,22 @@ fn the_real_writer_grows_linearly_over_noise() {
         let _ = std::fs::remove_file(&path);
     }
 }
+
+#[test]
+fn clip_wavs_keep_the_source_channels_and_fit_the_reader() {
+    let path = temp_file("clip-mono.wav");
+    cleanup(&[&path]);
+    let audio = suhina_model::AudioData { sample_rate: SR, channels: 1, samples: vec![0.25, -0.75, 0.125] };
+    super::write_clip_wav(&path, &audio).unwrap();
+    assert!(super::write_clip_wav(&path, &audio).is_err());
+    let read = decode_file(&path).unwrap();
+    assert_eq!(read.channels, 1);
+    assert_eq!(read.samples, audio.samples);
+    cleanup(&[&path]);
+
+    let stereo_limit = (1 << 30) / 8;
+    assert!(super::check_clip_wav(SR, 2, stereo_limit).is_ok());
+    assert!(super::check_clip_wav(SR, 2, stereo_limit + 1).is_err());
+    assert!(super::check_clip_wav(SR, 1, SR as usize * 3000).is_ok());
+    assert!(super::check_clip_wav(SR, 1, usize::MAX).is_err());
+}
