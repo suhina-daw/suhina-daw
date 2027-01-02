@@ -687,6 +687,40 @@ fn parameters_are_listed_set_and_kept_over_a_restart() {
     assert!(plain.params().unwrap().is_empty());
 }
 
+#[test]
+fn a_vst3_host_set_cannot_overwrite_a_newer_value_on_restart() {
+    let (mut plugin, mut audio) = start("test:vst3");
+    plugin.set_param(0, 1.0).unwrap();
+    assert_eq!(block(&mut audio, PATIENT), (Outcome::Done, 1.0));
+    // The host processes the block's reports between the ping and the next request at the latest.
+    assert!(plugin.ping());
+    plugin.set_param(0, 0.25).unwrap();
+    // Restart before another block. The earlier host set must not come back as an editor edit.
+    let mut audio = plugin.restart().unwrap();
+    assert_eq!(block(&mut audio, PATIENT), (Outcome::Done, 0.25));
+}
+
+#[test]
+fn a_host_set_supersedes_an_older_vst3_editor_change() {
+    // The test editor announces 0.75 on load. Set the gain both before the first block
+    // and after the edit has reached the session's inbox, without taking it from there.
+    for played in [false, true] {
+        let (mut plugin, mut audio) = start("test:vst3-announce");
+        if played {
+            assert_eq!(block(&mut audio, PATIENT), (Outcome::Done, 0.75));
+            assert!(plugin.ping());
+            assert!(plugin.ping());
+        }
+        plugin.set_param(0, 0.25).unwrap();
+        assert_eq!(block(&mut audio, PATIENT), (Outcome::Done, 0.25));
+        // The host runs its editor tick between requests, even if it was waiting for the first.
+        assert!(plugin.ping());
+        assert!(plugin.ping());
+        let mut audio = plugin.restart().unwrap();
+        assert_eq!(block(&mut audio, PATIENT), (Outcome::Done, 0.25), "played = {played}");
+    }
+}
+
 /// A plug-in names any value of a parameter in its own words, for automation lanes (#1205): the
 /// CLAP test gain as a percentage; the VST3 test plug-in gives no texts and an unknown parameter
 /// none, one empty text a value; the plug-in's value is left as it was.

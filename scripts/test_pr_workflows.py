@@ -10,8 +10,10 @@ Requires Git, Bash (Git for Windows on Windows), and Node.js; no network is used
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -24,6 +26,30 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 
 
 class CiChangesTests(unittest.TestCase):
+    def test_script_tests_only_print_simulated_annotations_on_failure(self):
+        ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        args = ci.split("run: python3 -m unittest discover ", 1)[1].splitlines()[0]
+        command = [sys.executable, "-m", "unittest", "discover", *shlex.split(args)]
+        with tempfile.TemporaryDirectory() as folder:
+            scripts = Path(folder) / "scripts"
+            scripts.mkdir()
+            (scripts / "test_annotations.py").write_text(
+                "import unittest\n"
+                "class Annotations(unittest.TestCase):\n"
+                "    def test_pass(self):\n"
+                "        print('::error::simulated')\n"
+                "    def test_fail(self):\n"
+                "        print('useful diagnostic')\n"
+                "        self.fail('real failure')\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(command, cwd=folder, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            output = result.stdout + result.stderr
+            self.assertNotIn("::error::simulated", output)
+            self.assertIn("useful diagnostic", output)
+            self.assertIn("real failure", output)
+
     def test_only_older_copies_of_the_same_default_branch_cache_are_retired(self):
         ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
         cleanup = ci.split("\n  cache-cleanup:\n", 1)[1].split("\n  # The render-path", 1)[0]

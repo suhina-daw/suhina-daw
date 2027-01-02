@@ -41,7 +41,7 @@ use suhina_plugins::ParamInfo;
 use suhina_plugins::scan::PluginInfo;
 
 use crate::param_notes::{Notes, ParamNotes, Reads};
-use crate::planar::{ParamQueue, Planar};
+use crate::planar::{ParamQueue, ParamSource, Planar};
 use crate::vst3::events::{BlockEvents, MidiMapping, Shown};
 use crate::vst3::params::BlockChanges;
 use vst3::Steinberg::Vst::*;
@@ -562,7 +562,7 @@ impl IComponentHandlerTrait for ComponentHandler {
         if !value.is_finite() {
             return kInvalidArgument;
         }
-        self.pending.replace(id, value.clamp(0.0, 1.0));
+        self.pending.replace(id, value.clamp(0.0, 1.0), ParamSource::Editor);
         kResultOk
     }
 
@@ -1512,7 +1512,9 @@ impl Vst3Plugin {
         let value = value.clamp(0.0, 1.0);
         // SAFETY: a live controller, for a parameter it listed.
         let _ = unsafe { controller.setParamNormalized(id, value) };
-        self.pending.push(id, value);
+        self.pending.replace_with(id, value, ParamSource::Host, || {
+            self.applied.discard(&mut self.reads.0, id);
+        });
         Ok(self.param(controller, &info))
     }
 

@@ -166,8 +166,13 @@ set, an automation lane) also goes to the edit controller on the main thread
 so the plug-in's editor follows the sound; and the host reports what was changed in its
 editor back (`param_changed`, #828; each one wakes the window, so its lane and panel follow at once, #1205), so the session keeps
 the project's values in step with it — no undo step of its own, and a change since the
-last save. A change there of a parameter an enabled lane plays turns the lane off as one undo
-step, unless it is a value the lane sent (#1205, [automation](automation.md#a-manual-change-turns-the-lane-off)).
+last save. The VST3 host keeps the source of each queued value. Only a change from the
+plug-in's editor (`performEdit`) goes back as an edit. Otherwise a value Suhina set earlier
+could overwrite a newer setting on restart. When Suhina sets a control, the host and session
+discard older edits still waiting for that control, keeping later edits and changes to other
+controls. An editor change to a parameter an enabled lane
+plays turns the lane off as one undo step, unless it is a value the lane sent
+(#1205, [automation](automation.md#a-manual-change-turns-the-lane-off)).
 While the transport is stopped, a lane sends its value at the playhead when the playhead moves
 or the lane changes, so the editor follows it stopped too; a plug-in that starts keeps the state
 it was given until then, so opening a project changes nothing in it. For automation lanes the host also names any value of a parameter in the plug-in's own

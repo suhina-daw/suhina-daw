@@ -136,7 +136,8 @@ jobs:
       - name: The updater downloads from this repository
         run: python3 scripts/updater_source.py
       - name: Script tests (release notes)
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+        # Keep simulated GitHub annotations in passing tests out of the Actions log.
+        run: python3 -m unittest discover -s scripts -p 'test_*.py' --buffer
       # Each file is a ROADMAP bullet that docs-generated.yml folds in on main.
       - name: docs/works-now files
         run: python3 scripts/works_now.py check

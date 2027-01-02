@@ -4,6 +4,25 @@
 use super::*;
 
 #[test]
+fn a_host_set_cancels_only_older_editor_reports_for_the_same_parameter() {
+    let link = suhina_ipc::Link::create(2, 16).unwrap();
+    let served = Served::open(&link.address()).unwrap();
+    let mut plugin = Vst3Plugin::load("test:vst3-announce", 1, served, 48_000.0, None).unwrap();
+    let mut changes = BlockChanges::new(plugin.pending.clone(), plugin.applied.clone(), plugin.engine.clone());
+    // The block took both edits before the main thread reported either of them.
+    plugin.pending.replace(1, 0.5, ParamSource::Editor);
+    changes.take(std::iter::empty());
+    changes.done();
+    plugin.set_param(0, 0.25).unwrap();
+    assert_eq!(plugin.tick(), [(1, 0.5)]);
+    assert_eq!(plugin.params()[0].value, 0.25);
+    plugin.pending.replace(0, 0.125, ParamSource::Editor);
+    changes.take(std::iter::empty());
+    changes.done();
+    assert_eq!(plugin.tick(), [(0, 0.125)]);
+}
+
+#[test]
 fn an_inputless_processor_receives_no_input_bus_pointer() {
     use crate::audio::Block;
     let (module, _) = open("test:vst3").unwrap();
