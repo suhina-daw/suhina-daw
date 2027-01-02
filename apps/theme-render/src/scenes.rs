@@ -280,7 +280,8 @@ pub fn with_pointer(scene: Scene, pointer: Pointer) -> Scene {
 /// Runs until nothing repaints, or for the most frames a scene may take.
 fn settle(h: &mut Window) -> Result<(), String> {
     // Something that repaints every frame (a meter) still leaves a drawn frame.
-    let _steps = h.try_run();
+    // Do not draw diagnostic frames after MAX_STEPS. Only the last frame is used.
+    let _ = h.run_ok();
     Ok(())
 }
 

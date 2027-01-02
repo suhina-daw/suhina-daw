@@ -103,25 +103,25 @@ pub(super) fn window(app: App) -> Harness<'static, App> {
 }
 
 /// Like [`window`], with `step` seconds a frame (a double-click needs frames closer together),
-/// and a second of frames for animations to settle.
+/// and up to a second for animations to settle.
 pub(super) fn window_with_step(mut app: App, step: f32) -> Harness<'static, App> {
     // The window's tests place clips, fades and markers on a bar grid.
     app.set_arrangement_grid(suhina_ui::arrangement::arrangement_view::PianoGrid::from_value("1 bar"));
     let mut harness = Harness::builder()
         .allow_missing_glyphs()
-        .allow_missing_glyphs()
+        // The builder draws a sizing pass. Give it the final fonts and the same synchronous
+        // transient detection as every later frame.
+        .with_context_setup(|ctx| {
+            theme::install(ctx);
+            suhina_ui::detail::audio_editor::find_transients_in_place(ctx, true);
+        })
         .with_size(SIZE)
         .with_step_dt(step)
         .with_max_steps((1.0 / step).ceil() as u64)
         .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
-    theme::install(&harness.ctx);
-    // An audio clip's note starts are found as the editor asks, not on a thread whose repaint
-    // could land in the middle of a test's run.
-    suhina_ui::detail::audio_editor::find_transients_in_place(&harness.ctx, true);
-    // Frames, not a run to rest: a window that repaints every frame while it settles (the
-    // sample map's grid building, an animation) would spend the run's max and fail, where
-    // these frames advance the same second.
-    harness.run_steps(((1.0_f64 / step as f64).ceil() as usize).max(1));
+    // Stop when the window settles. A sample map can keep repainting while its grid builds,
+    // so reaching the frame budget here is fine and needs no extra diagnostic frames.
+    let _ = harness.run_ok();
     harness
 }
 
@@ -145,9 +145,33 @@ pub(super) fn demo_app_with_name_field() -> App {
 }
 
 pub(super) fn arrangement_app() -> Harness<'static, App> {
-    let mut harness = window(demo_app());
-    harness.get_by_label("Arrangement view").click();
+    let mut app = demo_app();
+    app.do_action("view.arrangement", &mut Vec::new());
+    window(app)
+}
+
+/// Start in the Arrangement so each piano roll test can open its clip without first
+/// laying out the Launcher and navigating away. Keep the click that selects the clip.
+pub(super) fn piano_window(
+    mut app: App,
+    size: (f32, f32),
+    clip: &str,
+    settings: Option<suhina_ui::settings::Settings>,
+) -> Harness<'static, App> {
+    app.do_action("view.arrangement", &mut Vec::new());
+    let mut harness = Harness::builder()
+        .allow_missing_glyphs()
+        .with_context_setup(theme::install)
+        .with_size(size)
+        .with_step_dt(0.05)
+        .with_max_steps(20)
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    if let Some(settings) = settings {
+        let ctx = harness.ctx.clone();
+        harness.state_mut().set_settings(&ctx, settings);
+    }
     harness.run();
+    open_clip(&mut harness, clip);
     harness
 }
 
@@ -389,7 +413,8 @@ pub(super) fn double_click_at(harness: &mut Harness<'static, App>, at: egui::Pos
 /// clicks as a double-click.
 pub(super) fn open_clip(harness: &mut Harness<'static, App>, label: &str) {
     harness.get_by_label(label).click();
-    harness.run();
+    // step processes every queued pointer event. Let the window settle once the clip is open.
+    harness.step();
     harness.state_mut().open_selected_clip();
     harness.run();
 }

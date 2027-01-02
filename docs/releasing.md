@@ -6,6 +6,8 @@ status: current
 last_verified: 2027-01-02
 covers:
   - .github/workflows/ci.yml
+  - .github/workflows/ci-tests.yml
+  - .github/workflows/docs-generated.yml
   - .config/nextest.toml
   - scripts/install_nextest.sh
   - .github/workflows/release.yml
@@ -248,8 +250,8 @@ apply to `next`; `main follows the nightly` keeps everyone but the app `suhina-d
 moving `main`.
 
 The workflows follow the repository's default branch, `next`: `ci.yml`, `test-build.yml`
-(`cache`) and `docs-generated.yml` run on a push to the default branch and save its caches, and do
-nothing on a push to `main` (the nightly moving it); a pull request's test build compares it with
+(`cache`) and `docs-generated.yml` run on a push to the default branch. The first two save caches.
+All three skip a push to `main` when the nightly moves it. A pull request's test build compares it with
 its own base branch (`scripts/build_reuse.py`, `branch_update.py`), and `ready to merge` queues a pull
 request into `next` without waiting for a test build of it (`ready-to-merge.yml`), since the
 nightly builds `next` on every system before `main` moves. `docs-generated.yml` keeps one run at
@@ -422,7 +424,7 @@ merges only, and Settings › General allows no merge commits; the queue merged 
 **Which changes build Rust.** In a pull request and on the default branch, `ci.yml`'s
 `changes` job skips fmt, clippy and the tests when every changed file is documentation (`docs/`,
 any `.md`, `LICENSE`, `NOTICE`), a script under `scripts/` or a file under `.github/`: no Rust
-build or test reads them. A change to `ci.yml` itself or to the action that installs Rust
+build or test reads them. A change to `ci.yml`, `ci-tests.yml` or the action that installs Rust
 (`.github/actions/rust/action.yml`) still runs every job. The `docs` job runs on
 every change, so the script tests and the tests of the claim bot and the Depends on check still run,
 and so do the Depends on check itself and the settings guide export; `cargo deny` skips with the
@@ -448,9 +450,14 @@ builds is not part of the key. When a job comes to build less, a new `prefix-key
 `main` save a smaller cache: `check` has `v1-rust` since the tests moved to `test` and its old
 cache, which still held the test build, took 1.1 to 1.3 GB a system of the 10 GB. A cache nothing
 restores any more is the first GitHub evicts. Changing which paths are cached also changes
-GitHub's cache version and prevents even a partial match. The test jobs keep the same paths
-and limit what the first partition builds before it saves the cache. `gh cache list --sort
-last_accessed_at` shows what the 10 GB holds.
+GitHub's cache version and prevents even a partial match. The Linux and Windows build jobs keep the same paths
+and the `test` key. The generated command list and theme recordings use the same Rust flags
+and test profile on Linux, so both jobs restore that cache and save no copies of their own.
+After a successful build and tests on the default branch, `cache-cleanup` removes older
+dependency hashes only when a newer cache exists for the same branch, job, system,
+toolchain and cache paths. Only that job gets permission to delete Actions caches. It
+checks out no code and leaves the separate test build and release workflows' caches alone.
+`gh cache list --sort last_accessed_at` shows what the 10 GB holds.
 
 The test build follows the same rule: its `cache` job builds the test build's binaries on every
 push to `main` that changes them, only to save the cache, and pull requests' test builds restore it
@@ -476,26 +483,29 @@ seconds instead of 535 on Linux and 111 instead of 393 on Windows, and the compi
 tests a little faster still, but `suhina-ui` took 3½ to 6 minutes more to compile on Windows, and
 the slowest Windows partition went from 13½ to 19½ minutes.
 
-**How CI runs the tests.** `ci.yml`'s `test` job runs the workspace's tests with
-[cargo-nextest](https://nexte.st), split into three partitions on Linux and three on Windows, six
-runners at once. `check` runs clippy, the documentation and the vendored code's tests beside them.
-macOS runs two partitions. The first runs clippy and doc tests and saves the shared cache
-on the default branch. The second runs the device exports and the official VST3 validator.
-Both macOS results remain advisory. `cargo test` ran the test binaries one after another
-(about 140 of them, 5,000 tests): the run took 11 minutes on Windows and 19 on Linux of a 16 and
-22 minute step, much of it waiting for three binaries, the window tests
-(`crates/ui/tests/main.rs`), the theme renders (`apps/theme-render/tests/main.rs`) and the packs
-(`crates/device-registry/tests/pack.rs`), while the runner's other cores had nothing to do.
-nextest runs every test in a process of its own and the tests of every binary side by side, and
-`--partition slice:N/3` gives each runner every third test in order (every second on macOS with
-`slice:N/2`). On Linux and Windows each partition builds from the default branch's cache, which the first
-partition saves. That partition also runs `cargo test --doc`, since nextest skips doc tests.
-The second runs the native device export tests and the third drives the 32-bit host on Windows.
-This keeps both extra builds out of the cache that every runner downloads.
-The engine's tests on four render threads
-(`SUHINA_RENDER_THREADS=4`, ADR 0038 › 16) are split between the partitions the same way. They are
-picked from the workspace build with `-E "package(suhina-engine)"`, not built with `-p`: cargo
-resolves the dependencies' features for the one package then, and compiled a share of them again.
+**How CI runs the tests.** `ci.yml` calls [ci-tests.yml](../.github/workflows/ci-tests.yml)
+once for Linux and once for Windows. Each system builds the workspace tests once with
+[`cargo nextest archive`](https://nexte.st/docs/ci-features/archiving/). Its build job also runs
+the doc tests (nextest skips them) and the native device export checks. The archive is made first,
+so it contains the ordinary plug-in host before Cargo builds the one with `device-exports`.
+The archive is an artifact of that run, kept for one day. Only the build job saves dependencies
+on the default branch. On Windows, a second job builds the 32-bit plug-in host alongside the native archive.
+Each system starts its own partitions once its build jobs have ended and the archive exists.
+A failing doc test, device export check or 32-bit host fails its own job and with it `ci`.
+The partitions still run, so one run reports every failing test. Only the two bridge tests
+are left out when there is no 32-bit host to drive.
+
+Four runners per system unpack the archive in the checkout, where the paths to helper programs
+in the compiled tests point. `--partition slice:N/4` deals out every fourth test of each binary
+to a runner. The same partition runs its share of the engine tests again on four render threads
+(`SUHINA_RENDER_THREADS=4`, ADR 0038 › 16) from the unpacked binaries. The last Windows runner
+downloads the 32-bit host and drives it with the archived 64-bit bridge tests. Linux restores
+Cargo dependencies in a partition only when a theme difference calls for drawing the base.
+
+`check` runs clippy, the documentation and the vendored code's tests in parallel on Linux and
+Windows. One macOS runner does its own clippy, the full test suite, doc tests, device exports
+and the official VST3 validator. This queues for a Mac once and keeps the build local.
+The macOS result remains advisory.
 
 **The theme drawings.** Each theme drawn (seven: one for each way a theme is made) has its own test under
 `painted::themes` in `apps/theme-render/tests/painted.rs`, so nextest spreads them across the
