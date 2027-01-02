@@ -48,7 +48,8 @@ pub fn read_file(path: &Path) -> Result<Import, DawProjectError> {
         return Err(DawProjectError::MissingProject);
     }
     let version = root.attribute("version").unwrap_or_default();
-    if !version.starts_with("1.0") {
+    // Some programs still write their files, of the published format, as version 0.1.
+    if !version.starts_with("1.0") && version != "0.1" {
         return Err(DawProjectError::UnsupportedVersion(version.to_string()));
     }
 
@@ -515,7 +516,11 @@ impl<'c> Reader<'c> {
         };
         let mut channel = Channel::new(id, name);
         channel.role = role;
-        channel.solo = node.attribute("solo").and_then(xml_bool).unwrap_or(false);
+        // Other programs write `solo` on an effect channel that stays heard while tracks are soloed,
+        // as every FX track here does: taken as a solo it would silence the tracks that send it nothing.
+        let program = child(node.document().root_element(), "Application").and_then(|a| a.attribute("name"));
+        channel.solo = node.attribute("solo").and_then(xml_bool).unwrap_or(false)
+            && (role != ChannelRole::Effect || program == Some("Suhina"));
         if let Some(volume) = child(node, "Volume")
             && let Some(value) = self.real_value(volume)
         {
@@ -1028,7 +1033,7 @@ impl<'c> Reader<'c> {
                 let nested_length = number(first, "duration")
                     .map(|length| length_in_beats(length, time, tempo, nested_start.unwrap_or(0.0)));
                 if nested_start.is_some_and(|start| start.abs() > 1e-9)
-                    || nested_length.is_some_and(|length| (length - fallback).abs() > 1e-6)
+                    || nested_length.is_some_and(|length| length < fallback - 1e-6)
                     || number(first, "playStart").is_some_and(|play| play.abs() > 1e-9)
                 {
                     self.warn(format!(

@@ -595,6 +595,65 @@ fn embedded_names_that_differ_only_by_case_keep_their_own_file() {
     let _clean = std::fs::remove_dir_all(&dir);
 }
 
+/// A file written as version 0.1, as Studio Pro 8 does: tracks, folders, bare bus and effect channels,
+/// clips placed in beats and cut in seconds. Its effect channels say `solo`, which is no solo here, and
+/// a part cut from a longer file is no approximation.
+#[test]
+fn a_version_0_1_file_is_read_with_its_buses_and_no_soloed_effect_channel() {
+    let dir = folder("version-0-1");
+    let file = dir.join("song.dawproject");
+    let project = |program: &str| {
+        // A byte order mark first, as that program writes one.
+        format!(
+            "\u{feff}{}",
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<Project version="0.1">
+  <Application version="8.0.1" name="PROGRAM"/>
+  <Transport><Tempo id="id0" value="120.0" unit="bpm"/></Transport>
+  <Structure>
+    <Track id="id1" name="Drums" contentType="tracks" loaded="true">
+      <Track id="id2" name="Kick" contentType="audio" loaded="true">
+        <Channel id="id3" role="regular" audioChannels="2" destination="id4">
+          <Sends><Send id="id5" type="post" destination="id6"><Volume id="id7" unit="linear" value="0.5"/></Send></Sends>
+        </Channel>
+      </Track>
+    </Track>
+    <Channel id="id4" name="Drum Bus" role="submix" audioChannels="2" destination="id8"/>
+    <Channel id="id6" name="FX 1" role="effect" audioChannels="2" solo="true" destination="id8"/>
+    <Channel id="id8" name="Main" role="master" audioChannels="2"/>
+  </Structure>
+  <Arrangement id="id9"><Lanes id="id10" timeUnit="beats"><Lanes id="id11" track="id2"><Clips id="id12">
+    <Clip name="Kick" contentTimeUnit="seconds" fadeTimeUnit="seconds" time="16.0" playStart="3.0" playStop="5.0">
+      <Clips id="id13" timeUnit="seconds"><Clip contentTimeUnit="seconds" time="0.0" duration="10.0">
+        <Audio id="id14" sampleRate="44100" duration="10.0" channels="2"><File external="true" path="C:/kick.wav"/></Audio>
+      </Clip></Clips>
+    </Clip>
+  </Clips></Lanes></Lanes></Arrangement>
+  <Scenes/>
+</Project>"#
+                .replace("PROGRAM", program)
+        )
+    };
+    zip_of(&file, &[("project.xml", project("Studio Pro").as_bytes())]);
+    let import = read_file(&file).unwrap();
+    let read = &import.project;
+    let track = |name: &str| read.tracks.iter().find(|t| t.name == name).unwrap();
+    let channel = |name: &str| read.channel_of_track(track(name).id).unwrap();
+    assert_eq!(track("Kick").parent, Some(track("Drums").id));
+    assert!(track("Drum Bus").bus && channel("Kick").output == Some(channel("Drum Bus").id));
+    assert_eq!(channel("FX 1").role, ChannelRole::Effect);
+    assert_eq!(channel("Kick").sends[0].target, channel("FX 1").id);
+    assert!(!read.channels.iter().any(|c| c.solo), "nothing is silenced");
+    let lane = read.arrangement.lanes.iter().find(|l| l.track == Some(track("Kick").id)).unwrap();
+    let clip = &lane.clips[0];
+    assert_eq!((clip.start, clip.offset, clip.length), (16.0, 6.0, 4.0), "two seconds at 120 bpm from the third");
+    assert!(!import.warnings.iter().any(|w| w.contains("approximated")), "{:?}", import.warnings);
+    // A solo Suhina wrote itself comes back.
+    zip_of(&file, &[("project.xml", project("Suhina").as_bytes())]);
+    assert!(read_file(&file).unwrap().project.channels.iter().any(|c| c.solo && c.role == ChannelRole::Effect));
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn malformed_containers_are_refused_without_a_panic() {
     let dir = folder("malformed");
