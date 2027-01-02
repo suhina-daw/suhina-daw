@@ -2492,6 +2492,266 @@ fn pointer_gesture_at(
     }
     actions
 }
+
+fn utility_graph() -> crate::detail::detail_view::GraphBox {
+    use crate::detail::detail_view::{Detail, build};
+    use suhina_engine::model::{Device, DeviceKind};
+    let mut project = crate::demo::demo_project();
+    project.channels[0].devices = vec![Device::new("Utility", DeviceKind::Builtin("utility".into()))];
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    chain.devices.into_iter().next().unwrap().graph.unwrap()
+}
+
+#[test]
+fn utility_centers_zero_db_and_toggles_bass_mono_listen() {
+    let graph = utility_graph();
+    let canvas = graph.canvas.as_ref().unwrap();
+    let gain = graph.parameters.iter().find(|p| p.id == "gain").unwrap();
+    assert_eq!(normalized(gain, false), 0.5);
+    assert_eq!(value_at_share(gain, 0.25, false), -17.5);
+    let pixel = 1.0 / crate::kit::widgets::PARAMETER_DRAG_PIXELS;
+    assert!((value_at_share(gain, 0.5 + pixel, false) - 0.175).abs() < 1e-9);
+    let [x, y, w, h] = canvas.controls.iter().find(|c| c.id == "bassMonoListen").unwrap().bounds;
+    let actions = click(canvas, &graph.parameters, Pos2::new(x + w / 2., y + h / 2.));
+    assert!(actions.iter().any(|a| a.params["param"] == "bassMonoListen" && a.params["value"] == 1.), "{actions:?}");
+}
+
+#[test]
+fn utility_sliders_focus_on_click_and_drag_from_the_value() {
+    let graph = utility_graph();
+    let canvas = graph.canvas.as_ref().unwrap();
+    for id in ["balance", "midSide", "bassMonoFrequency"] {
+        let c = canvas.controls.iter().find(|c| c.id == id).unwrap();
+        let [x, y, w, h] = c.bounds;
+        let mut p = graph.parameters.iter().find(|p| p.id == id).unwrap().clone();
+        let log = c.x.as_ref().unwrap().logarithmic;
+        p.value = value_at_share(&p, 0.65, log);
+        let parameters = std::slice::from_ref(&p);
+        let start = Pos2::new(x + w * 0.1, y + h / 2.);
+        let actions = click(canvas, parameters, start);
+        assert!(!actions.iter().any(|a| a.id == "device.setParam"), "{id}: {actions:?}");
+        let mut events = vec![vec![egui::Event::PointerMoved(start)], press(start, true)];
+        events.push(vec![egui::Event::PointerMoved(start + Vec2::new(w * 0.2, 0.))]);
+        let edits = frames(canvas, Vec2::from(canvas.size), parameters, events);
+        let moved = last_value(&edits).unwrap();
+        assert!((normalized_value(&p, moved, log) - 0.85).abs() < 1e-6, "{id}: {edits:?}");
+        let reset = pointer_gesture_with_clicks(canvas, parameters, start, None, 2);
+        assert_eq!(last_value(&reset), Some(p.default), "{id}: {reset:?}");
+    }
+}
+
+#[test]
+fn utility_balance_and_mid_side_round_half_steps_like_the_arrow_keys() {
+    let mut graph = utility_graph();
+    let canvas = graph.canvas.as_ref().unwrap();
+    graph.parameters.iter_mut().find(|p| p.id == "balance").unwrap().value = 0.005;
+    for (stored, expected) in [
+        (-1., "-100%"),
+        (-0.5155, "-51.6%"),
+        (-0.515, "-51.5%"),
+        (0., "0%"),
+        (0.0015, "0.2%"),
+        (0.5, "50%"),
+        (1., "100%"),
+    ] {
+        graph.parameters.iter_mut().find(|p| p.id == "midSide").unwrap().value = stored;
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::from(canvas.size)),
+                canvas,
+                &crate::detail::device_widgets::PanelState::none(),
+                &graph.parameters,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt::at(0),
+                &mut Vec::new(),
+            );
+        });
+        output.textures_delta.clear();
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&expected), "{expected}: {texts:?}");
+        assert!(texts.contains(&"C"), "half a Balance unit still rounds to center: {texts:?}");
+    }
+}
+
+#[test]
+fn utility_arrows_start_from_the_readout_after_a_continuous_edit_and_clamp_at_the_ends() {
+    let graph = utility_graph();
+    let canvas = graph.canvas.as_ref().unwrap();
+    for (id, from, keypress, expected) in [
+        ("balance", 0.023, egui::Key::ArrowRight, 0.07),
+        ("balance", 0.005, egui::Key::ArrowRight, 0.05),
+        ("balance", 0.125, egui::Key::ArrowRight, 0.17),
+        ("balance", -0.981, egui::Key::ArrowLeft, -1.),
+        ("midSide", -0.5155, egui::Key::ArrowRight, -0.506),
+        ("midSide", 0.0015, egui::Key::ArrowRight, 0.012),
+        ("midSide", -0.515, egui::Key::ArrowRight, -0.505),
+        ("midSide", 0.999, egui::Key::ArrowUp, 1.),
+        ("bassMonoFrequency", 120.28, egui::Key::ArrowDown, 115.),
+        ("bassMonoFrequency", 52.3, egui::Key::ArrowDown, 50.),
+        ("width", 1.034, egui::Key::ArrowUp, 1.08),
+    ] {
+        let c = canvas.controls.iter().find(|c| c.id == id).unwrap();
+        let [x, y, w, h] = c.bounds;
+        let mut p = graph.parameters.iter().find(|p| p.id == id).unwrap().clone();
+        p.value = from;
+        let mut events = click_to_focus(Pos2::new(x + w * 0.5, y + h * 0.5));
+        events.push(key(keypress));
+        let actions = frames(canvas, canvas.size.into(), &[p], events);
+        assert_eq!(last_value(&actions), Some(expected), "{id} from {from}");
+    }
+}
+
+#[test]
+fn utility_drags_stop_at_the_exact_default_and_can_move_past_it() {
+    let graph = utility_graph();
+    let canvas = graph.canvas.as_ref().unwrap();
+    let size = Vec2::from(canvas.size);
+    for id in ["balance", "midSide", "gain", "width", "balanceValue", "midSideValue", "bassMonoFrequency"] {
+        let control = canvas.controls.iter().find(|c| c.id == id).unwrap();
+        let binding = control.x.as_ref().or(control.y.as_ref()).unwrap();
+        let [x, y, w, h] = control.bounds;
+        let mut p = graph.parameters.iter().find(|p| p.id == binding.parameter).unwrap().clone();
+        let default = normalized_value(&p, p.default, binding.logarithmic);
+        let slider = control.gesture == UiGesture::Slide;
+        let travel = if slider { f64::from(w) } else { crate::kit::widgets::PARAMETER_DRAG_PIXELS };
+        let direction = if slider { Vec2::X } else { -Vec2::Y };
+        let center = Pos2::new(x + w * if slider { default as f32 } else { 0.5 }, y + h / 2.);
+        for sign in [-1., 1.] {
+            p.value = value_at_share(&p, default - sign * 12. / travel, binding.logarithmic);
+            let start = if slider { center - direction * (sign as f32 * 12.) } else { center };
+            let at = |distance| start + direction * (sign as f32 * distance);
+            // Start twelve points away, come within one, then continue one point at a time.
+            let mut events = vec![vec![egui::Event::PointerMoved(start)], press(start, true)];
+            for distance in 11..=18 {
+                events.push(vec![egui::Event::PointerMoved(at(distance as f32))]);
+            }
+            let edits = frames(canvas, size, std::slice::from_ref(&p), events);
+            let values: Vec<_> =
+                edits.iter().filter(|a| a.params["param"] == p.id).filter_map(|a| a.params["value"].as_f64()).collect();
+            assert_eq!(values.first(), Some(&p.default), "{id}: {values:?}");
+            assert_eq!(values.get(2), Some(&p.default), "{id}: {values:?}");
+            assert!((values.last().unwrap() - p.default) * sign > 0., "{id}: {values:?}");
+        }
+    }
+}
+
+#[test]
+fn utility_shift_drag_can_set_a_value_right_beside_the_default() {
+    let graph = utility_graph();
+    let canvas = graph.canvas.as_ref().unwrap();
+    let size = Vec2::from(canvas.size);
+    for id in ["balance", "midSide", "gain", "width"] {
+        let [x, y, w, h] = canvas.controls.iter().find(|c| c.id == id).unwrap().bounds;
+        let p = graph.parameters.iter().find(|p| p.id == id).unwrap();
+        let start = Pos2::new(x + w / 2., y + h / 2.);
+        let slider = matches!(id, "balance" | "midSide");
+        let delta = if slider { Vec2::X } else { -Vec2::Y };
+        let events = vec![
+            vec![egui::Event::PointerMoved(start)],
+            press(start, true),
+            vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT), egui::Event::PointerMoved(start + delta * 10.)],
+        ];
+        let edits = frames(canvas, size, &graph.parameters, events);
+        let travel = if slider { f64::from(w) } else { crate::kit::widgets::PARAMETER_DRAG_PIXELS };
+        let expected = value_at_share(p, normalized(p, false) + 1. / travel, false);
+        assert!((last_value(&edits).unwrap() - expected).abs() < 1e-6, "{id}: {edits:?}");
+    }
+}
+
+#[test]
+fn utility_captions_and_readouts_do_not_position_the_sliders() {
+    let panel = suhina_device_registry::panel("utility").unwrap();
+    let canvas = panel.ui.as_ref().unwrap();
+    let parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    for (id, y, input, expected) in [
+        ("balance", 41., "-30", -0.3),
+        ("midSide", 86., "50", 0.5),
+        ("midSide", 86., "-51.5", -0.515),
+        ("midSide", 86., "-51,5", -0.515),
+    ] {
+        for x in [103., 157.] {
+            let actions = click(canvas, &parameters, Pos2::new(x, y));
+            assert!(!actions.iter().any(|a| a.id == "device.setParam"), "{id} at {x}: {actions:?}");
+        }
+        let [x, top, w, h] = canvas.controls.iter().find(|c| c.id == id).unwrap().bounds;
+        for at in [Pos2::new(157., y), Pos2::new(x + w / 2., top + h / 2.)] {
+            let mut events = click_to_focus(at);
+            events.push(vec![egui::Event::Text(input.into())]);
+            events.push(key(egui::Key::Enter));
+            let actions = frames(canvas, Vec2::from(canvas.size), &parameters, events);
+            assert!(
+                actions.iter().any(|a| a.params["param"] == id && a.params["value"] == expected),
+                "{at:?}: {actions:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn gain_drags_and_arrow_keys_leave_silence() {
+    for (device, id) in [("utility", "gain"), ("subtractive", "osc1_gain"), ("subtractive", "volume")] {
+        let info = suhina_device_registry::info(device).unwrap();
+        let shape = info.params[info.param_index(id).unwrap()].shape();
+        let mut gain = GraphParameter {
+            min: shape.min,
+            max: shape.max,
+            default: shape.default,
+            value: shape.min,
+            travel: ParameterTravel::from_shape(shape),
+            ..parameter(id, false)
+        };
+        let mut canvas = one_control([60., 60.], false, None, UiGesture::Drag, UiBinding::new(id));
+        let c = &mut Arc::make_mut(&mut canvas).controls[0];
+        c.y = c.x.take();
+        let step = |p: &GraphParameter, arrow| {
+            let mut events = click_to_focus(Pos2::new(30., 30.));
+            events.push(key(arrow));
+            last_value(&frames(&canvas, Vec2::splat(60.), std::slice::from_ref(p), events)).unwrap()
+        };
+        let first = step(&gain, egui::Key::ArrowUp);
+        assert!((first - gain.min - 0.1).abs() < 1e-6, "{device} {id} stepped to {first}");
+        gain.value = first;
+        assert!(step(&gain, egui::Key::ArrowUp) > first);
+        assert_eq!(step(&gain, egui::Key::ArrowDown), gain.min);
+        gain.value = gain.min;
+        slow_drag(&canvas, std::slice::from_mut(&mut gain), 60);
+        assert!(gain.value > gain.min, "{device} {id} did not move");
+    }
+}
+
+#[test]
+fn a_gain_draw_bar_and_envelope_edit_their_displayed_travel() {
+    let (canvas, mut parameters) = bars();
+    parameters[0] =
+        GraphParameter { min: -70., max: 35., value: 0., travel: ParameterTravel::Gain, ..parameter("a", false) };
+    let mut events = click_to_focus(Pos2::new(12., 50.));
+    events.push(key(egui::Key::ArrowUp));
+    let edits = frames(&canvas, Vec2::splat(100.), &parameters, events);
+    let values: Vec<_> =
+        edits.iter().filter(|a| a.params["param"] == "a").filter_map(|a| a.params["value"].as_f64()).collect();
+    assert_eq!(values.first(), Some(&0.0), "{values:?}");
+    assert!((values.last().unwrap() - 0.7).abs() < 1e-6, "{values:?}");
+
+    let size = Vec2::new(300., 116.);
+    let widget =
+        Widget::Envelope { attack: "b".into(), decay: "c".into(), level: "a".into(), release: Some("d".into()) };
+    let canvas = one_control(size.into(), false, Some(widget), UiGesture::Drag, UiBinding::new("a"));
+    let plot = EnvelopePlot::new(Rect::from_min_size(Pos2::ZERO, size), [0.5; 4], 3., true);
+    let mut events = click_to_focus(plot.points[3]);
+    events.push(key(egui::Key::ArrowUp));
+    let edits = frames(&canvas, size, &parameters, events);
+    assert!((last_value(&edits).unwrap() - 0.7).abs() < 1e-6, "{edits:?}");
+}
+
 #[test]
 fn slow_drag_on_an_integer_control_adds_up_across_frames() {
     let canvas = Arc::new(DeviceUi {
@@ -2514,16 +2774,21 @@ fn slow_drag_on_an_integer_control_adds_up_across_frames() {
     });
     let mut parameters = vec![GraphParameter {
         control: suhina_device_sdk::ParameterControl::Integer,
+        travel: ParameterTravel::Integer,
         max: 7.0,
         value: 0.0,
         ..parameter("feedback", false)
     }];
+    slow_drag(&canvas, &mut parameters, 40);
+    assert!(parameters[0].value >= 1.0, "a slow drag must move an integer control, got {}", parameters[0].value);
+}
+
+fn slow_drag(canvas: &Arc<DeviceUi>, parameters: &mut [GraphParameter], pixels: i32) {
     let ctx = egui::Context::default();
     let start = Pos2::new(20., 20.);
     let mut frames = vec![(start, None), (start, Some(true))];
-    // 40 px up in 1 px steps: each step is far below half a step of the 0..7 range.
-    frames.extend((1..=40).map(|i| (start - Vec2::new(0., i as f32), None)));
-    frames.push((start - Vec2::new(0., 40.), Some(false)));
+    frames.extend((1..=pixels).map(|i| (start - Vec2::new(0., i as f32), None)));
+    frames.push((start - Vec2::new(0., pixels as f32), Some(false)));
     for (position, pressed) in frames {
         let mut events = vec![egui::Event::PointerMoved(position)];
         if let Some(pressed) = pressed {
@@ -2545,9 +2810,9 @@ fn slow_drag_on_an_integer_control_adds_up_across_frames() {
                 show(
                     ui,
                     Rect::from_min_size(Pos2::ZERO, Vec2::new(60., 60.)),
-                    &canvas,
+                    canvas,
                     &crate::detail::device_widgets::PanelState::none(),
-                    &parameters,
+                    parameters,
                     TrackId(1),
                     &crate::detail::detail_view::DeviceAt(vec![0]),
                     &mut actions,
@@ -2555,13 +2820,13 @@ fn slow_drag_on_an_integer_control_adds_up_across_frames() {
             },
         );
         output.textures_delta.clear();
-        // The command rounds an integer before the next frame reads it back.
+        // Feed each edit back as the device would on the next frame.
         if let Some(value) = actions.iter().filter_map(|a| a.params["value"].as_f64()).next_back() {
-            parameters[0].value = value.round();
+            parameters[0].value = parameters[0].shape().clamp(value);
         }
     }
-    assert!(parameters[0].value >= 1.0, "a slow drag must move an integer control, got {}", parameters[0].value);
 }
+
 #[test]
 fn two_axis_integer_drag_keeps_a_position_per_axis() {
     let canvas = Arc::new(DeviceUi {
@@ -3837,6 +4102,143 @@ fn an_arrow_steps_a_semitone_dial_by_one_and_shift_by_an_octave() {
     }
 }
 
+#[test]
+fn a_transparent_bound_readout_stays_transparent_under_panel_text_color() {
+    let mut amount = parameter("amount", false);
+    amount.value = 0.2;
+    let canvas = Arc::new(DeviceUi {
+        size: [80.0, 30.0],
+        style: Some("device-panel { color: #112233; --text-primary: #AABBCC; text-shadow: 0 1px 1px #000; }".into()),
+        controls: vec![CustomControl {
+            active_when: None,
+            id: "amount".into(),
+            name: "Amount".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 80.0, 30.0],
+            widget: None,
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("amount")),
+            drawing: vec![
+                Draw::Value {
+                    position: [40.0.into(), 4.0.into()],
+                    value: UiValue::parameter("amount", false) * UiValue::from(100.0),
+                    prefix: String::new(),
+                    suffix: " %".into(),
+                    color: [3, 1, 1, 255],
+                    size: 9.0,
+                    decimals: 0,
+                    align: TextAlign::Center,
+                },
+                Draw::Text {
+                    position: [40.0.into(), 4.0.into()],
+                    text: String::new(),
+                    color: [3, 1, 1, 0],
+                    size: 9.0,
+                    parameter: Some("amount".into()),
+                    decimals: 0,
+                    align: TextAlign::Center,
+                    format: TextFormat::Percent,
+                },
+            ],
+        }],
+        ..Default::default()
+    });
+    let parameters = [amount];
+    let mut actions = Vec::new();
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _frame = crate::kit::native_css::frame(ui);
+        show(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(80.0, 30.0)),
+            &canvas,
+            &crate::detail::device_widgets::PanelState::none(),
+            &parameters,
+            TrackId(1),
+            &crate::detail::detail_view::DeviceAt(vec![0]),
+            &mut actions,
+        );
+    });
+    output.textures_delta.clear();
+    let visible_text = |expected: &str| {
+        output.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == expected => text.override_text_color.map_or_else(
+                || text.galley.job.sections.iter().any(|section| section.format.color.a() > 0),
+                |color| color.a() > 0,
+            ),
+            _ => false,
+        })
+    };
+    assert!(!visible_text("20%"), "the transparent bound readout became visible");
+    assert!(visible_text("20 %"), "the visible value was not drawn");
+    let visible_color = output.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.job.text == "20 %" => {
+            text.galley.job.sections.first().map(|section| section.format.color)
+        }
+        _ => None,
+    });
+    assert_eq!(visible_color, Some(Color32::from_rgb(0xAA, 0xBB, 0xCC)), "palette token kept its theme color");
+}
+
+#[test]
+fn a_control_id_color_still_colors_token_drawings() {
+    let mut amount = parameter("amount", false);
+    amount.value = 0.2;
+    let canvas = Arc::new(DeviceUi {
+        size: [80.0, 30.0],
+        style: Some("#amount { color: #445566; }".into()),
+        controls: vec![CustomControl {
+            active_when: None,
+            id: "amount".into(),
+            name: "Amount".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 80.0, 30.0],
+            widget: None,
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("amount")),
+            drawing: vec![Draw::Text {
+                position: [40.0.into(), 4.0.into()],
+                text: String::new(),
+                color: [3, 1, 1, 255],
+                size: 9.0,
+                parameter: Some("amount".into()),
+                decimals: 0,
+                align: TextAlign::Center,
+                format: TextFormat::Percent,
+            }],
+        }],
+        ..Default::default()
+    });
+    let parameters = [amount];
+    let mut actions = Vec::new();
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _frame = crate::kit::native_css::frame(ui);
+        show(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(80.0, 30.0)),
+            &canvas,
+            &crate::detail::device_widgets::PanelState::none(),
+            &parameters,
+            TrackId(1),
+            &crate::detail::detail_view::DeviceAt(vec![0]),
+            &mut actions,
+        );
+    });
+    output.textures_delta.clear();
+    let color = output.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.job.text == "20%" => {
+            text.galley.job.sections.first().map(|section| section.format.color)
+        }
+        _ => None,
+    });
+    assert_eq!(color, Some(Color32::from_rgb(0x44, 0x55, 0x66)));
+}
+
 /// A number typed into a dial shows on its value text under it (`0 st`): on the readout's line, as
 /// wide as the dial, not over the dial, which stays in sight. A button is its own text, so the
 /// whole button takes it.
@@ -3890,6 +4292,22 @@ fn a_typed_number_is_read_in_the_unit_its_value_shows_in() {
     assert_eq!(typed_in_shown_unit(2.0, TextFormat::Seconds, 1.5), 2.0, "shown in seconds, typed in seconds");
     assert_eq!(typed_in_shown_unit(-6.0, TextFormat::Decibels, 0.0), -6.0);
     assert_eq!(typed_in_shown_unit(440.0, TextFormat::Frequency, 1000.0), 440.0);
+}
+
+/// The Bus Compressor's compact Dry/Wet readout carries its percentage format, so typing 50 sets
+/// 50 % rather than clamping to 100 % as a raw value.
+#[test]
+fn bus_compressor_dry_wet_takes_a_typed_percentage() {
+    let panel = suhina_device_registry::panel("bus-compressor").expect("bus compressor panel");
+    let parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let values = Values::new(&parameters);
+    let canvas = panel.ui.as_ref().expect("the compact panel");
+    let control = canvas.controls.iter().find(|c| c.id == "mix").expect("Dry/Wet control");
+    let parameter = parameters.iter().find(|p| p.id == "mix").expect("Dry/Wet parameter");
+    let drawings = control.drawings_with_palette(&widget_palette());
+    let format = shown_format(control, &drawings, parameter, canvas, &values);
+    assert_eq!(format, suhina_device_sdk::ui::TextFormat::Percent);
+    assert_eq!(typed_in_shown_unit(50.0, format, parameter.value), 0.5);
 }
 
 /// The EQ's canvas follows its room: given a taller place it grows to it (its display with it),
@@ -6062,11 +6480,98 @@ fn the_double_basses_dial_captions_fit_without_shrinking() {
     dial_captions_fit("double-bass");
 }
 
+#[test]
+fn the_drum_synths_dial_captions_fit_without_shrinking() {
+    dial_captions_fit("drum-synth");
+}
+
+/// A drop-down bound to a parameter inside a group with macros (Drum Synth's Choke Group in a
+/// Drum Kit): a left-click opens its own list, while the right-click Map to macro menu keeps
+/// its popup apart, so neither menu closes or draws over the other.
+#[test]
+fn a_macro_mappable_menu_opens_on_left_click_and_maps_on_right_click() {
+    use crate::detail::macro_map::{MacroTargets, publish};
+    use egui_kittest::kittest::Queryable;
+    let panel = suhina_device_registry::panel("drum-synth").unwrap();
+    let mut parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    parameters.iter_mut().find(|p| p.id == "voice").unwrap().value = 2.;
+    let canvas = panel.ui.clone().unwrap();
+    let preview = canvas.clone();
+    let params = parameters.clone();
+    let size = Vec2::new(1000.0, 300.0);
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 0]);
+    let targets = MacroTargets {
+        group: Some((serde_json::json!(0), "0/0".into(), (1..=8).map(|n| format!("Macro {n}")).collect())),
+        mapped: vec![],
+    };
+    let mut harness = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(size).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            crate::kit::theme::install(ui.ctx());
+            publish(ui.ctx(), TrackId(1), &at, &targets);
+            show(
+                ui,
+                Rect::from_min_size(Pos2::new(0.0, 20.0), Vec2::new(canvas.size[0], canvas.size[1])),
+                &preview,
+                &crate::detail::device_widgets::PanelState::none(),
+                &params,
+                TrackId(1),
+                &at,
+                actions,
+            );
+        },
+        Vec::new(),
+    );
+    harness.run_steps(2);
+    harness.get_by_label("Choke Group").click();
+    harness.run();
+    let mut previous = None;
+    for choice in ["Off", "1", "2", "3", "4"] {
+        let rect = harness.get_by_label(choice).rect();
+        assert!(rect.right() <= size.x && rect.bottom() <= size.y, "{choice} is listed on screen: {rect:?}");
+        if let Some(previous) = previous {
+            assert!(rect.top() >= previous, "{choice} is listed under the row above: {rect:?}");
+        }
+        previous = Some(rect.bottom());
+    }
+    assert!(harness.state().is_empty(), "opening the list edits nothing");
+    harness.get_by_label("2").click();
+    harness.run();
+    let set: Vec<_> = harness.state().iter().filter(|action| action.id == "device.setParam").collect();
+    assert_eq!(set.len(), 1, "{:?}", harness.state());
+    assert_eq!(set[0].params["param"], "hihat_choke");
+    assert_eq!(set[0].params["value"], 2.0);
+    assert_eq!(set[0].params["gesture"], "hihat_choke_menu");
+
+    // A right-click offers the group's macro mapping instead, in a popup of its own.
+    harness.state_mut().clear();
+    harness.get_by_label("Choke Group").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Map to macro").is_some());
+    assert!(harness.query_by_label("Off").is_none(), "the choices do not share the context menu's popup");
+    harness.get_by_label("Map to macro").hover();
+    harness.run();
+    harness.get_by_label("Macro 2").click();
+    harness.run();
+    let map: Vec<_> = harness.state().iter().filter(|action| action.id == "macro.map").collect();
+    assert_eq!(map.len(), 1, "{:?}", harness.state());
+    assert_eq!(map[0].params["track"], 1);
+    assert_eq!(map[0].params["device"], 0);
+    assert_eq!(map[0].params["macro"], 2);
+    assert_eq!(map[0].params["target"], "0/0");
+    assert_eq!(map[0].params["param"], "hihat_choke");
+}
+
 fn dial_captions_fit(id: &str) {
     let panel = suhina_device_registry::panel(id).unwrap();
     let parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
-    for (canvas_name, canvas) in [("compact", panel.ui.clone().unwrap()), ("expanded", panel.expanded.clone().unwrap())]
-    {
+    let mut canvases: Vec<(&str, std::sync::Arc<DeviceUi>)> = Vec::new();
+    if let Some(compact) = panel.ui.clone() {
+        canvases.push(("compact", compact));
+    }
+    if let Some(expanded) = panel.expanded.clone() {
+        canvases.push(("expanded", expanded));
+    }
+    for (canvas_name, canvas) in canvases {
         let preview = canvas.clone();
         let params = parameters.clone();
         let size = Vec2::new(canvas.size[0], canvas.size[1]);

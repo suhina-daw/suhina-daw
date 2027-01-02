@@ -102,7 +102,7 @@ pub(crate) static ROWS: &[Entry] = &[
         Page::Projects,
         "Projects",
         "Settings folder",
-        "The folder Suhina keeps its settings, keys, recent projects and themes in, used from the next start",
+        "The folder Suhina keeps its settings, keys, themes, browser library and backups in",
         &[],
         |cx, r| {
             let (default, value) = (cx.about.data_default.clone(), cx.settings.data_folder.clone());
@@ -1184,6 +1184,38 @@ pub(crate) static ROWS: &[Entry] = &[
         "What clicks, double-clicks and right-clicks do to notes in the piano roll",
         KEYMAP,
         crate::settings::settings_view::mouse_switches,
+    ),
+    row(
+        Page::Keys,
+        "Arrow key steps",
+        "Whole numbers",
+        "How far one arrow press moves whole values such as track pan and balance",
+        &["arrow_whole"],
+        |cx, r| cx.choose(r, &crate::settings::WHOLE_STEPS, |s| &mut s.arrow_steps.whole),
+    ),
+    row(
+        Page::Keys,
+        "Arrow key steps",
+        "Whole numbers with Shift",
+        "How far an arrow moves whole values such as track pan and balance while you hold Shift",
+        &["arrow_whole_shift"],
+        |cx, r| cx.choose(r, &crate::settings::WHOLE_STEPS, |s| &mut s.arrow_steps.whole_shift),
+    ),
+    row(
+        Page::Keys,
+        "Arrow key steps",
+        "Decimals",
+        "How far one arrow press moves values shown in tenths, such as Mid/Side percentages",
+        &["arrow_percent"],
+        |cx, r| cx.choose(r, &crate::settings::TENTH_STEPS, |s| &mut s.arrow_steps.tenths),
+    ),
+    row(
+        Page::Keys,
+        "Arrow key steps",
+        "Decimals with Shift",
+        "How far an arrow moves values shown in tenths while you hold Shift",
+        &["arrow_percent_shift"],
+        |cx, r| cx.choose(r, &crate::settings::TENTH_STEPS, |s| &mut s.arrow_steps.tenths_shift),
     ),
     block(
         Page::Keys,

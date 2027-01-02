@@ -153,6 +153,71 @@ fn a_mapped_devices_parameters_become_its_lanes() {
     assert!(device.params.iter().any(|p| p.id == "gain" && p.value == 0.0));
 }
 
+#[test]
+fn a_glue_compressor_in_a_live_set_becomes_the_bus_compressor() {
+    let xml = set(
+        r#"<GlueCompressor Id="0"><On><Manual Value="true"/></On>
+             <Threshold><Manual Value="-20"/><AutomationTarget Id="1"/></Threshold>
+             <Makeup><Manual Value="6"/><AutomationTarget Id="2"/></Makeup></GlueCompressor>"#,
+        "",
+        "",
+    );
+    let (p, warnings) = import(&xml);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let device = &channel(&p, "Audio").devices[0];
+    assert_eq!(device.kind, suhina_model::DeviceKind::Builtin("bus-compressor".into()));
+    assert_eq!(device.name, "Bus Compressor");
+    assert_eq!(device.params.iter().find(|p| p.id == "threshold").map(|p| p.value), Some(-20.0));
+    assert_eq!(device.params.iter().find(|p| p.id == "makeup").map(|p| p.value), Some(6.0));
+}
+
+/// A Glue Compressor's nested side-chain values are mapped through the probe too, so envelopes on
+/// SideChain/RoutedInput/Volume, SideChain/DryWet and SideChainEq/* become lanes alongside the
+/// top-level ones.
+#[test]
+fn glue_compressor_sidechain_parameters_become_lanes() {
+    let glue = format!(
+        r#"<GlueCompressor Id="0"><On><Manual Value="true"/></On><UserName Value=""/>
+           {}{}<SideChain><RoutedInput>{}</RoutedInput>{}</SideChain>
+           <SideChainEq>{}{}{}{}{}</SideChainEq></GlueCompressor>"#,
+        param("Threshold", "-20", 900),
+        param("DryWet", "1", 901),
+        param("Volume", "1", 902),
+        param("DryWet", "0.25", 903),
+        param("On", "false", 904),
+        param("Mode", "0", 905),
+        param("Freq", "200", 906),
+        param("Q", "0.71", 907),
+        param("Gain", "0", 908),
+    );
+    let envelopes = [
+        envelope(900, &[float("0", "-20"), float("8", "-30")].concat()),
+        envelope(902, &[float("0", "1"), float("8", "0.5")].concat()),
+        envelope(903, &[float("0", "0.25"), float("8", "0.5")].concat()),
+        envelope(904, &[boolean("4", "false"), boolean("4", "true")].concat()),
+        envelope(905, &[choice("0", "0"), choice("8", "1")].concat()),
+        envelope(906, &[float("0", "200"), float("8", "1000")].concat()),
+        envelope(907, &[float("0", "0.71"), float("8", "2")].concat()),
+        envelope(908, &[float("0", "0"), float("8", "12")].concat()),
+    ]
+    .concat();
+    let (p, warnings) = import(&set(&glue, &envelopes, ""));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let device = &channel(&p, "Audio").devices[0];
+    assert_eq!(device.kind, suhina_model::DeviceKind::Builtin("bus-compressor".into()));
+    assert_eq!(device.name, "Bus Compressor");
+    assert_eq!(points(lane(&device.automation, "threshold")), [(0.0, -20.0), (8.0, -30.0)]);
+    let gain = points(lane(&device.automation, "sidechainGain"));
+    assert_eq!(gain[0], (0.0, 0.0));
+    assert!((gain[1].1 - 20.0 * 0.5f64.log10()).abs() < 1e-3, "{gain:?}");
+    assert_eq!(points(lane(&device.automation, "sidechainMix")), [(0.0, 0.25), (8.0, 0.5)]);
+    assert_eq!(points(lane(&device.automation, "sidechainEQ")), [(4.0, 0.0), (4.0, 1.0)]);
+    assert_eq!(points(lane(&device.automation, "sidechainEQType")), [(0.0, 0.0), (8.0, 1.0)]);
+    assert_eq!(points(lane(&device.automation, "sidechainEQFrequency")), [(0.0, 200.0), (8.0, 1000.0)]);
+    assert_eq!(points(lane(&device.automation, "sidechainEQQ")), [(0.0, 0.71), (8.0, 2.0)]);
+    assert_eq!(points(lane(&device.automation, "sidechainEQGain")), [(0.0, 0.0), (8.0, 12.0)]);
+}
+
 /// An EQ's filter type drives two parameters, the band's Type and a cut's Slope
 /// (`docs/spec/eq.md` › Import): both follow the envelope. The Slope gets a lane only where one
 /// value cannot say it, and a type with no slope leaves no point in it.

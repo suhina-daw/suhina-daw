@@ -59,7 +59,7 @@
           ]
         }
       },
-      "sourceFingerprint": "473bffa2c643c3ce3a302702fe11ecc27ee237a1f9805a86442934ea3926e703",
+      "sourceFingerprint": "30c0b992460d2c91dacdc8bee98aed1167e4b4ff6eb15cef8559f23224e2d923",
       "description": "Opens or focuses the selected tracks' floating color window. Choose a palette color, a saved color, a swatch of the Steps grid, a point of the Field or an exact value; changes apply immediately and the window stays open while you use the DAW.",
       "context": "Select one or more track headers first. Text fields and the piano roll keep their own keyboard focus. If an older keymap already assigns F2 to another window action, that binding is preserved and the color window starts unbound; use More colors in the track menu or assign a shortcut in Settings.",
       "whenToUse": "Color related tracks together or reuse a color while arranging the project.",
@@ -137,7 +137,7 @@
           ]
         }
       },
-      "sourceFingerprint": "568ff5403994aed935da0ea20f81e3fa4a2c4f244cc577c53642f1dc26ec3abd",
+      "sourceFingerprint": "3d0988faa58a4ae68eda8ee58b24abac5c1c4d75112a53a919d3d1ac7505ff82",
       "description": "Opens the start panel for creating a project or opening an existing one. If the start panel is already open, it stays open.",
       "context": "Available without an open project.",
       "whenToUse": "Start another idea without closing the application.",
@@ -215,7 +215,7 @@
           ]
         }
       },
-      "sourceFingerprint": "4a8028b8e2573b57d2900ddf93f77e3b1489c73de027748fcbe69138e37ba2b0",
+      "sourceFingerprint": "d7be9bedcc860305acf270f25bfed02428a219bb8b7bd9ef6f3b912bb428ff3a",
       "description": "Opens the project picker with its open-project action selected.",
       "context": "Available without an open project; opening behavior also depends on the General project-opening setting.",
       "whenToUse": "Return to a saved project.",
@@ -293,7 +293,7 @@
           ]
         }
       },
-      "sourceFingerprint": "b0bb58cdf2f9cdcb932b59eaa32935dfde1614ae343cdff8030615503a28483a",
+      "sourceFingerprint": "ff84aa67e5c0077423d7608f5477065c59d34869cfd3ed33d517450d0e977d23",
       "description": "Saves the active project. A project that does not yet have a file opens the save prompt.",
       "context": "Requires an open project.",
       "whenToUse": "Keep the edits you have just made.",
@@ -380,7 +380,7 @@
           ]
         }
       },
-      "sourceFingerprint": "fac9374182aa99b4c661f337a491688b5e15ef8cfa6eeafd9940c299e7441781",
+      "sourceFingerprint": "f11dd84e2bbe4676b03c7a27b8f420e109e755e5d39ada896d4bf82812691db9",
       "description": "Opens the save prompt to save the active project under another name or location.",
       "context": "Requires an open project.",
       "whenToUse": "Keep a separate version before trying a different arrangement.",
@@ -413,7 +413,7 @@
           "macos": []
         }
       },
-      "sourceFingerprint": "f55ff266e0192ea017e64e6c14eba3da8d41b6f71628ece4caf353abf5d63a09",
+      "sourceFingerprint": "f7f27cf2dd34565d42c97dcd7ac0e515e6a879f2e455e65c71eb803e19c88c01",
       "description": "Saves the active project as a reusable starting template through the template-save prompt.",
       "context": "Requires an open project. No key is assigned by default; bind one in Settings → Shortcuts.",
       "whenToUse": "Reuse your track and device setup in another project.",
@@ -482,7 +482,7 @@
           ]
         }
       },
-      "sourceFingerprint": "cf3b888229e5ccc98952fad1cfad2a0fbd50d136dfa5075a19f1ad025180a446",
+      "sourceFingerprint": "acd43fee1c6f39e0157a2591ea5b292f4d48e23a9f928c64a975389a9041ae59",
       "description": "Starts playback when stopped and stops it when running. The Transport settings choose where Play starts and whether Stop returns to the play start marker.",
       "context": "Requires an open project; the playhead is the position moving through the song.",
       "whenToUse": "Listen to an edit, then stop without reaching for the transport controls.",
@@ -560,7 +560,7 @@
           ]
         }
       },
-      "sourceFingerprint": "34e5dccde805cd51e6eed3c02666340cf584c407271507c3a3656ed6d81a9e2d",
+      "sourceFingerprint": "c454223285ba2e8b631cfac9fc15a6f1e13c380068f00f387b129502fb6c03ce",
       "description": "Turns the computer keyboard's notes on or off. While on, A W S E D F T G Y H U J K (and O L P ;) play the armed tracks like a piano's keys, Z and X move the octave and C and V the velocity, and those keys run no shortcut. The control bar's Keys button does the same.",
       "context": "Available whenever a project is open; the notes go to the armed tracks.",
       "whenToUse": "Play or record notes without a MIDI keyboard.",
@@ -629,7 +629,7 @@
           ]
         }
       },
-      "sourceFingerprint": "b4a07e305eb187cfb46b2dc0f36d8adba244b695ea4d8d206c669771917e23d1",
+      "sourceFingerprint": "1db00653e77277c4a6b42974ea7d32c707ef933a92bbd50f54a2459f81501c47",
       "description": "Starts recording every armed track into the arrangement from the playhead, or ends every take, as the control bar's record button does. MIDI and audio tracks record together: arm each track that should record.",
       "context": "Available whenever a project is open; at least one track must be armed, or the status bar says so.",
       "whenToUse": "Start and stop an arrangement recording without reaching for the mouse.",
@@ -663,7 +663,7 @@
           "macos": []
         }
       },
-      "sourceFingerprint": "38e95987f4012c060e0beb5675fc138736a4961f4e2e1e70b745e8bd1784f1cf",
+      "sourceFingerprint": "118297241dff358d177837055e06535487651f8767d51a9c8640896dd5af3427",
       "description": "Arms the selected tracks that record notes or audio, or disarms them when all of them are armed. Arming disarms the other tracks, as a click on a track's arm button does; select a MIDI and an audio track together to arm both. With no track selected, the selected clip's track.",
       "context": "Needs a selected MIDI or audio track; a return, group or main track is left as it is. It has no default key: give it one in Settings › Keys.",
       "whenToUse": "Choose which tracks record from the keyboard, then start recording with the record key.",
@@ -733,7 +733,7 @@
           ]
         }
       },
-      "sourceFingerprint": "ed1640404d1773229fa2a43b877e07d12ffcdec40bfe746d47223fddc2c8aa04",
+      "sourceFingerprint": "3ce19a398df83f1d3bbdb22e5556eb1ff436884851a262bad1efe06cf223239d",
       "description": "Switches the main work area between the Launcher, the clip-slot grid, and Arrangement, the song timeline.",
       "context": "Requires an open project; text fields keep Tab while they accept keyboard input.",
       "whenToUse": "Move between launching clips and editing the song timeline.",
@@ -766,7 +766,7 @@
           "macos": []
         }
       },
-      "sourceFingerprint": "512b8cb883952a555f0aba4146b401a929f1580293e8ffeb4a9c8513ec06ff67",
+      "sourceFingerprint": "3d834a476930d3f631987ad16a29c47213c4c827f49be061fa583ccb3ce0730c",
       "description": "Shows the Launcher and closes the large sample map so the clip-slot grid is visible.",
       "context": "Requires an open project. No key is assigned by default; bind one in Settings → Shortcuts.",
       "whenToUse": "Go directly to the clip grid instead of toggling views.",
@@ -799,7 +799,7 @@
           "macos": []
         }
       },
-      "sourceFingerprint": "90bfe57c877c31d995c144ecfcb1a0e005fc21b177a9ab59cb4f0b9383416570",
+      "sourceFingerprint": "f70fd448caa533a56a920d1c85d944c755e5c1e25579e6dd8b4053c974a288d1",
       "description": "Shows Arrangement and closes the large sample map so the song timeline is visible.",
       "context": "Requires an open project. No key is assigned by default; bind one in Settings → Shortcuts.",
       "whenToUse": "Go directly to the timeline from another main view.",
@@ -877,7 +877,7 @@
           ]
         }
       },
-      "sourceFingerprint": "37185437b1f46b6a204389d5f7b55d5790f351bd59a6f887e875f0053862e201",
+      "sourceFingerprint": "42c2850343e221a3442c8958706a4a4ac764445ef5170a539eb70e416d96ea8b",
       "description": "Opens Settings, or closes Settings if it is already open.",
       "context": "Available without an open project; key capture and text editing can temporarily keep the keyboard.",
       "whenToUse": "Change your audio device or find a preference.",
@@ -955,7 +955,7 @@
           ]
         }
       },
-      "sourceFingerprint": "0f4a1d39b858874b6bab0e698e73e008eaed8170289ae008af34d7b94d059300",
+      "sourceFingerprint": "a0e7f89cbf2ffee5b4b71f7e0880628c414cdb6fc45c976df6013f28b8ae5c53",
       "description": "Hides or shows the detail area used for clip editing and devices. Toggling also clears the clip-editor-closed state.",
       "context": "Requires an open project.",
       "whenToUse": "Make more room for the main view, then bring the detail area back.",
@@ -1033,7 +1033,7 @@
           ]
         }
       },
-      "sourceFingerprint": "e17d9622868634b07c8f7c03d61427eb6959add573d71c39fc44629dd2760f82",
+      "sourceFingerprint": "4ddd2588a19763406071779b08a5adb0471d6e6f433bb755f88c61b53ddb109b",
       "description": "Hides or shows the mixer of the view on show. In the Arrangement it is a channel strip for every track, group, bus and return under the timeline, with Main at the right; in the Launcher it is the strips under the clip slots.",
       "context": "Requires an open project. Each view has its own mixer: hiding one leaves the other as it is.",
       "whenToUse": "Balance levels, pans and sends, then give the timeline or the clip slots the room back.",
@@ -1121,7 +1121,7 @@
           ]
         }
       },
-      "sourceFingerprint": "58ae06ab24f57b689a3decf9562f9a73d23acba45de48e3791e8cf223e9ff5bc",
+      "sourceFingerprint": "6532d2143869471bb91364a0dbc65db43cdbdf05e4df235151e5b787a9ef9525",
       "description": "Hides the selected clip's editor or shows it again.",
       "context": "Requires an open project with a shown clip; without one this action does nothing.",
       "whenToUse": "Temporarily hide the clip editor while keeping the main view visible.",
@@ -1199,7 +1199,7 @@
           ]
         }
       },
-      "sourceFingerprint": "344ec87d6293432ab226f5df3f95c1a869878cada2eab3a3d4588b9c01462dad",
+      "sourceFingerprint": "e1ed3af4fdbab95a85624828bc401d65e3e0f555308647ebb2627e491f2e2b76",
       "description": "Turns Launcher key mapping on or off. Entering mapping mode shows the Launcher; click a clip slot, scene or stop button and press the key to assign.",
       "context": "Requires an open project. In mapping mode Delete removes an assignment and Escape leaves mapping mode.",
       "whenToUse": "Assign a convenient key to a frequently launched clip or scene.",
@@ -1280,7 +1280,7 @@
           ]
         }
       },
-      "sourceFingerprint": "3c9be80a1c7563a406c2974117aa06cb759cea73a399d9523730e76f58b0ad9e",
+      "sourceFingerprint": "d20d5fd1cd5c8244b363b8eb911c71888b06de0e40be2dc38e0b70545ff4b217",
       "description": "Hides or shows the browser panel for samples, devices and other library items.",
       "context": "Draw-first changes this binding to Ctrl+Shift+B on Windows/Linux or Cmd+Shift+B on macOS, leaving Ctrl/Cmd+B for Duplicate.",
       "whenToUse": "Make room for editing, then reopen the browser to find a sound.",
@@ -1358,7 +1358,7 @@
           ]
         }
       },
-      "sourceFingerprint": "e89a88830be115ac55eda74f425ecc0fb9e5e77de15161eb78d617a0fdb739f8",
+      "sourceFingerprint": "b3054b6f65fb95816bd3c39d13b2c9059b656534d193ee24dd8fe25c1295e17a",
       "description": "Opens the browser if needed, selects its All category and focuses the search field with the existing search selected.",
       "context": "Available without an open project. It closes Settings and replaces the current search when you type.",
       "whenToUse": "Find a sample across the library without first choosing a browser category.",
@@ -1436,7 +1436,7 @@
           ]
         }
       },
-      "sourceFingerprint": "00758f352aa07ce929176164e434c9ac7815fff3b515899430cf1dcdfd7262f8",
+      "sourceFingerprint": "e67a265888be993bc6a3e97f7875e002f8cdcc3bb963f73e0f509958f7774a2b",
       "description": "Opens the quick-add palette in the middle of the window: a search field over one list of the built-in instruments, effects and MIDI effects, the installed plug-ins, the samples and MIDI files in the browser's folders, and presets. Each plug-in row shows its format (VST2, VST3, CLAP) at the right.\n\nButtons along the bottom (Instruments, Effects, Samples, Presets) narrow the list to those kinds. With Instruments or Effects on, format buttons under the field narrow plug-ins to VST2, VST3 or CLAP.\n\nUp and Down move through the list. Enter adds the lit item, and a click adds the row clicked. Either closes the palette. Escape or a click outside closes it without changing anything, and the palette keeps what was typed for next time.\n\nAn effect goes on the selected track only; with no track selected, effects are not listed. An instrument or preset goes on the selected track, or on a new track that then becomes selected. A sample or MIDI file becomes a clip on the selected track, as a drop on its lane, or on a new track right after it when the track cannot hold the file or no track is selected. The clip starts at the beat under the pointer (snapped to the grid when grid snapping is on) when the key is pressed over the Arrangement, and at the play start marker otherwise.",
       "context": "Needs an open project. The header above the field names the target track (or New track) and the bar where a sample would start. On a track that plays no notes, such as an audio track, instruments and MIDI effects are not listed.",
       "whenToUse": "Add an effect, an instrument or a sample you know by name without opening the browser, finding it and dragging it.",
@@ -1532,7 +1532,7 @@
           ]
         }
       },
-      "sourceFingerprint": "4f5fa115e25c2434723f5a8fa0f01ad514d57ed40a3a5ccfce71f033e36792e7",
+      "sourceFingerprint": "b08b06152fbd7b4a9177b5e7d268931e0d869497b52f3fcf19f93e58e263bc9b",
       "description": "Shows or hides the sample map in the main work area. The sample map places samples in a visual layout for browsing by sound.",
       "context": "Available without an open project; opening it closes Settings.",
       "whenToUse": "Explore samples visually instead of searching by file name.",
@@ -1619,7 +1619,7 @@
           ]
         }
       },
-      "sourceFingerprint": "547402fd52d72753902c1c91bf06fde4a1d9c39785a3a02f1158f27d0da5ab56",
+      "sourceFingerprint": "3b6750452da659c29f027b233b838cdef2a7c4d729f13d632e635ef16c59f9fb",
       "description": "Moves the sample map into a separate window, or returns it from that window.",
       "context": "Available without an open project.",
       "whenToUse": "Keep the sample map available while working in the main song view.",
@@ -1721,7 +1721,7 @@
           ]
         }
       },
-      "sourceFingerprint": "922007620a12c8dfb19d41c837dfb48dd2e76f458450aa5d8ef3ed353b01047a",
+      "sourceFingerprint": "d42d9fac2f3a09da95ae1ee35bf11a732956bb615a5e3b87af36b46f6d541f51",
       "description": "Enlarges the application's interface: panels, text and controls grow together. This is separate from zooming the song timeline.",
       "context": "Available without an open project. On macOS use Cmd+=; the alternate Ctrl+Plus binding is not delivered as Plus while Cmd is held.",
       "whenToUse": "Make controls easier to read on a high-resolution display.",
@@ -1799,7 +1799,7 @@
           ]
         }
       },
-      "sourceFingerprint": "a483506197ef46a6d9ccaf57dc6cb037ecb16a8540fcf2a64e379948db4b2a85",
+      "sourceFingerprint": "4d71195788c8ba47eac074a11e363414160dabdc623cf241cf93a87b9340d930",
       "description": "Reduces the scale of the application's interface, showing more controls in the same window.",
       "context": "Available without an open project; the zoom choice is saved in Settings.",
       "whenToUse": "Fit more interface content on a smaller screen.",
@@ -1877,7 +1877,7 @@
           ]
         }
       },
-      "sourceFingerprint": "0b0bfaa853bf6e9fee93db7008183c81d27be06dd22d5ecc92ed39042075d31d",
+      "sourceFingerprint": "c6ed84b16466d39da0d3b9401d766d12410ea0f5c2ff0e26bc82e50d4b9fa748",
       "description": "Restores the application's normal interface scale using its default zoom setting.",
       "context": "Available without an open project.",
       "whenToUse": "Return to the normal interface size after experimenting with zoom.",
@@ -1964,7 +1964,7 @@
           ]
         }
       },
-      "sourceFingerprint": "bdd1f4317ca93d193b7e41a5b18f25153465a64bdb560c83aab349669234ca55",
+      "sourceFingerprint": "1a00f14ba78cd3892154a363359e0e3865e771f0f6e373e30dc17c03d5640aea",
       "description": "Draws Arrangement audio waveforms taller without changing the audio signal or clip volume.",
       "context": "Available without an open project, but the visible effect is on Arrangement audio clips. While the piano roll has the keyboard (after a click in it) this key does nothing there, so it never acts on the clips behind the notes.",
       "whenToUse": "Inspect a quiet recording's waveform without turning up its sound.",
@@ -2051,7 +2051,7 @@
           ]
         }
       },
-      "sourceFingerprint": "995e91b05f6492383b0b4b40ec6e15676e3918def4b6322e6888542d6f8bc8e9",
+      "sourceFingerprint": "c54acd3c727f57a6e4c28b7ffd7c3c0b15a3e313f897b7937c60b80c66f234da",
       "description": "Reduces Arrangement waveform display magnification, down to the waveform's own size. Audio volume is unchanged.",
       "context": "Visible on audio clips in Arrangement; this changes the drawing, not the recorded samples. While the piano roll has the keyboard (after a click in it) this key does nothing there, so it never acts on the clips behind the notes.",
       "whenToUse": "Undo waveform magnification after inspecting a quiet passage.",
@@ -2129,7 +2129,7 @@
           ]
         }
       },
-      "sourceFingerprint": "edd8ae995d7b7bf84a60e801b7bc7ff8d054e9ea525142f47ef611473a002c22",
+      "sourceFingerprint": "32da3b612cbc344f4f575a98594fe81ce7e9158c8ebd7f6ecc06da0c0cfbf981",
       "description": "Copies the relevant selection: piano-roll notes first when that editor handles the key, then focused devices, the selected Launcher slot, or Arrangement clips or a time selection. Copy leaves the originals in place.",
       "context": "Click the intended editor or device panel first. If the piano roll cannot act on notes, copying may fall through to a clip selection.",
       "whenToUse": "Reuse a phrase, clip or device setup elsewhere.",
@@ -2209,7 +2209,7 @@
           ]
         }
       },
-      "sourceFingerprint": "45d3a1ae10be8fa61eeee97c8129cac79c34d9876ff6d0f19977991ca75987ea",
+      "sourceFingerprint": "05d384030dcf320a465344ac921252240977b2a30f0eb7fb37509e5411def952",
       "description": "Copies and removes selected piano-roll notes, focused devices, or Arrangement material. An Arrangement time selection cuts only its span.",
       "context": "Click the intended editor or device panel first. Cutting a Launcher slot's clip is not supported; copy and paste it instead.",
       "whenToUse": "Move a passage or device rather than leave a second copy.",
@@ -2289,7 +2289,7 @@
           ]
         }
       },
-      "sourceFingerprint": "09f9d39106b0832495f762060c1d3aee0bdf290d7f2249228478b6dd10901944",
+      "sourceFingerprint": "e0edead4f0ec074d4d47159f3511b62841d568686c9bb8b93ad4a356d13c30ba",
       "description": "Pastes into the focused context. Notes go after selected notes, otherwise at a playhead inside the clip or after their copied position. Devices go after picked devices; Launcher paste replaces the selected slot. Arrangement paste goes after the selected clip or at the playhead on the selected track; multi-track copies return to their tracks.",
       "context": "Requires copied material and a suitable target. Arrangement overlap follows audio/MIDI stacking settings. Suhina also puts text on the system clipboard because the window delivers Paste only for text clipboard content.",
       "whenToUse": "Place copied material at a chosen clip slot, track, note position or device position.",
@@ -2369,7 +2369,7 @@
           ]
         }
       },
-      "sourceFingerprint": "11a8c121efcc830936057a05736a99f65612d3898e1cc8078d83f442fe594ac6",
+      "sourceFingerprint": "358794591f7117e14cb6898fc880d063b120d1ee931cf298bbbb5c0915eb9fd1",
       "description": "Copies selected notes, devices or Arrangement material directly after the selection. A duplicated Arrangement time selection moves onto the copy so another press repeats it.",
       "context": "Click the intended editor or device panel first. Launcher slot duplication is not supported. Arrangement overlaps follow stacking settings. Draw-first uses Ctrl/Cmd+B instead of Ctrl/Cmd+D.",
       "whenToUse": "Repeat a musical phrase or an effects chain without a separate paste step.",
@@ -2467,7 +2467,7 @@
           ]
         }
       },
-      "sourceFingerprint": "1aa77064145e1a81bec70cbccbc930d3ad25de0faee6f509672661e2a8eefc79",
+      "sourceFingerprint": "0528e36973c2af5c4fee65edbf6cad4212210f2f516fa4826b2f8a9628437813",
       "description": "Deletes the selection handled first: selected piano-roll notes, Arrangement automation points, picked devices, focused tracks, a Launcher slot's clip, or Arrangement material. A time selection removes the material inside its span.",
       "context": "Click the intended area first: the focused panel and selection decide what is removed.",
       "whenToUse": "Remove selected notes or an unwanted passage after confirming the correct area is focused.",
@@ -2538,7 +2538,7 @@
           ]
         }
       },
-      "sourceFingerprint": "4e77051bf6a994ac6ab0454e13758a0751787c39e3f22cc53a328506fabdc2f1",
+      "sourceFingerprint": "c79f2a18b34bff9fa4ea074c114969dd0b38ba24221420abcb1abdc8c5583272",
       "description": "Turns selected Arrangement clips off, or back on if all are off. While the piano roll has the keyboard it mutes the selected notes, or unmutes them when every one is muted. When a device is selected and the device panel has focus or is shown, it toggles that device instead.",
       "context": "The clip action uses the Arrangement clip selection. It is separate from the piano roll's Mute tool.",
       "whenToUse": "Compare the song with and without a clip or selected device.",
@@ -2618,7 +2618,7 @@
           ]
         }
       },
-      "sourceFingerprint": "f2594db4753b0cc105f059ddb2b5d5ccc2c32e3bec5a390bc3a1221d34d63fdb",
+      "sourceFingerprint": "28065822849f2e67f6d398473a417b7022ef7841b7a423f3745f71a897448f4a",
       "description": "Opens name editing in place, on the name as it reads with the cursor after it: for the device whose panel was pressed last, otherwise a focused track header, otherwise the selected Arrangement clip or Launcher slot clip. Enter or a click elsewhere keeps the name; Escape or an emptied name leaves it as it was. Multiple Arrangement clips can be renamed together when Rename selected clips is enabled.",
       "context": "Click the device's header, the track header or the clip to choose the target; an empty Launcher slot has no clip to rename. In a plug-in's own window the key stays with the plug-in.",
       "whenToUse": "Give devices, tracks and clips meaningful names before the project grows.",
@@ -2699,7 +2699,7 @@
           ]
         }
       },
-      "sourceFingerprint": "f3a12fd1c5dbd318814bd603a46fc986d47599d3b671799600d0037a9815b44b",
+      "sourceFingerprint": "5361ad5bbf282bdb8eb5290060228075bb786e5f08afc3af0e874594db7e4588",
       "description": "Selects every clip in the Arrangement. With a track header clicked last, it selects every track instead (the return tracks left out), in either view.",
       "context": "Requires an open project. With piano-roll focus the same key selects notes instead; after a click on a device, every device of its chain.",
       "whenToUse": "Select the Arrangement's clips before moving or copying them together, or every track before changing their volume, pan or color together.",
@@ -2779,7 +2779,7 @@
           ]
         }
       },
-      "sourceFingerprint": "6670ee834f3f7857a7afdc6033c34499db1bc51d24287e25884d86049d5d2c1b",
+      "sourceFingerprint": "fea7bf8389d7309dc23e0d0e626d82bef337d8fafa2608228f130f53a9af65cf",
       "description": "Splits the selected Arrangement clip where its body was clicked, playing or stopped; it never splits at the playhead. With a time selection it splits material at the selection boundaries.",
       "context": "Requires Arrangement material; click inside the clip where it should be split, or make a time selection first.",
       "whenToUse": "Separate a passage so you can edit or remove it independently.",
@@ -2859,7 +2859,7 @@
           ]
         }
       },
-      "sourceFingerprint": "c77f28e8e75fd614dea09c30327203a41230290c04a746f6995da9edc804d976",
+      "sourceFingerprint": "9e1493836fd833c72512d5df26ddbd3bdbceebaacd7ab7e0d3c6b2cd4f3e5133",
       "description": "Creates a new clip covering the selected clips' span on the active clip's track. A time selection consolidates each selected track with material over that span, with empty parts silent.",
       "context": "Requires Arrangement clips or a time selection with material. A selected stack row limits the time selection to that row.",
       "whenToUse": "Turn several small edits into a single clip over a chosen passage.",
@@ -2939,7 +2939,7 @@
           ]
         }
       },
-      "sourceFingerprint": "3746e55462bddb2bacf7bcf4601cba3794f3ca958463689db1d57b9ac5cd60c4",
+      "sourceFingerprint": "109b6fd8f57ec2fd2e9f74abd7f6d5e6d850234f4945a24376509950d407432e",
       "description": "Groups picked adjacent devices on one track when the device panel has focus; otherwise groups selected Arrangement tracks.",
       "context": "Device picks must sit next to each other on the same track. Without selected tracks or devices there is nothing to group. While the piano roll has the keyboard (after a click in it) this key does nothing there, so it never acts on the clips behind the notes.",
       "whenToUse": "Organize related tracks or package a sequence of devices together.",
@@ -3028,7 +3028,7 @@
           ]
         }
       },
-      "sourceFingerprint": "b47f163bd76acb46b72d99c3bc618652805b8ce35b7f0d75e8040802f8741323",
+      "sourceFingerprint": "bf516a0d1dd26bec5877fade2c230592a07485260b39bb848d30fa7312f61c9b",
       "description": "Takes apart the selected device group when it contains one branch, returning its devices to the parent chain.",
       "context": "Click the device group first; this shortcut does not ungroup tracks. While the piano roll has the keyboard (after a click in it) this key does nothing there, so it never acts on the clips behind the notes.",
       "whenToUse": "Return a simple device group to individual devices in the chain.",
@@ -3108,7 +3108,7 @@
           ]
         }
       },
-      "sourceFingerprint": "e83447e7959318050aa7675d178df1e903285c0a41e822cc28c95c6cd7bedd4b",
+      "sourceFingerprint": "0b378211b7d853ed0f603f79f51cedb9f28a924d28e899a624c8da8300f45fc9",
       "description": "Adds an audio track for audio clips. It is inserted after the selected track and inside that track's group when applicable.",
       "context": "Requires an open project; the selected track determines the insertion position.",
       "whenToUse": "Add a lane for a recording or imported audio.",
@@ -3195,7 +3195,7 @@
           ]
         }
       },
-      "sourceFingerprint": "a8b83c4510f75a263e66e87256dc29687b85876cfe49da2954dcea47e6c33f2c",
+      "sourceFingerprint": "849fa765c7b8c60c06885f0ff2ef966f83b00ecb4796b59d1cf32e2be66963d7",
       "description": "Adds a MIDI track for note clips and instruments, after the selected track and inside its group when applicable.",
       "context": "Requires an open project; MIDI notes describe what to play rather than containing recorded sound.",
       "whenToUse": "Create another instrument part.",
@@ -3282,7 +3282,7 @@
           ]
         }
       },
-      "sourceFingerprint": "3aeaca3d9f07be1b4faccd27230eae3b7bb8fdd2c6e9dffa6cae0fe03bd33f50",
+      "sourceFingerprint": "2b8ea6b127dd33bec9bda909141df65b1cd4348f14afa402564c3056bb19388d",
       "description": "Adds a Faust device to the selected track, asking for a .dsp source and treating it as an effect or an instrument as its role declaration says.",
       "context": "Requires an open project and a selected track. The file must be a Faust .dsp; the selected track must be able to host the resulting device.",
       "whenToUse": "Load a Faust effect or instrument without leaving the keyboard.",
@@ -3369,7 +3369,7 @@
           ]
         }
       },
-      "sourceFingerprint": "739f0be4eb64787329c9ada13f2892f11d373f6aef08aae442316d600bb818b3",
+      "sourceFingerprint": "a8a6e35deba559b111e725a0ba46e9474ee833d97f8d027f606e38f954392d00",
       "description": "Creates an empty MIDI clip over the Arrangement time selection on each selected MIDI track.",
       "context": "Make a time selection that includes a MIDI track first. Audio tracks in the selection do not receive MIDI clips. While the piano roll has the keyboard (after a click in it) this key does nothing there, so it never acts on the clips behind the notes.",
       "whenToUse": "Prepare a blank note clip exactly over the passage you want to write.",
@@ -3383,7 +3383,7 @@
     },
     {
       "id": "view.automation",
-      "name": "Show or hide every track's automation lanes",
+      "name": "Show or hide every track's and Main's automation lanes",
       "category": "View",
       "bindings": {
         "Select-first": {
@@ -3438,8 +3438,8 @@
           ]
         }
       },
-      "sourceFingerprint": "b91a48e6af387503e9b7d9a195c67b376d300446f918c2d6c052ff2bf4cf75a3",
-      "description": "Shows or hides automation lanes across the Arrangement tracks. Automation is a sequence of changes to a parameter over time.",
+      "sourceFingerprint": "ceb2bcd73ce9429a0063081817a7c7e79d2fe0b269388d7e4b00e261bf70f3e6",
+      "description": "Shows or hides the automation lanes of the Arrangement's tracks and of Main. Automation is a sequence of changes to a parameter over time.",
       "context": "Requires an open project with an Arrangement timeline. While the piano roll has the keyboard (after a click in it) this key does nothing there, so it never acts on the clips behind the notes.",
       "whenToUse": "Reveal volume or device-parameter changes while editing the song.",
       "platformNotes": "Windows and Linux use Ctrl and Alt. On macOS those modifiers are Cmd and Option; the action and focus requirements are the same.",
@@ -3516,7 +3516,7 @@
           ]
         }
       },
-      "sourceFingerprint": "978ad12ac45ed71a82b7bfe415665b5940ce3d1844122ba233cd10362f55e63b",
+      "sourceFingerprint": "9e178bea9358babf7026c8dc635d7bc8a0552ad820abe20e973017aa21bee847",
       "description": "Opens the selected audio clip's gain envelope for editing on its waveform in the Arrangement, or closes it. While it is open a click on the envelope line adds a point and a drag moves one; elsewhere the clip is selected and moved as usual.",
       "context": "Requires an audio clip selected in the Arrangement. While the piano roll has the keyboard (after a click in it) this key does nothing there, so it never acts on the clips behind the notes.",
       "whenToUse": "Ride a clip's level over time without automation, such as taming one loud word.",
@@ -3585,7 +3585,7 @@
           ]
         }
       },
-      "sourceFingerprint": "1ae665427274b656a7c180de14621646d154355d6b7f94d37c38f9685026d954",
+      "sourceFingerprint": "34dbda018f07621cbfad6bb7962a9df1682b5582ca293224b4051efd75870e96",
       "description": "Launches the selected Launcher clip slot using the launcher's scheduling rules.",
       "context": "Requires the Launcher and a selected clip slot. Piano-roll focus keeps its keys separate from slot navigation. While a menu or a list is open, Enter runs the entry the arrows are on instead.",
       "whenToUse": "Start the slot selected with the arrow keys.",
@@ -3657,7 +3657,7 @@
           ]
         }
       },
-      "sourceFingerprint": "5d6f965585e31f94a927606bf0335b59c1af85fde09e01e302bda3776f084264",
+      "sourceFingerprint": "b64e35cccb8a7fcea446fce9405dfa3b8031a7e8f349ed3d80ce079e5e5d0cc2",
       "description": "Turns the selected tracks up 1 dB each. With a Launcher slot selected, selects the slot above it.",
       "context": "Click a track's header or strip first. With a Launcher slot selected the key moves that selection instead, and with piano-roll focus it moves notes. While a menu or a list is open, the arrows move through its entries instead.",
       "whenToUse": "Balance a track without aiming at its fader.",
@@ -3728,7 +3728,7 @@
           ]
         }
       },
-      "sourceFingerprint": "bce99cacdea7a807d0d7542417af93550fdbfa17b2dc8ea2cb834bbe75de47a0",
+      "sourceFingerprint": "3b342e75f8907f94f1d0f80dd971aa2ab687ddac6870629f99cd448d0881cda8",
       "description": "Turns the selected tracks down 1 dB each. With a Launcher slot selected, selects the slot below it.",
       "context": "Click a track's header or strip first. With a Launcher slot selected the key moves that selection instead, and with piano-roll focus it moves notes. While a menu or a list is open, the arrows move through its entries instead.",
       "whenToUse": "Balance a track without aiming at its fader.",
@@ -3799,7 +3799,7 @@
           ]
         }
       },
-      "sourceFingerprint": "cf00bbb2b14578ec8a8ca7538abb114a6ae19afba216e6ca1bb9c2293d9c1b87",
+      "sourceFingerprint": "b658f47d329c778e6aee60bc4c45e61e03c786624dd6dd07363fbf190835ebc0",
       "description": "Pans the selected tracks one step to the left. With a Launcher slot selected, selects the slot in the track to the left.",
       "context": "Click a track's header or strip first. With a Launcher slot selected the key moves that selection instead, and with piano-roll focus it moves notes. While a menu or a list is open, the arrows move through its entries instead.",
       "whenToUse": "Place a track in the stereo field from the keyboard.",
@@ -3870,7 +3870,7 @@
           ]
         }
       },
-      "sourceFingerprint": "3ed8bb36dccb254463aa8d6835e11cb26683b02d4c00f667a538866a558f8377",
+      "sourceFingerprint": "bc47c6113e30d2dedead720f1524275f29de1e0417826a0f2054723e6569eae8",
       "description": "Pans the selected tracks one step to the right. With a Launcher slot selected, selects the slot in the track to the right.",
       "context": "Click a track's header or strip first. With a Launcher slot selected the key moves that selection instead, and with piano-roll focus it moves notes. While a menu or a list is open, the arrows move through its entries instead.",
       "whenToUse": "Place a track in the stereo field from the keyboard.",
@@ -3950,7 +3950,7 @@
           ]
         }
       },
-      "sourceFingerprint": "bbcee9ca33e088e6089194e7107bb8f328664d8c688bb81027f66031b23daab5",
+      "sourceFingerprint": "6094bd4570b90a51d32b7a2c3fabc458c4bd38bf13dd44ccb1afbc456b971a88",
       "description": "Turns the selected tracks up 0.1 dB each.",
       "context": "Click a track's header or strip first, with no clip or slot picked after it. While a menu or a list is open, the arrows move through its entries instead.",
       "whenToUse": "Make small level changes by ear.",
@@ -4030,7 +4030,7 @@
           ]
         }
       },
-      "sourceFingerprint": "a4790aa928bed355a6e9c74a448905e250a8e1793ac272f01d7065a301b41f92",
+      "sourceFingerprint": "35f7b88c308af2c2f2e7d3bb19a71efa093c5d945ec3326001b3e421977f48d9",
       "description": "Turns the selected tracks down 0.1 dB each.",
       "context": "Click a track's header or strip first, with no clip or slot picked after it. While a menu or a list is open, the arrows move through its entries instead.",
       "whenToUse": "Make small level changes by ear.",
@@ -4110,7 +4110,7 @@
           ]
         }
       },
-      "sourceFingerprint": "347ab9587c7476f661eaaac812e3db3c1f539eabdbb7f491ff67c3a8eb1bb30b",
+      "sourceFingerprint": "1b8925dad11fc01cd29ba36a1024456284719476617cd394c131fd55ebce5ebc",
       "description": "Selects the track before the selected one, in the order the view shows. It stays at the first track.",
       "context": "Works in both views; with piano-roll focus the same key selects notes. Tracks in a folded group and hidden rows are passed by. While a menu or a list is open, the arrows move through its entries instead.",
       "whenToUse": "Move through the mix from the keyboard, setting each track's level with Up and Down.",
@@ -4190,7 +4190,7 @@
           ]
         }
       },
-      "sourceFingerprint": "c9df83db4b27a5a5575043b4e7d6f3ca113e3f3aeb541a0b00fdc8cd357da55f",
+      "sourceFingerprint": "371f9d61c95c758038c6d84b12d8c04eef602f5855c3fa0bcb2dce290006e940",
       "description": "Selects the track after the selected one, in the order the view shows. It stays at the last track.",
       "context": "Works in both views; with piano-roll focus the same key selects notes. Tracks in a folded group and hidden rows are passed by. While a menu or a list is open, the arrows move through its entries instead.",
       "whenToUse": "Move through the mix from the keyboard, setting each track's level with Up and Down.",
@@ -4270,7 +4270,7 @@
           ]
         }
       },
-      "sourceFingerprint": "8a0b34827ac51df0a00269a3f94298ecbedfee9ecb5d1e90df638f84500cfc12",
+      "sourceFingerprint": "817f5da3895f5d95e4ac47ba4aea40f7559b7cc532667511826b3bafc282b3cf",
       "description": "Moves the selected notes toward a rhythmic grid using the piano roll's last quantise grid, amount and note-end settings. With no selected notes it processes the notes that start in a time selection, or else every note in the shown clip.",
       "context": "The detail area must show a MIDI clip in the piano roll. Unlike the other piano-roll keys, a click to focus that editor is not required.",
       "whenToUse": "Tighten a recorded phrase using the quantise settings you last chose.",
@@ -4350,7 +4350,7 @@
           ]
         }
       },
-      "sourceFingerprint": "c4ab381de5a7f5ec7f91452c94a214b0838f5bc163f490ef7a996404774740b7",
+      "sourceFingerprint": "560c2cbbe8a3899964e6c4b973084ee62e21fab41f1f76cf3ecd860f9be9cfe3",
       "description": "Selects every note in the MIDI clip shown in the piano roll.",
       "context": "Click the piano-roll note grid first. The same key outside that editor selects Arrangement clips.",
       "whenToUse": "Transpose or copy a whole note phrase.",
@@ -4421,7 +4421,7 @@
           ]
         }
       },
-      "sourceFingerprint": "c3c9aadf6e1b3897fb76b9dbb4fed7c367444acfd1499247534d219773191e42",
+      "sourceFingerprint": "c6b65fd1a14e36bd9b97edf11190f9cb8495254e0e836ca8c4b7fa47ed1d859e",
       "description": "Clears the piano roll's note selection without deleting notes.",
       "context": "Click the piano-roll note grid first; Escape has other uses elsewhere.",
       "whenToUse": "Clear a note selection before drawing or selecting another phrase.",
@@ -4492,7 +4492,7 @@
           ]
         }
       },
-      "sourceFingerprint": "47bcffccab5c61c3ca9b83ab9877f0e3dab29ee8113e448c14f802d969a97136",
+      "sourceFingerprint": "aa1ff00d1250797fa7ce7d479ed098fd493fed58b887fe846355b2d90e2ad561",
       "description": "Moves selected notes so the first lands on the previous note-grid line, preserving their relative spacing.",
       "context": "Click the piano roll and select notes first. Movement near the clip start is constrained so notes do not move before the start.",
       "whenToUse": "Shift a phrase earlier while keeping its rhythm together.",
@@ -4563,7 +4563,7 @@
           ]
         }
       },
-      "sourceFingerprint": "3c0a93454c0c51b1feed360fff48d677503120c3f7cb0360954cdd23de7cd28d",
+      "sourceFingerprint": "bdae31c59eaa7fb2ef4801733c22f6ed31c785956ccf0904beac58ff21fb52a7",
       "description": "Moves selected notes so the first lands on the next note-grid line, preserving their relative spacing.",
       "context": "Click the piano roll and select notes first; the current grid determines the step.",
       "whenToUse": "Delay a phrase by a rhythmic step.",
@@ -4643,7 +4643,7 @@
           ]
         }
       },
-      "sourceFingerprint": "24530f2e196fa72e35744e7de7f1795bbdc40401f0ce7ef41f0d9d52cff15d50",
+      "sourceFingerprint": "06e56a86a19cd40ef2706f209744a4554e3238c84b734e5ecd98d547d9562e2c",
       "description": "Moves the selected notes a 1/128 note earlier, without snapping to the grid.",
       "context": "Click the piano roll and select notes first.",
       "whenToUse": "Nudge notes a little ahead of the beat.",
@@ -4723,7 +4723,7 @@
           ]
         }
       },
-      "sourceFingerprint": "e3e09b0ea9a8b2706c0b2ecfea40c05acee0b8234cfa144530b2b5732b66c66c",
+      "sourceFingerprint": "9b429994545b16411310108df21d84f03e9105fe4f8075599db24a471e988224",
       "description": "Moves the selected notes a 1/128 note later, without snapping to the grid.",
       "context": "Click the piano roll and select notes first.",
       "whenToUse": "Nudge notes a little behind the beat.",
@@ -4794,7 +4794,7 @@
           ]
         }
       },
-      "sourceFingerprint": "67c2746a5921eb09cb71f8d0b13611123c655b0927f336816075bb6f27e93133",
+      "sourceFingerprint": "f7556380430baeaf04a7fad7700c214c6d1f5528b1967a7701b9c6b86d389c12",
       "description": "Raises selected notes by one semitone, the interval between neighboring piano keys.",
       "context": "Click the piano roll and select notes first. A pitch move outside the valid note range leaves pitches unchanged.",
       "whenToUse": "Try a phrase one piano key higher.",
@@ -4865,7 +4865,7 @@
           ]
         }
       },
-      "sourceFingerprint": "828ebf51a4122e467c0a60f4e41670aca9526a3d502e45c9f2cd6e771272cff7",
+      "sourceFingerprint": "a2e7d27caa8cc019a88f6c7a41c3d2feeb7f709898f2de0ba9955753029c204a",
       "description": "Lowers selected notes by one semitone, the interval between neighboring piano keys.",
       "context": "Click the piano roll and select notes first. A pitch move outside the valid note range leaves pitches unchanged.",
       "whenToUse": "Try a phrase one piano key lower.",
@@ -4945,7 +4945,7 @@
           ]
         }
       },
-      "sourceFingerprint": "4b942a648c65b4c91e14f0c24d129c42e23c5f65726da779439989c28f9d5bd1",
+      "sourceFingerprint": "3038069330cdb15d3e66aaf59425a76b3c450900c56387b4d9860f7a512f88fb",
       "description": "Raises selected notes by an octave, or twelve semitones, while keeping their timing.",
       "context": "Click the piano roll and select notes first; a move outside the valid note range leaves pitches unchanged.",
       "whenToUse": "Move a melody into a higher register.",
@@ -5025,7 +5025,7 @@
           ]
         }
       },
-      "sourceFingerprint": "7c945c8fb3094976c95a42e94f252e2da3cc165d3bf02743250ef44e7b825f7a",
+      "sourceFingerprint": "410987be1e410044138985a02ddbafe18f7b3a0d12fa6a2cf716356326fa88fa",
       "description": "Lowers selected notes by an octave, or twelve semitones, while keeping their timing.",
       "context": "Click the piano roll and select notes first; a move outside the valid note range leaves pitches unchanged.",
       "whenToUse": "Try the same melody in a lower register.",
@@ -5105,7 +5105,7 @@
           ]
         }
       },
-      "sourceFingerprint": "1b4618615fbe85bff6a5acab1ae95588e89b386dc070633df4fc483f154ebaae",
+      "sourceFingerprint": "c22044eeef413a4d2ee83bcb9893e7e723f18705be34df7982feac15ee952789",
       "description": "Takes each selected note's end to the previous grid line without moving its start. No note gets shorter than one grid step.",
       "context": "Click the piano roll and select notes first.",
       "whenToUse": "Make a phrase more detached without moving note starts.",
@@ -5185,7 +5185,7 @@
           ]
         }
       },
-      "sourceFingerprint": "499964d972facac378be9a6c487d1940d4ecf0bead8a6670e00f8334edf68a00",
+      "sourceFingerprint": "890586bef4a7ad4e17326b51a8c18581e6a979484f147b3d1e6e8711dad07bda",
       "description": "Takes each selected note's end to the next grid line, without moving its start, over the start of the next note of its pitch too. With stacked notes off, that note makes room once the selection is let go (Covered notes says whether it goes whole or keeps what runs on past).",
       "context": "Click the piano roll and select notes first.",
       "whenToUse": "Let a set of notes sustain longer.",
@@ -5274,7 +5274,7 @@
           ]
         }
       },
-      "sourceFingerprint": "3e014da765c97f38525500f92bdcac680953f71214fe67f1cbec29bf0352c033",
+      "sourceFingerprint": "e9abb656dbe4458975c589eb5f8661b36fe2b0d6957bc92f655d7f238245828b",
       "description": "Makes the selected notes a 1/128 note shorter, without snapping to the grid. A note never gets shorter than that step.",
       "context": "Click the piano roll and select notes first.",
       "whenToUse": "Leave a small gap after a note.",
@@ -5363,7 +5363,7 @@
           ]
         }
       },
-      "sourceFingerprint": "67e0e18880e72ea86473b240adde2136d70cfe48a170858a607ea2b624c57168",
+      "sourceFingerprint": "7a0a952443aeb7ea66c8d0974601b3c20e12b01144a1ff943833a535bb55773a",
       "description": "Makes the selected notes a 1/128 note longer, without snapping to the grid, over the next note of the same pitch too; with stacked notes off, that note makes room once the selection is let go.",
       "context": "Click the piano roll and select notes first.",
       "whenToUse": "Let a note ring a little longer.",
@@ -5443,7 +5443,7 @@
           ]
         }
       },
-      "sourceFingerprint": "33c9f63e99f99312c6f43e13d81eee4ae2c7fee6f6d02c38ced78c02a3e35ce0",
+      "sourceFingerprint": "8ff6016676ed829c3b5a47ec8df3fa2f84391295371c8ac933bed2e2d3beca7b",
       "description": "Selects the next note on each selected note's key, without moving any note. A key with no later note keeps its note selected, so a selected chord walks along its keys. With nothing selected it selects the clip's first note.",
       "context": "Click the piano-roll note grid first; the key works only while the piano roll has the keyboard.",
       "whenToUse": "Walk along a line note by note to fix velocities or lengths without clicking each one.",
@@ -5521,7 +5521,7 @@
           ]
         }
       },
-      "sourceFingerprint": "29ff38da003a711b6db428649c242b81f2b639c053b281392eecf5e662e9db75",
+      "sourceFingerprint": "2bbc30ea21c5ba311af259bfcd8bd836b869bc693f1b9935951c4c008f006776",
       "description": "Selects the previous note on each selected note's key, without moving any note. With nothing selected it selects the clip's last note.",
       "context": "Click the piano-roll note grid first; the key works only while the piano roll has the keyboard.",
       "whenToUse": "Step back along a line note by note.",
@@ -5599,7 +5599,7 @@
           ]
         }
       },
-      "sourceFingerprint": "b60d291a0aca2596b139e001657975e11efc6af082f390dc552c7ab5d20f91d6",
+      "sourceFingerprint": "57bc23bc14b8572b9a1978ecdd5f867c877bb8910d53bf7a932f7343a0a2b8b9",
       "description": "Selects the clip's next note, one note at a time: in time order, and among notes that start together from the lowest key up. From a chord it takes the chord's lowest note.",
       "context": "Click the piano-roll note grid first; the key works only while the piano roll has the keyboard.",
       "whenToUse": "Go through every note of a part in order, chords included.",
@@ -5677,7 +5677,7 @@
           ]
         }
       },
-      "sourceFingerprint": "ee8783562e7a2482ab480e0b4d07b99f0eec465a8a92c8bac57f86aa18a31d7b",
+      "sourceFingerprint": "c192834c2b10f6ef40c569f9d2bf90b972a7663bce86e6b3ca477fb1b9e9982d",
       "description": "Selects the clip's previous note, the same order backwards: among notes that start together from the highest key down. From a chord it takes the chord's highest note.",
       "context": "Click the piano-roll note grid first; the key works only while the piano roll has the keyboard.",
       "whenToUse": "Go back through the notes of a part one at a time.",
@@ -5764,7 +5764,7 @@
           ]
         }
       },
-      "sourceFingerprint": "40a00f820c2e2287cbf1adde367b424fb10a093acdd53088c6e89f24a80605fb",
+      "sourceFingerprint": "425d4cea2b5b12981d819bc4890f27a1fe8ce4b39a03eac22b2ad6ceaee0cd19",
       "description": "Moves the moving end of each selected key's selection one note later, as Shift and an arrow do in text: away from where the selection started it takes in the next note, back towards it it lets one go.",
       "context": "Click the piano-roll note grid first; the key works only while the piano roll has the keyboard.",
       "whenToUse": "Select a run of notes on a key from the keyboard.",
@@ -5851,7 +5851,7 @@
           ]
         }
       },
-      "sourceFingerprint": "2a90959ef4ed81a8ad7668f5da900741d796e657cea6e87f9d7225a5f025cd6c",
+      "sourceFingerprint": "c4cec6bca52df6449fd83a3a3454e769ba7f57d9a77c0a8979eb794eb2664d31",
       "description": "Moves the moving end of each selected key's selection one note earlier: from a key's last note it takes in the notes before it, and a selection grown to the right shrinks back first.",
       "context": "Click the piano-roll note grid first; the key works only while the piano roll has the keyboard.",
       "whenToUse": "Select a run of notes on a key from its end backwards, or step back a selection grown too far.",
@@ -5938,7 +5938,7 @@
           ]
         }
       },
-      "sourceFingerprint": "02a1161679d4acbc9209b294f603701bda81eac6aea3a2e6a364f9d7ee72a3ca",
+      "sourceFingerprint": "8ee7df6a4056a1c2e677cbeeaf1941579f8e8c230200120593f71bae9faa8df7",
       "description": "Moves the selection's moving end one note later in the Ctrl+Up order, growing it away from where it started or shrinking it back.",
       "context": "Click the piano-roll note grid first; the key works only while the piano roll has the keyboard.",
       "whenToUse": "Select a passage note by note from the keyboard.",
@@ -6025,7 +6025,7 @@
           ]
         }
       },
-      "sourceFingerprint": "87e95eb5c2aa46af924884b2186618a3a7ea502d232d56da7bc1ec53400fa9af",
+      "sourceFingerprint": "fb87f903bd976814f3957c3237a3afca9f2cc1dbefff99295f45bf6f8a708fbe",
       "description": "Moves the selection's moving end one note earlier in the Ctrl+Up order, shrinking a selection grown forward or growing it backward.",
       "context": "Click the piano-roll note grid first; the key works only while the piano roll has the keyboard.",
       "whenToUse": "Select a passage backwards note by note, or step back a selection grown too far.",
@@ -6094,7 +6094,7 @@
           ]
         }
       },
-      "sourceFingerprint": "f7fdae5c58fc5aee394f130a1c61ae03c6734e6d5f39eedd23e78e6f87ffe8f9",
+      "sourceFingerprint": "9d3cd9de5ae3591c9e97fdb740e9dc3751c5282f40a4a20178521580fc097577",
       "description": "Switches from Draw to Select, or from another tool to Draw.",
       "context": "Click the piano-roll note grid first.",
       "whenToUse": "Alternate between adding notes and selecting them.",
@@ -6165,7 +6165,7 @@
           ]
         }
       },
-      "sourceFingerprint": "a6c65341280a73e47f77569627346ea6324f73b384a09244e2e4e854623a77a9",
+      "sourceFingerprint": "b247ee35a36f333ea6898def769bdbb5fe8c6d48ebcbf0b22f9a8fd11dcf8155",
       "description": "Chooses Select, the piano-roll tool for picking and moving notes.",
       "context": "Click the piano-roll note grid first. Workflow settings can also make a left-click on empty space draw a note.",
       "whenToUse": "Return to selecting notes after using another tool.",
@@ -6236,7 +6236,7 @@
           ]
         }
       },
-      "sourceFingerprint": "85edab098b9144e473cd4155028f4c093bbceb04a3c04ddcaf03ee9f80e9aa19",
+      "sourceFingerprint": "dfea5210f6224c3b0426df677a269eccea889882a1775fb1b378afcc9a07260f",
       "description": "Chooses Draw for adding notes in the piano-roll grid.",
       "context": "Click the piano-roll note grid first; note placement follows the grid and workflow settings.",
       "whenToUse": "Enter a melody one note at a time.",
@@ -6307,7 +6307,7 @@
           ]
         }
       },
-      "sourceFingerprint": "89d6e763d5530c39b1997135e113b926e4da7bd0836b4339cf572d2e295dd6e2",
+      "sourceFingerprint": "b745bdeebe304859260545003325d25d1b68500ec84ef566692b03033e65fb2e",
       "description": "Chooses Paint for drawing notes along a drag through the piano-roll grid.",
       "context": "Click the piano-roll note grid first; note placement follows the grid and workflow settings.",
       "whenToUse": "Write a run of repeated notes with a drag.",
@@ -6378,7 +6378,7 @@
           ]
         }
       },
-      "sourceFingerprint": "0d8cc7304686e4bb3ad4072868dc2d958c5c88b56bb748560ccddbadbfcc1925",
+      "sourceFingerprint": "c45a1c4af7c522ea96bf6c07cf3c56ca3f42365917ebd996bb69a9d821ee0e27",
       "description": "Chooses Erase for removing notes with the pointer in the piano roll.",
       "context": "Click the piano-roll note grid first.",
       "whenToUse": "Remove notes by pointing at them instead of making a selection first.",
@@ -6449,7 +6449,7 @@
           ]
         }
       },
-      "sourceFingerprint": "1adae4726a84bb8113e204cc4d28728e935580bf95974e31f0ef886eafa2dbcd",
+      "sourceFingerprint": "79002393988ff26e791c50bf1139145505978e1957514d2ed343a3c51646a25d",
       "description": "Chooses Slice for cutting notes at a position in the piano roll.",
       "context": "Click the piano-roll note grid first; slicing follows the grid unless snapping is bypassed.",
       "whenToUse": "Break a sustained note into shorter parts.",
@@ -6520,7 +6520,7 @@
           ]
         }
       },
-      "sourceFingerprint": "622b54a0dfbbe133df9d2fa91d91b817331053bed7cddacd9b3858cefcd9e3e6",
+      "sourceFingerprint": "9f8e2f6f71111c3677b1742d5300b65b8903e6979c1576076146c5982c1d9296",
       "description": "Adds an Arrangement marker at the current playback position, or at the play start marker when stopped. A marker labels a position in the song.",
       "context": "Requires an open project. While the piano roll has the keyboard (after a click in it) this key does nothing there, so it never acts on the clips behind the notes.",
       "whenToUse": "Mark a verse or another useful song position while listening.",
@@ -6598,7 +6598,7 @@
           ]
         }
       },
-      "sourceFingerprint": "c151291ce076365030c1ddc174c08f75fbada9a62c8a43efdcef4d35abc7a184",
+      "sourceFingerprint": "1c395aad27c7729f58b281f874c29dbf9b54dd572ce77e4289ae72a441912a03",
       "description": "Swaps each selected part of a comp (a part put on the track from a take lane) for the same span of the take above it, going round the takes.",
       "context": "Works in the Arrangement with comped parts selected on a track that has take lanes.",
       "whenToUse": "Audition the take above for the same phrase without opening the take lanes.",
@@ -6676,7 +6676,7 @@
           ]
         }
       },
-      "sourceFingerprint": "8321dc9ae53c8120f7913665f85b80c70cd1bbc05371d8444fcc311c032f5abb",
+      "sourceFingerprint": "ee16623f52e93d74bd5be1949c1cb3ae0bcafbd9b20995016f588bb3831a280c",
       "description": "Swaps each selected part of a comp (a part put on the track from a take lane) for the same span of the take below it, going round the takes.",
       "context": "Works in the Arrangement with comped parts selected on a track that has take lanes.",
       "whenToUse": "Audition the take below for the same phrase without opening the take lanes.",
@@ -6745,7 +6745,7 @@
           ]
         }
       },
-      "sourceFingerprint": "b79f404e9a6dfaf6826ef87a64b6636a9ac31f3d7168d785ef4dc48830dd84be",
+      "sourceFingerprint": "b471af9b8d6509ff110cc55f85cced9b394b316a86c41bbae87b73383e9bb625",
       "description": "Chooses the Arrangement's Select tool: click a clip to select it, drag to move it or draw a selection box.",
       "context": "Works while the Arrangement's toolbar is on (Settings › Arrangement › Toolbar) and the Arrangement was clicked last; with the piano roll clicked last the same key chooses its tool.",
       "whenToUse": "Switch to the Select tool without moving the pointer to the toolbar.",
@@ -6814,7 +6814,7 @@
           ]
         }
       },
-      "sourceFingerprint": "74443f9cfe17145bc653744443c59d79de80cfd040cf603446c549679e8d7098",
+      "sourceFingerprint": "978be83428171fd8170a6b9bb840c1a18284ff35db01fe68a1aa195966d0d48c",
       "description": "Chooses the Arrangement's Range tool: drag across tracks to select a span of time on them.",
       "context": "Works while the Arrangement's toolbar is on (Settings › Arrangement › Toolbar) and the Arrangement was clicked last; with the piano roll clicked last the same key chooses its tool.",
       "whenToUse": "Switch to the Range tool without moving the pointer to the toolbar.",
@@ -6883,7 +6883,7 @@
           ]
         }
       },
-      "sourceFingerprint": "c50828d1e6bb3880d1cc5fced95be42e9fbd8a8142f1cc13e4680c6834a1ef42",
+      "sourceFingerprint": "226ddf47cf062bf478922b46450b8dc1d39bf0839461b359ebb3f07dab58ecb5",
       "description": "Chooses the Arrangement's Split tool: click a clip to split it at that point.",
       "context": "Works while the Arrangement's toolbar is on (Settings › Arrangement › Toolbar) and the Arrangement was clicked last; with the piano roll clicked last the same key chooses its tool.",
       "whenToUse": "Switch to the Split tool without moving the pointer to the toolbar.",
@@ -6952,7 +6952,7 @@
           ]
         }
       },
-      "sourceFingerprint": "f3e202d4c3f7b272beda10236a76da80b394a4a6fc38216f12d27da27af0da10",
+      "sourceFingerprint": "22479d841fe9cdb8ccef7d9bd826c20b129dd7c9953bd45aea88ce0e00cb9ca4",
       "description": "Chooses the Arrangement's Erase tool: click or drag over clips to delete them.",
       "context": "Works while the Arrangement's toolbar is on (Settings › Arrangement › Toolbar) and the Arrangement was clicked last; with the piano roll clicked last the same key chooses its tool.",
       "whenToUse": "Switch to the Erase tool without moving the pointer to the toolbar.",
@@ -7021,7 +7021,7 @@
           ]
         }
       },
-      "sourceFingerprint": "9b2bbe0d04342158c6771e12b624ea0b4683ad98fa726a33e7318500de7ac31f",
+      "sourceFingerprint": "664ebd6facb8f7215e2fd3505705244d3c9591745eb40c730ecf16e663a93596",
       "description": "Chooses the Arrangement's Draw tool: drag on an empty lane to draw a new clip.",
       "context": "Works while the Arrangement's toolbar is on (Settings › Arrangement › Toolbar) and the Arrangement was clicked last; with the piano roll clicked last the same key chooses its tool.",
       "whenToUse": "Switch to the Draw tool without moving the pointer to the toolbar.",
@@ -7090,7 +7090,7 @@
           ]
         }
       },
-      "sourceFingerprint": "1372042aecdf37d778c79af72bca682d34443a8b3f30c895495fbaa9ce6834db",
+      "sourceFingerprint": "aa0a5856eb8cfdf7f977377f6dcc9353d05eee98bb3fdc0e9c2d800bda6483e2",
       "description": "Chooses the Arrangement's Mute tool: click a clip to mute or unmute it.",
       "context": "Works while the Arrangement's toolbar is on (Settings › Arrangement › Toolbar) and the Arrangement was clicked last; with the piano roll clicked last the same key chooses its tool.",
       "whenToUse": "Switch to the Mute tool without moving the pointer to the toolbar.",
@@ -7168,7 +7168,7 @@
           ]
         }
       },
-      "sourceFingerprint": "b9c64e3cc8126a86412d2a539ee424686ca1e954bb280154ef990ae8199f1043",
+      "sourceFingerprint": "c8330d015f6c9fa26f2d9a3979c6021e367c12cab3ffd558c73692bd6ab3e838",
       "description": "Makes the Arrangement's grid one step finer: the next fixed value, or the next narrower adaptive width.",
       "context": "Works while the Arrangement has the keyboard (it was clicked last); with the piano roll clicked last the same keys change the piano roll's grid.",
       "whenToUse": "Cut or place clips on finer divisions without opening the grid menu.",
@@ -7246,7 +7246,7 @@
           ]
         }
       },
-      "sourceFingerprint": "6cadc5cc160e033c5df7270c5cefacfce770a23bdd287eeaacf956591df536a1",
+      "sourceFingerprint": "0c1fa7f9106515b0eb7995b318c2e336ac7101a0a2c41081a30e046c905e17f1",
       "description": "Makes the Arrangement's grid one step coarser: the previous fixed value, or the next wider adaptive width.",
       "context": "Works while the Arrangement has the keyboard (it was clicked last); with the piano roll clicked last the same keys change the piano roll's grid.",
       "whenToUse": "Move clips by bars rather than beats.",
@@ -7324,7 +7324,7 @@
           ]
         }
       },
-      "sourceFingerprint": "1fdb996e4fe78fb6b3898d7e05cd3e64aea9712ed0e2ecd3ae007da019a6294e",
+      "sourceFingerprint": "42db5e39b3ff78b88ba12cbf5a90b7ef51ef14180d4841d4ba3aa1b5fd9d3e63",
       "description": "Turns the Arrangement's triplet grid on or off: note values become two thirds as long.",
       "context": "Works while the Arrangement has the keyboard (it was clicked last); with the piano roll clicked last the same keys change the piano roll's grid.",
       "whenToUse": "Place clips on triplet divisions.",
@@ -7402,7 +7402,7 @@
           ]
         }
       },
-      "sourceFingerprint": "46bd932134ee80ca56f47d4f3dc95fd3fbb62f5a4eb7a16292ca061f480e89fd",
+      "sourceFingerprint": "47b2dfc58bb7c0a5f5b964b5dc05cac4e95bdf66ccc726707b7f4c61b2cd2651",
       "description": "Turns snapping to the Arrangement's grid on or off; the lines stay drawn.",
       "context": "Works while the Arrangement has the keyboard (it was clicked last); with the piano roll clicked last the same keys change the piano roll's grid.",
       "whenToUse": "Place clips anywhere for a while, as Alt does for one drag.",
@@ -7471,7 +7471,7 @@
           ]
         }
       },
-      "sourceFingerprint": "ea92a3cbe8ae68d9bff0f2d16f08ec876d1d51764b0011aa5520f720de5fc582",
+      "sourceFingerprint": "8ba3460436d84484e0fe372b91e5b275da907b80fb9b8fa0ec8dea6fa801356c",
       "description": "Chooses Mute for turning notes off or back on with the pointer, while keeping the notes in the clip.",
       "context": "Click the piano-roll note grid first. This is separate from muting an Arrangement clip or device.",
       "whenToUse": "Try leaving individual notes out of a phrase without deleting them.",
@@ -7551,7 +7551,7 @@
           ]
         }
       },
-      "sourceFingerprint": "eae5d39ab351e067e96c756fdc0905d1742437143742acb630353949322dfc77",
+      "sourceFingerprint": "2a46c1df79c0d923aa3fa8839cd61ab552be011204fb24f424b4d52dc4c16731",
       "description": "Chooses one finer fixed grid value or one narrower adaptive width. Adaptive grids change spacing with zoom; fixed grids keep a chosen musical value.",
       "context": "Click the piano roll first. It changes the piano roll's own grid only; the control bar's Quantize box is not affected. At the finest value the grid stays unchanged.",
       "whenToUse": "Place or move notes in smaller rhythmic steps.",
@@ -7631,7 +7631,7 @@
           ]
         }
       },
-      "sourceFingerprint": "bbc10d6b72278a9b952a59d08ce335fc08a2121489d4eb16d1017b432445fda1",
+      "sourceFingerprint": "42a144599138f39bf050bb0430b5b6f4dd25308e50620dd60ca1c63dcf6732fb",
       "description": "Chooses one coarser fixed grid value or one wider adaptive width, which spaces editing positions farther apart.",
       "context": "Click the piano roll first. With the Control bar grid setting it changes the control bar; at the coarsest value the grid stays unchanged.",
       "whenToUse": "Use larger rhythmic steps for a broad edit.",
@@ -7711,7 +7711,7 @@
           ]
         }
       },
-      "sourceFingerprint": "2b7678bfc15d5394eeae84a2c41fb1d66b450a8c35f8eea9fea6dac72fc0adb0",
+      "sourceFingerprint": "32229df2e5b4c9c914f05c424389bdcab84301c64e81a726f6ee86e1f2e4533f",
       "description": "Toggles triplet spacing: note-value steps become two thirds of their straight-grid length, dividing time into groups of three. Bar-sized grid values stay unchanged.",
       "context": "Click the piano roll first. It changes the piano roll's own grid only; the control bar's Quantize box is not affected.",
       "whenToUse": "Write a triplet rhythm instead of evenly paired subdivisions.",
@@ -7791,7 +7791,7 @@
           ]
         }
       },
-      "sourceFingerprint": "64c84ce5732de4f64da9486039bee0c82553bd59a7718366defcbd907058a18b",
+      "sourceFingerprint": "09c46311ff9da483ed23627bae35cee30510fe8cad9518d5aa8fd25bbcbb0748",
       "description": "Turns snapping to the piano-roll grid on or off. With snapping off the grid remains drawn but pointer edits can place notes freely.",
       "context": "Click the piano roll first. It changes snapping in the piano roll only; the control bar's Quantize box is not affected.",
       "whenToUse": "Adjust note timing freely without changing the visible grid.",
@@ -7862,7 +7862,7 @@
           ]
         }
       },
-      "sourceFingerprint": "7e06af0d29a42cf5f47063da3fc7b2107420d78ee802ef6c5a38d88cacd2afc9",
+      "sourceFingerprint": "ea1a840c3f5b3eb432e004a954ab2a90e43faad76c8e02f21993015d449a8b26",
       "description": "Fits the selected notes' time span across the piano roll's width. If no notes are selected, it fits the whole clip instead.",
       "context": "Click the piano-roll note grid first; pitch positions are unchanged.",
       "whenToUse": "Inspect a short phrase without changing the rest of the clip.",
@@ -7942,7 +7942,7 @@
           ]
         }
       },
-      "sourceFingerprint": "14cf0225381111895110d84692e2561792707a790547911d15d6fef07fffcbc7",
+      "sourceFingerprint": "b2735a4f68b3571166a0a8d5135a568cb1341bfb4005ab33107d5c285c57a472",
       "description": "Fits the whole MIDI clip's time span across the piano roll's width, leaving pitch positions unchanged.",
       "context": "Click the piano-roll note grid first.",
       "whenToUse": "Return to the full phrase after zooming into selected notes.",
@@ -8022,7 +8022,7 @@
           ]
         }
       },
-      "sourceFingerprint": "036e084f931fa1401bdb7644e841f1a2e652a014765aae3f51a6397c1a934808",
+      "sourceFingerprint": "98e7daa8aec7d2487f1ee6eeda44a19d84c4ec0012949d75fc2ac3648c18be53",
       "description": "Legato: makes each selected note last until the next one starts, on any key, so no gap is left between them; the last ones end where the next note after them starts, else at the clip's end. With no note selected it acts on the notes that start in the time selection, each lasting until the next of them starts and the last ones until the time selection's end, or, without a time selection, on every note of the clip.",
       "context": "Click the piano-roll note grid first. It is the same as Legato in the Notes tab of the clip panel's note tools.",
       "whenToUse": "Close the gaps in a line or a chord progression without dragging each note's end.",
@@ -8101,7 +8101,7 @@
           ]
         }
       },
-      "sourceFingerprint": "019eec0f6ea6881221f3be29cf72212514cac0063779f02ce109acd1a6262c68",
+      "sourceFingerprint": "b85fb26241fe157756b22a64fda987eef7c43f1197f913716e6091a3ff8a0957",
       "description": "Loops the MIDI clip shown in the piano roll. With a time selection the clip's loop is set exactly over it, and pressing again on the same stretch turns the loop off. With no time selection it turns the clip's loop on or off, as a click on the ruler's loop bar does.",
       "context": "Click the piano-roll note grid first. Elsewhere the same key is the Arrangement's loop.",
       "whenToUse": "Repeat a few beats of a clip while editing their notes.",
@@ -8180,7 +8180,7 @@
           ]
         }
       },
-      "sourceFingerprint": "701071bc48c4672534a8f9b88a4e080bc448671f8a7b9b1ce27eaae41ea8ace0",
+      "sourceFingerprint": "8800fa7abad9ac7d22eebc0ece356575f58245cda89a653dbdeef72aa9ac5ab9",
       "description": "Joins the selected notes on the same key into one note, from the first one's start to the last one's end: the first reaches over any gap to the next, as legato does, and joins it. It keeps the first one's velocity. Notes on different keys are joined key by key.",
       "context": "Click the piano-roll note grid first; the key works only while the piano roll has the keyboard.",
       "whenToUse": "Turn repeated or chopped notes back into one held note.",
@@ -8267,7 +8267,7 @@
           ]
         }
       },
-      "sourceFingerprint": "55d47f44292b164792416d76674862a15d069f52408a0410b1f8127c3739e2b6",
+      "sourceFingerprint": "9b18135897880cc576cb9f578fe67316652e1eddcd53a9f7268471bece474c4a",
       "description": "Stretches or squeezes the selected notes, starts and lengths alike, so they exactly fill the time selection (a stretch of time dragged in the piano roll). Does nothing without a time selection.",
       "context": "Click the piano-roll note grid first; the key works only while the piano roll has the keyboard.",
       "whenToUse": "Make a phrase fill exactly a bar or a gap.",
@@ -8354,7 +8354,7 @@
           ]
         }
       },
-      "sourceFingerprint": "6a053f24eb8a59e7becb207f91ca7bf03ae33b9d44d7e5976f793000d9044b21",
+      "sourceFingerprint": "6666946c17e019575b8592173d76c26a57320df9984cfbef27c3794ffdcc4039",
       "description": "Crops the clip to the time selection: its start marker and length become the selection's, notes outside it are deleted and notes across its edges are cut there. A looping clip whose loop meets the selection keeps its end and goes on looping over what is left; where the loop misses it, the loop turns off and the clip plays once, as long as the selection. What is left plays where it played.",
       "context": "Click the piano-roll note grid first; the key works only while the piano roll has the keyboard.",
       "whenToUse": "Keep only the part of a clip you want.",
@@ -8432,7 +8432,7 @@
           ]
         }
       },
-      "sourceFingerprint": "acf516a70cf9d263fcce304f1d3552d45ede4d71948e860391697e0df1913b41",
+      "sourceFingerprint": "5863f5c881cb3b4173d677ed6850adb6457ce01f1050df938e7f42dcb030c618",
       "description": "Splits notes in one undo step: the notes across the two edges of the time selection are cut at those edges (the selected notes, or with none selected every note across them); with no time selection and nothing selected, every note across the insert mark left by a click on an empty spot is cut there. Where no note runs across them, as when a note is selected by clicking it, it chops the selected notes into grid-long pieces instead. It never splits the clip; the right-click menu's Split clip items do that.",
       "context": "Click the piano-roll note grid first; the key works only while the piano roll has the keyboard.",
       "whenToUse": "Cut notes at a stretch of time or a clicked point, or turn a selected long note into a run of grid-long ones.",
@@ -8519,7 +8519,7 @@
           ]
         }
       },
-      "sourceFingerprint": "ac9c9a271d57e814bcef8785d2b11e2437f3b57ad3683b7591539caa9ef5154e",
+      "sourceFingerprint": "d317cba7f8f5ba5d348a8de30a4014dc74a24ddbb3da1e17a63e2128e98ac8cb",
       "description": "Raises the selected notes' velocity range by one. A positive range is how far above its velocity each note may play, a negative one how far below, picked anew every time it plays: raising a negative range narrows how much softer the notes may play.",
       "context": "Click the piano-roll note grid first; the key works only while the piano roll has the keyboard.",
       "whenToUse": "Let a looped part vary in loudness from pass to pass.",
@@ -8606,7 +8606,7 @@
           ]
         }
       },
-      "sourceFingerprint": "8433195e23680758041965c120e8e5f9ccac5ad451cfa251b4bd44eda46351ed",
+      "sourceFingerprint": "98433c400a2177aa91aaacb44a0950d78a26013f0bea0b5800bbfe0d0b6218c7",
       "description": "Lowers the selected notes' velocity range by one: a positive range narrows how much louder the notes may play, and below 0 they may play softer than their velocity, picked anew every time they play.",
       "context": "Click the piano-roll note grid first; the key works only while the piano roll has the keyboard.",
       "whenToUse": "Narrow, or turn downwards, the variation of a note's loudness.",
@@ -8639,7 +8639,7 @@
           "macos": []
         }
       },
-      "sourceFingerprint": "ae4729799fad3bb648a968a5f707a89cbd7ce91aa406e0ccbbf6a18f61ca0f7c",
+      "sourceFingerprint": "30a663896133514875dcb770e5f46da7a8c3402e63062770a55c29bfb2216a90",
       "description": "Opens or closes About Suhina, which identifies the running application version.",
       "context": "Available without an open project. No key is assigned by default; bind one in Settings → Shortcuts.",
       "whenToUse": "Check which build you are using before reporting a problem.",
@@ -8726,7 +8726,7 @@
           ]
         }
       },
-      "sourceFingerprint": "777185a2b8ec8d44403ddb82da72a682c86af6c90caa946ec5304e0af9e707b1",
+      "sourceFingerprint": "55ab26f29a8cb37693a208b0d4ce3d5ef2767fcc4703ee966d1bf9253d1c95f8",
       "description": "Switches the detail area between the clip and its track's devices. If the detail area is hidden, it opens showing devices.",
       "context": "Requires a selected MIDI clip or an audio clip with a compatible clip-editing plug-in; without an editable clip it does nothing.",
       "whenToUse": "Move from note or clip editing to the track's instrument and effects.",
@@ -8804,7 +8804,7 @@
           ]
         }
       },
-      "sourceFingerprint": "380a02d5eb99c2d0f5afe4d8a02e6075d0cb09424ee8bd7351f13b7d8fe60196",
+      "sourceFingerprint": "02398051b09f5830afaa497c622d2ec494338da585bddb31c7ae89e7fcb5e330",
       "description": "Opens the selected Arrangement audio clip in a compatible clip-editing plug-in. ARA is the interface that gives such plug-ins access to the clip. If needed, Suhina adds an installed compatible plug-in to the track.",
       "context": "Select an audio clip in Arrangement first and scan/install a compatible ARA plug-in. MIDI clips use the piano roll instead.",
       "whenToUse": "Edit an audio clip using a compatible pitch or timing editor.",
@@ -8873,7 +8873,7 @@
           ]
         }
       },
-      "sourceFingerprint": "589e4da5914d7cbbb070ec4fcbd7ae32c7ef9ede6d1753f0d94cc5581dfe2bce",
+      "sourceFingerprint": "fd841666977a32205fe2d1de5173e5637b80401984da69c25f396cc082e9da76",
       "description": "Opens or closes the first running plug-in's editor on the selected track.",
       "context": "Select a track first; without a running plug-in there is no editor to toggle. This main implementation targets the first running plug-in, rather than a device-panel pick.",
       "whenToUse": "Bring an instrument or effect's own editor into view.",
@@ -8996,7 +8996,7 @@
           ]
         }
       },
-      "sourceFingerprint": "0ca0cc3287fa49572e8bf2f50ec6042a8139d3d32d8b0c67d6fe3c44a287a035",
+      "sourceFingerprint": "dde6e0dfa7c7c7467f6aa91456d5158b3cfdd4c5b53283492d190046ef9fb7e4",
       "description": "Reapplies the next edit that was undone in the active project.",
       "context": "Requires an open project with a redo step available.",
       "whenToUse": "Restore an edit after trying Undo.",
@@ -9076,7 +9076,7 @@
           ]
         }
       },
-      "sourceFingerprint": "63246131cda8db03e0c1f5b5e838b04b6bb2d2fc223bd25fab26242971d3ebb3",
+      "sourceFingerprint": "ef0bc49e84984381f67d0146472eba2254b83334710688866855954b2c75032b",
       "description": "Reverses the last undoable edit in the active project.",
       "context": "Requires an open project and an edit in its undo history; an empty history has nothing to undo.",
       "whenToUse": "Compare an edit with the state before it.",
@@ -9156,7 +9156,7 @@
           ]
         }
       },
-      "sourceFingerprint": "1fc63f2586b2d75681844ce2b70f2dd2ea71f41cb26ff42f0c7f1ecde09f456d",
+      "sourceFingerprint": "00a3f54a33e415fb6fcef9514a60f3810d8e755abee0560dc735f46e71e5e186",
       "description": "Moves forward in the open-project switcher while the modifier stays held. Releasing Ctrl on Windows/Linux or Cmd on macOS activates the chosen project.",
       "context": "Requires at least two open projects; with fewer projects this action does nothing.",
       "whenToUse": "Switch to the next idea without closing the current project.",
@@ -9244,7 +9244,7 @@
           ]
         }
       },
-      "sourceFingerprint": "605810c35461c8c2f48435319d2c68179d2ff45d68a32b108143efbc9db44be9",
+      "sourceFingerprint": "c166226504cecebe6195fbae41063adbb62704765e271320538624572159c5ea",
       "description": "Moves backward in the open-project switcher while the modifier stays held. Releasing Ctrl on Windows/Linux or Cmd on macOS activates the chosen project.",
       "context": "Requires at least two open projects; with fewer projects this action does nothing.",
       "whenToUse": "Return to the previous open project.",
@@ -9323,7 +9323,7 @@
           ]
         }
       },
-      "sourceFingerprint": "d805c6d552899ac6912c117dde6df01bb66ed8ad383937d4f7c7bf8bcd2196e1",
+      "sourceFingerprint": "d86a6b5075ff3cb32a2b7911ed8d07b9669d369799452ec7be251983e9df790d",
       "description": "Loops an Arrangement time selection, otherwise the selected clips' span. Repeating for an already enabled matching region turns looping off. Without a selection it toggles the existing loop; enabling without a region creates one over the first four bars.",
       "context": "Requires an open project. A time selection takes precedence over selected clips. While the piano roll has the keyboard (after a click in it) the key is the clip's own loop instead, so it never changes the Arrangement's loop behind the notes being edited.",
       "whenToUse": "Repeat a selected passage while adjusting it.",

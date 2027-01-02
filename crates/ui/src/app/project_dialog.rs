@@ -344,7 +344,22 @@ fn draw_save(
             browse_folder = button(ui, &painter, browse, "Browse…", "Browse for the folder");
             input.max.x = browse.left() - 4.0;
         }
-        let edit = crate::kit::widgets::text_input_at(ui, input, egui::TextEdit::singleline(value).font(small.clone()));
+        // Keep the actual text buffer intact for editing, copying and accessibility.
+        let folder_id = ui.make_persistent_id("save-folder");
+        let mut folder_text = |ui: &Ui, buffer: &dyn egui::TextBuffer, _: f32| {
+            let text = buffer.as_str();
+            let display = if ui.memory(|m| m.has_focus(folder_id)) || ui.rect_contains_pointer(input) {
+                text.to_owned()
+            } else {
+                crate::kit::table::middle_cut(&painter, text, &small, input.width() - 16.).0
+            };
+            painter.layout_no_wrap(display, small.clone(), ui.visuals().text_color())
+        };
+        let mut field = egui::TextEdit::singleline(value).font(small.clone());
+        if label == "Folder" {
+            field = field.id(folder_id).layouter(&mut folder_text);
+        }
+        let edit = crate::kit::widgets::text_input_at(ui, input, field);
         edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, label));
         if focus {
             edit.request_focus();
@@ -393,7 +408,8 @@ fn draw_save(
         None => "A name without / \\ or :".to_string(),
     };
     let color = if path.as_ref().is_some_and(|p| p.exists()) { error_ink() } else { hint_ink() };
-    widgets::text_in(&painter, note, Align2::LEFT_CENTER, &text, small, color);
+    let (preview, _) = crate::kit::table::middle_cut(&painter, &text, &small, note.width());
+    widgets::text_in(&painter, note, Align2::LEFT_CENTER, &preview, small, color);
     let clicked = dialog::actions(
         ui,
         &painter,
@@ -876,13 +892,14 @@ pub fn show_folder_move(ui: &Ui, area: Rect, what: &str, to: &str) -> Option<boo
             let ui = &mut *styled_ui;
             ui.set_min_size(area.size());
             let mut closed: Option<AgentChoice> = None;
-            let size = Vec2::new(RECOVERY_WIDTH, 3.0 * LINE + PAD + dialog::BUTTON_HEIGHT);
+            let size = Vec2::new(RECOVERY_WIDTH, 4.0 * LINE + PAD + dialog::BUTTON_HEIGHT);
             let panel = panel(ui, &style_class, area, size, "Move the folder?", &mut closed);
             let painter = ui.painter_at(area);
             let lines = [
                 format!("Move your {what} to {to}?"),
                 "A backup of them is made first, beside the folder they are in now.".to_string(),
                 "Files the new folder has already are kept.".to_string(),
+                "Linked files and folders stay where they are, and are not backed up.".to_string(),
             ];
             let (first, rest) = (name_ink(), hint_ink());
             for (n, line) in lines.iter().enumerate() {

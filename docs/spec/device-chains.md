@@ -3,7 +3,7 @@ description: How the engine runs devices on tracks - chains, instruments and the
 read_when: device chain, chain, instrument notes, note events, MIDI effect, process_events, group bus, bus, sends into returns, device group in the engine, main channel chain, latency compensation, graph swap keeps devices, chain order, Slot::Group
 type: spec
 status: current
-last_verified: 2026-12-20
+last_verified: 2027-01-01
 covers:
   - crates/engine/src/chain.rs
   - crates/engine/src/slot_factory.rs
@@ -122,6 +122,11 @@ never take a fraction. The contract tests add, for instruments, a fixed performa
 that start inside blocks, the sustain pedal, bend, the wheel, pressure) in every block size,
 `reset` while notes sound, hostile events (keys over 127, values that are not numbers, far
 more notes than voices), silence after all notes are released, and every sample rate.
+An instrument can also declare a choke group (`Device::choke_group`, 1 to 16; 0 for none): a
+device group uses it for a branch that has no choke group of its own, looking through nested
+instrument groups (the first branch declaring a group supplies it), cutting the group's branches
+with an `AllNotesOff` before a note-on in that group, as a drum kit pad's choke does
+([drum kit](drum-kit.md)).
 
 An instrument that works in fixed internal blocks (the FM synth renders 64 frames at a time)
 applies an event at its next internal block boundary on a grid counted from `reset`, which
@@ -154,7 +159,8 @@ Switched-off effects still pass audio through.
 A built-in device's lanes (`Device::automation`, ADR 0001) set its parameters at their points and at
 every 64th frame of the arrangement where the value moved, at a block's first frame only when
 the transport started or moved; the chain splits the device's block there, with note events,
-a parameter change before a note at one frame. So the sound does not depend on the block size,
+a parameter change before a note at one frame. A lane on a parameter that cannot be automated
+does not play. So the sound does not depend on the block size,
 as ADR 0004 › 5 asks, and the device smooths each step. A track whose mixer has lanes runs through a
 chain, one without devices when it has none, whose gains move frame by frame after its devices.
 [The automation spec](automation.md) has the details.
@@ -288,7 +294,7 @@ parameter's range). `device.setParams {ids, values}` sets several parameters of 
 `device.setParam` sets each, in one call and one undo step (at most 512, an unknown id refuses
 the whole call): every edit command copies and checks the whole project, about 13 ms in a large
 one, so a drag that moves many values each frame sends them as one call. A playing engine takes
-them as messages, or, when any of them needs a new graph, one graph holds them all. `device.add {preset, voice?}` adds a device with a preset's values:
+them as messages, or, when any of them needs a new graph, one graph holds them all. `device.add {preset, voice?}` adds a device with a preset's values, named after the preset, its title's hover text saying "Preset of <device>"; a device added without a preset keeps its own name:
 `device-registry::preset` reads DX7 voice data for the FM synth and gives every parameter's
 value, which the project stores like any other (stock presets for the other devices:
 [ADR 0014](../decisions/0014-stock-presets.md), their loader is not built yet).

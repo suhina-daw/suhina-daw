@@ -952,6 +952,172 @@ fn a_choke_group_cuts_the_other_pads_and_keeps_its_own() {
 }
 
 #[test]
+fn a_drum_synth_hihat_choke_group_cuts_another_pad_in_the_kit() {
+    let pool = noise_pool();
+    let hihat = |choke: f64, decay: f64| {
+        device("drum-synth", &[("voice", 2.0), ("hihat_decay", decay), ("hihat_choke", choke), ("volume", 0.0)])
+    };
+    let render = |first: f64, second: f64| {
+        play_kit(
+            &pool,
+            vec![note(0.0, 2.0, 60), note(0.5, 2.0, 61)],
+            2.0,
+            kit_pads(|i, pad| {
+                if i == 60 {
+                    pad.devices.push(hihat(first, 1.5));
+                }
+                if i == 61 {
+                    pad.devices.push(hihat(second, 0.04));
+                }
+            }),
+        )
+    };
+    let free = render(0.0, 0.0);
+    let choked = render(1.0, 1.0);
+    let apart = render(1.0, 2.0);
+    // Half a second after the closed hi-hat (0.25 s), the open hi-hat is cut only when both pads
+    // share the device's choke group.
+    let from = (0.4 * f64::from(SR)) as usize;
+    let to = (0.7 * f64::from(SR)) as usize;
+    let level = |out: &[f32]| suhina_test_support::rms(&out[from * 2..to * 2]);
+    let (free, choked, apart) = (level(&free), level(&choked), level(&apart));
+    assert!(free > 0.005, "the open hi-hat rings on without a choke group: {free}");
+    assert!(choked < free * 0.1, "the same choke group cuts it: {choked} vs {free}");
+    assert!(apart > free * 0.5, "another group leaves it ringing: {apart} vs {free}");
+}
+
+#[test]
+fn a_drum_synth_hihat_choke_group_works_through_a_layered_pad() {
+    let pool = noise_pool();
+    let hihat = |choke: f64, decay: f64| {
+        device("drum-synth", &[("voice", 2.0), ("hihat_decay", decay), ("hihat_choke", choke), ("volume", 0.0)])
+    };
+    let render = |first: f64, second: f64| {
+        play_kit(
+            &pool,
+            vec![note(0.0, 2.0, 60), note(0.5, 2.0, 61)],
+            2.0,
+            kit_pads(|i, pad| {
+                if i == 60 {
+                    pad.devices.push(group(vec![branch(vec![hihat(first, 1.5)])], &[]));
+                }
+                if i == 61 {
+                    pad.devices.push(hihat(second, 0.04));
+                }
+            }),
+        )
+    };
+    let free = render(0.0, 0.0);
+    let choked = render(1.0, 1.0);
+    let from = (0.4 * f64::from(SR)) as usize;
+    let to = (0.7 * f64::from(SR)) as usize;
+    let level = |out: &[f32]| suhina_test_support::rms(&out[from * 2..to * 2]);
+    let (free, choked) = (level(&free), level(&choked));
+    assert!(free > 0.005, "the layered open hi-hat rings on without a choke group: {free}");
+    assert!(choked < free * 0.1, "the nested instrument group's choke group cuts it: {choked} vs {free}");
+}
+
+#[test]
+fn a_drum_synth_choke_group_change_takes_effect_while_playing() {
+    use crate::{MIXER_NESTED, nested_param};
+    let pads = || {
+        kit_pads(|i, pad| {
+            if i == 60 {
+                pad.devices.push(device(
+                    "drum-synth",
+                    &[("voice", 2.0), ("hihat_decay", 1.5), ("hihat_choke", 1.0), ("volume", 0.0)],
+                ));
+            }
+            if i == 61 {
+                pad.devices.push(device(
+                    "drum-synth",
+                    &[("voice", 2.0), ("hihat_decay", 0.04), ("hihat_choke", 0.0), ("volume", 0.0)],
+                ));
+            }
+        })
+    };
+    let project = || project(vec![note(0.0, 2.0, 60), note(0.5, 2.0, 61)], 2.0, vec![Device::drum_kit("Kit", pads())]);
+    let play = || {
+        Renderer::build(&project(), RenderInputs::new(suhina_device_registry::factory()), SR, RenderOptions::PLAYING)
+            .unwrap()
+    };
+    let mut untouched = play();
+    let reference = blocks(&mut untouched, 60, 480);
+    let mut renderer = play();
+    let mut controller = renderer.controller();
+    let mut out = blocks(&mut renderer, 10, 480);
+    let choke = suhina_device_registry::info("drum-synth").and_then(|info| info.param_index("hihat_choke")).unwrap();
+    // Give pad 61's Hi-hat the same group before its note at 0.25 s: the running kit cuts pad 60.
+    controller.set_device_param(TrackId(1), MIXER_NESTED, nested_param(0, 61, 0, choke), 1.0).unwrap();
+    out.extend(blocks(&mut renderer, 50, 480));
+    assert!(
+        level_ratio(&out, &reference, 40 * 480..60 * 480) < 0.05,
+        "the live choke group change cuts the open hi-hat: {}",
+        level_ratio(&out, &reference, 40 * 480..60 * 480)
+    );
+}
+
+#[test]
+fn a_drum_synth_choke_group_works_in_an_ordinary_instrument_group() {
+    let hihat = |choke: f64, decay: f64| {
+        device("drum-synth", &[("voice", 2.0), ("hihat_decay", decay), ("hihat_choke", choke), ("volume", 0.0)])
+    };
+    let render = |first: f64, second: f64| {
+        let mut open = Branch { devices: vec![hihat(first, 1.5)], ..Branch::new("Open") };
+        open.key_low = 60;
+        open.key_high = 60;
+        let mut closed = Branch { devices: vec![hihat(second, 0.04)], ..Branch::new("Closed") };
+        closed.key_low = 61;
+        closed.key_high = 61;
+        let group = group(vec![open, closed], &[]);
+        let project = project(vec![note(0.0, 2.0, 60), note(0.5, 2.0, 61)], 2.0, vec![group]);
+        render_offline(&project, SR, 512, suhina_device_registry::factory()).unwrap_or_default()
+    };
+    let free = render(0.0, 0.0);
+    let choked = render(1.0, 1.0);
+    let from = (0.4 * f64::from(SR)) as usize;
+    let to = (0.7 * f64::from(SR)) as usize;
+    let level = |out: &[f32]| suhina_test_support::rms(&out[from * 2..to * 2]);
+    assert!(level(&free) > 0.005);
+    assert!(level(&choked) < level(&free) * 0.1, "{} vs {}", level(&choked), level(&free));
+}
+
+#[test]
+fn wrapping_a_drum_kit_in_an_instrument_group_keeps_its_pad_choke_groups_inside() {
+    let pool = noise_pool();
+    let kit = Device::drum_kit(
+        "Kit",
+        kit_pads(|i, pad| {
+            if i == 60 {
+                pad.devices.push(device(
+                    "drum-synth",
+                    &[("voice", 2.0), ("hihat_decay", 1.5), ("hihat_choke", 1.0), ("volume", 0.0)],
+                ));
+            }
+            if i == 61 {
+                // Silent so only the hi-hat's tail tells whether the kick cut it.
+                pad.devices.push(device("drum-synth", &[("voice", 0.0), ("volume", -70.0)]));
+            }
+        }),
+    );
+    let wrapped = group(vec![branch(vec![kit.clone()])], &[]);
+    let notes = vec![note(0.0, 2.0, 60), note(0.5, 2.0, 61)];
+    let direct = render_kit_with(&pool, notes.clone(), 2.0, kit);
+    let in_group = render_kit_with(&pool, notes, 2.0, wrapped);
+    let from = (0.6 * f64::from(SR)) as usize;
+    let to = (1.0 * f64::from(SR)) as usize;
+    let tail = |out: &[f32]| suhina_test_support::rms(&out[from * 2..to * 2]);
+    assert!(tail(&direct) > 0.001, "the open hi-hat rings past the unrelated kick: {}", tail(&direct));
+    assert!(
+        tail(&in_group) > tail(&direct) * 0.9,
+        "wrapping the kit leaves its hi-hat tail unchanged: {} vs {}",
+        tail(&in_group),
+        tail(&direct)
+    );
+    assert!(max_diff(&in_group, &direct) < 1e-5, "{}", max_diff(&in_group, &direct));
+}
+
+#[test]
 fn a_choke_and_the_note_it_precedes_fit_or_are_both_left_out() {
     use crate::group::{HeldOut, Zone, route_events};
     use suhina_device_api::NoteEvent;
@@ -1590,6 +1756,47 @@ fn pad_sends_and_return_volume_move_without_a_new_graph() {
 }
 
 #[test]
+fn undo_supersedes_a_queued_pad_send_but_not_a_later_edit() {
+    use crate::{MIXER_PAD_SEND, pad_send_param};
+    let pool = noise_pool();
+    let pads = kit_pads(|i, pad| {
+        if i == 0 {
+            pad.devices.push(one_shot());
+            pad.sends = vec![0.0];
+        }
+    });
+    let kit = kit_with_returns(pads, vec![("Fx", vec![device("utility", &[])])]);
+    let dry = project(vec![note(0.0, 1.0, 0)], 1.0, vec![kit]);
+    let play = || {
+        Renderer::build(
+            &dry,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()),
+            SR,
+            RenderOptions::PLAYING,
+        )
+        .unwrap()
+    };
+    let mut reference = play();
+    let mut renderer = play();
+    let mut controller = renderer.controller();
+    let param = pad_send_param(0, 0, 0);
+    controller.set_device_param(TrackId(1), MIXER_PAD_SEND, param, 1.0).unwrap();
+    // Undo restores the dry graph before the audio callback drains the parameter queue.
+    controller.update(&dry).unwrap();
+    renderer.receive_swap();
+    renderer.apply_swap();
+    renderer.receive_params();
+    let expected = blocks(&mut reference, 10, 512);
+    assert!(peak(&expected) > 0.01);
+    assert!(max_diff(&blocks(&mut renderer, 10, 512), &expected) < 1e-5);
+
+    controller.set_device_param(TrackId(1), MIXER_PAD_SEND, param, 1.0).unwrap();
+    let wet = blocks(&mut renderer, 10, 512);
+    let dry = blocks(&mut reference, 10, 512);
+    assert!(max_diff(&wet, &dry) > 0.01, "the newer send must reach the return");
+}
+
+#[test]
 fn a_send_change_ramps_instead_of_stepping_under_a_held_tone() {
     use crate::{MIXER_PAD_SEND, pad_send_param};
     let mut pool = noise_pool();
@@ -1901,4 +2108,45 @@ fn a_layered_pad_plays_every_layer_in_its_instrument_group() {
     let expected = scaled(&one, 2.0);
     let diff = max_diff(&both, &expected);
     assert!(diff < 1e-4, "both layers sum on the pad: diff {diff}");
+}
+
+fn group_for_queued_edits() -> (Project, Renderer) {
+    let devices = vec![group(vec![branch(vec![device("utility", &[])])], &[])];
+    let project = project(vec![note(0.0, 8.0, 69)], 8.0, devices);
+    let renderer =
+        Renderer::build(&project, RenderInputs::new(suhina_device_registry::factory()), SR, RenderOptions::PLAYING)
+            .unwrap();
+    (project, renderer)
+}
+
+#[test]
+fn queued_group_edits_do_not_override_an_undo_graph() {
+    use crate::{BranchValue, MIXER_BRANCH, MIXER_NESTED, branch_param, nested_param};
+    let gain = suhina_device_registry::info("utility").and_then(|info| info.param_index("gain")).unwrap();
+    for (device, param, value) in [
+        (MIXER_BRANCH, branch_param(0, 0, BranchValue::Mute), 1.0),
+        (MIXER_NESTED, nested_param(0, 0, 0, gain), -120.0),
+    ] {
+        let (project, mut renderer) = group_for_queued_edits();
+        let mut controller = renderer.controller();
+        controller.set_device_param(TrackId(1), device, param, value).unwrap();
+        controller.update(&project).unwrap();
+        renderer.receive_swap();
+        renderer.apply_swap();
+        renderer.receive_params();
+        let output = blocks(&mut renderer, 30, 480);
+        assert!(peak(&output[20 * 960..]) > 0.01, "stale edit on {device}");
+    }
+}
+
+#[test]
+fn replacing_a_controller_discards_its_pending_graph() {
+    let (project, mut renderer) = group_for_queued_edits();
+    let mut controller = renderer.controller();
+    controller.set_device_param(TrackId(1), crate::MIXER_PAN, 0, 0.5).unwrap();
+    controller.update(&project).unwrap();
+    renderer.receive_swap();
+    assert!(renderer.swap_at().is_some());
+    let _replacement = renderer.controller();
+    assert!(renderer.swap_at().is_none());
 }

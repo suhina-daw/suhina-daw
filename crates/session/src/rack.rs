@@ -124,6 +124,16 @@ impl PluginEnv {
         values: bool,
     ) -> Option<&PluginInfo> {
         let openers = self.catalog.preset_openers(kind);
+        self.choose_opener(kind, values, &openers)
+    }
+
+    /// Use the same saved choice and fallback when the manager already has the ordered list.
+    pub(crate) fn choose_opener<'a>(
+        &self,
+        kind: suhina_plugins::preset_file::PresetType,
+        values: bool,
+        openers: &[&'a PluginInfo],
+    ) -> Option<&'a PluginInfo> {
         let chosen = self.presets.get(&kind.key());
         openers
             .iter()

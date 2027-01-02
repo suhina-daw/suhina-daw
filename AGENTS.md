@@ -134,6 +134,12 @@ describe a file. Read only the ones that match your task.
     something a theme, a project file or a script reads (a theme element, a setting's key, a
     command's id) keeps no alias for the old name.
 
+17. **Make defaults easy to find by dragging.** A continuous knob, slider or fader with a
+    default inside its range stops at that exact value as the drag passes it. Keep the
+    unsnapped position so the same drag can continue past it. Shift bypasses the stop for
+    fine adjustment. Test both directions, release, crossing and Shift. Use the shared
+    control behavior in [Components › Default stops](docs/design/components.md#default-stops).
+
 ## 2. Where to read more
 
 | When | Read |

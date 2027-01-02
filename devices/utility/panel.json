@@ -1,0 +1,169 @@
+{
+  "parameters": {
+    "balance": { "ui": { "arrow_unit": "percent", "decimals": 2 } },
+    "width": { "ui": { "arrow_unit": "percent", "decimals": 1 } },
+    "midSide": { "ui": { "arrow_unit": "tenth_percent", "decimals": 3 } },
+    "bassMonoFrequency": { "ui": { "arrow_unit": "whole", "decimals": 1 } }
+  },
+  "ui": {
+    "size": [260, 168],
+    "accent_on": true,
+    "layers": [
+      { "kind": "line", "from": [0, 138], "to": [260, 138], "color": [3, 1, 4, 255] }
+    ],
+    "controls": [
+      {
+        "id": "channel", "name": "Channel", "bounds": [0, 1, 67, 22],
+        "widget": { "kind": "menu" },
+        "gesture": "menu", "x": { "parameter": "channel" },
+        "tooltip": "Keep stereo, use one channel on both sides, or swap left and right"
+      },
+      {
+        "id": "invertLeft", "name": "Invert Left", "bounds": [71, 1, 31, 22],
+        "widget": { "kind": "button", "label": "Ø L" },
+        "gesture": "toggle", "x": { "parameter": "invertLeft" },
+        "tooltip": "Invert the left channel's polarity"
+      },
+      {
+        "id": "invertRight", "name": "Invert Right", "bounds": [106, 1, 31, 22],
+        "widget": { "kind": "button", "label": "Ø R" },
+        "gesture": "toggle", "x": { "parameter": "invertRight" },
+        "tooltip": "Invert the right channel's polarity"
+      },
+      {
+        "id": "dcFilter", "name": "DC Filter", "bounds": [141, 1, 63, 22],
+        "widget": { "kind": "button", "label": "DC Filter" },
+        "gesture": "toggle", "x": { "parameter": "dcFilter" },
+        "tooltip": "Remove DC offset from the input"
+      },
+      {
+        "id": "mute", "name": "Mute", "bounds": [208, 1, 52, 22],
+        "widget": { "kind": "button", "label": "Mute" },
+        "gesture": "toggle", "x": { "parameter": "mute" },
+        "tooltip": "Silence the output"
+      },
+      {
+        "id": "width", "name": "Width", "bounds": [0, 27, 76, 106],
+        "widget": { "kind": "dial", "label": "Width", "format": "percent" },
+        "y": { "parameter": "width" },
+        "tooltip": "Adjust stereo width. 100% keeps the original width."
+      },
+      {
+        "id": "balanceLabel", "name": "Balance label", "bounds": [83, 33, 54, 15],
+        "widget": { "kind": "graphic", "drawing": [
+          { "kind": "text", "position": [3, 2], "text": "Balance", "size": 10, "color": [3, 1, 1, 255] }
+        ] }
+      },
+      {
+        "id": "balanceValue", "name": "Balance value", "bounds": [137, 34, 40, 15],
+        "widget": { "kind": "number", "format": "balance", "decimals": 0, "center": true, "color": [3, 1, 1, 255] },
+        "y": { "parameter": "balance" },
+        "tooltip": "Drag vertically or type a balance from -100 to 100"
+      },
+      {
+        "id": "balance", "name": "Balance", "bounds": [83, 51, 94, 14],
+        "gesture": "slide", "x": { "parameter": "balance" },
+        "tooltip": "Drag to balance left and right. Click to type a value from -100 to 100. Double-click to center.",
+        "drawing": [
+          { "kind": "line", "from": [2, 7], "to": [92, 7], "width": 2, "color": [3, 1, 1, 100] },
+          { "kind": "line", "from": [23.5, 4], "to": [23.5, 10], "color": [3, 1, 1, 100] },
+          { "kind": "line", "from": [70.5, 4], "to": [70.5, 10], "color": [3, 1, 1, 100] },
+          { "kind": "line", "from": [47, 3], "to": [47, 11], "color": [3, 1, 1, 180] },
+          { "kind": "line", "from": [47, 7], "to": [
+            { "op": "add", "a": 47, "b": { "op": "multiply", "a": 47, "b": { "op": "parameter", "parameter": "balance" } } }, 7
+          ], "width": 2, "color": [3, 1, 5, 255] },
+          { "kind": "rect", "rect": [
+            { "op": "max", "a": 0, "b": { "op": "min", "a": 88, "b": {
+              "op": "add", "a": 44, "b": { "op": "multiply", "a": 47, "b": { "op": "parameter", "parameter": "balance" } }
+            } } }, 2, 6, 10
+          ], "radius": 1, "color": [3, 1, 1, 255] }
+        ]
+      },
+      {
+        "id": "midSideLabel", "name": "Mid/Side label", "bounds": [83, 78, 54, 15],
+        "widget": { "kind": "graphic", "drawing": [
+          { "kind": "text", "position": [3, 2], "text": "Mid/Side", "size": 10, "color": [3, 1, 1, 255] }
+        ] }
+      },
+      {
+        "id": "midSideValue", "name": "Mid/Side value", "bounds": [137, 79, 40, 15],
+        "widget": { "kind": "number", "format": "percent", "decimals": 1, "center": true, "color": [3, 1, 1, 255] },
+        "y": { "parameter": "midSide" },
+        "tooltip": "Drag vertically or type a percentage from -100 to 100"
+      },
+      {
+        "id": "midSide", "name": "Mid/Side", "bounds": [83, 94, 94, 14],
+        "gesture": "slide", "x": { "parameter": "midSide" },
+        "tooltip": "Drag left for mid only, right for side only. Click to type a percentage. Double-click to center.",
+        "drawing": [
+          { "kind": "line", "from": [2, 6], "to": [92, 6], "width": 2, "color": [3, 1, 1, 100] },
+          { "kind": "line", "from": [23.5, 3], "to": [23.5, 9], "color": [3, 1, 1, 100] },
+          { "kind": "line", "from": [70.5, 3], "to": [70.5, 9], "color": [3, 1, 1, 100] },
+          { "kind": "line", "from": [47, 2], "to": [47, 10], "color": [3, 1, 1, 180] },
+          { "kind": "line", "from": [47, 6], "to": [
+            { "op": "add", "a": 47, "b": { "op": "multiply", "a": 47, "b": { "op": "parameter", "parameter": "midSide" } } }, 6
+          ], "width": 2, "color": [3, 1, 5, 255] },
+          { "kind": "rect", "rect": [
+            { "op": "max", "a": 0, "b": { "op": "min", "a": 88, "b": {
+              "op": "add", "a": 44, "b": { "op": "multiply", "a": 47, "b": { "op": "parameter", "parameter": "midSide" } }
+            } } }, 1, 6, 10
+          ], "radius": 1, "color": [3, 1, 1, 255] }
+        ]
+      },
+      {
+        "id": "gain", "name": "Gain", "bounds": [184, 27, 76, 106],
+        "widget": { "kind": "dial", "label": "Gain", "format": "decibels", "decimals": 1 },
+        "y": { "parameter": "gain" },
+        "tooltip": "Drag vertically to set output gain. Shift for precision. Double-click for 0 dB."
+      },
+      {
+        "id": "mono", "name": "Mono", "bounds": [83, 111, 94, 22],
+        "widget": { "kind": "button", "label": "Mono" },
+        "gesture": "toggle", "x": { "parameter": "mono" },
+        "tooltip": "Sum the left and right channels to mono"
+      },
+      {
+        "id": "bassMono", "name": "Bass Mono", "bounds": [0, 144, 70, 23],
+        "widget": { "kind": "button", "label": "Bass Mono" },
+        "gesture": "toggle", "x": { "parameter": "bassMono" },
+        "tooltip": "Center the signal below the crossover frequency"
+      },
+      {
+        "id": "bassMonoFrequency", "name": "Bass Mono Frequency", "bounds": [76, 144, 80, 23],
+        "gesture": "slide", "x": { "parameter": "bassMonoFrequency", "logarithmic": true },
+        "tooltip": "Drag or use the arrow keys to set the crossover for Bass Mono and Listen. Click to type a frequency in Hz.",
+        "drawing": [
+          { "kind": "line", "from": [2, 11], "to": [78, 11], "width": 2, "color": [3, 1, 1, 100] },
+          { "kind": "line", "from": [2, 11], "to": [
+            { "op": "multiply", "a": 80, "b": {
+              "op": "parameter", "parameter": "bassMonoFrequency", "normalized": true, "logarithmic": true
+            } }, 11
+          ], "width": 2, "color": [3, 1, 5, 255] },
+          { "kind": "rect", "rect": [
+            { "op": "max", "a": 0, "b": { "op": "min", "a": 74, "b": {
+              "op": "add", "a": -3, "b": { "op": "multiply", "a": 80, "b": {
+                "op": "parameter", "parameter": "bassMonoFrequency", "normalized": true, "logarithmic": true
+              } }
+            } } }, 6, 6, 10
+          ], "radius": 1, "color": [3, 1, 1, 255] }
+        ]
+      },
+      {
+        "id": "frequencyValue", "name": "Crossover", "bounds": [160, 144, 47, 23],
+        "widget": { "kind": "number", "format": "frequency", "decimals": 0, "center": true, "color": [3, 1, 1, 255] },
+        "y": { "parameter": "bassMonoFrequency", "logarithmic": true },
+        "tooltip": "Drag vertically or type the crossover frequency in Hz"
+      },
+      {
+        "id": "bassMonoListen", "name": "Bass Mono Listen", "bounds": [211, 144, 49, 23],
+        "widget": { "kind": "button", "label": "Listen" },
+        "gesture": "toggle", "x": { "parameter": "bassMonoListen" },
+        "tooltip": "Listen to the low band alone, with or without Bass Mono"
+      }
+    ],
+    "hidden_parameters": [
+      "gain", "balance", "width", "midSide", "mono", "bassMono", "bassMonoFrequency",
+      "invertLeft", "invertRight", "channel", "dcFilter", "mute", "bassMonoListen"
+    ]
+  }
+}

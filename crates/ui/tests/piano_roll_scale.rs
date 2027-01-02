@@ -13,10 +13,10 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use suhina_engine::model::{LaneData, Note, Scale, ScaleMode};
 use suhina_session::Session;
+use suhina_ui::App;
 use suhina_ui::demo::demo_project;
 use suhina_ui::detail::piano_roll_scale::Fold;
 use suhina_ui::settings::Settings;
-use suhina_ui::{App, kit::theme};
 
 const SIZE: (f32, f32) = (1280.0, 800.0);
 /// The demo clip the tests edit: Walk on Bass, at bar 17 (beat 64), the first clip on Bass' lane.
@@ -40,20 +40,7 @@ fn piano_app(renderer: &mut suhina_engine::Renderer) -> Harness<'static, App> {
     let mut app = App::new();
     app.set_browser_open(false);
     app.set_session(session, &[]);
-    let mut harness = Harness::builder()
-        .allow_missing_glyphs()
-        .allow_missing_glyphs()
-        .with_size(SIZE)
-        .with_step_dt(0.05)
-        .with_max_steps(20)
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
-    theme::install(&harness.ctx);
-    let ctx = harness.ctx.clone();
-    harness.state_mut().set_settings(&ctx, Settings::default());
-    harness.run();
-    harness.get_by_label("Arrangement view").click();
-    harness.run();
-    crate::window::open_clip(&mut harness, CLIP);
+    let harness = crate::window::piano_window(app, SIZE, CLIP, Some(Settings::default()));
     assert!(harness.state().piano_roll().tools_open, "the MIDI tools column is open");
     harness
 }

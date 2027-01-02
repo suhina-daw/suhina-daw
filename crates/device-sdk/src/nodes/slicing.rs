@@ -252,7 +252,7 @@ impl SliceAnalysis {
             .map(|&(low, high)| Band { high_pass: pole(low), low_pass: pole(high), ..Band::default() })
             .collect();
         let mut bands: Vec<Vec<Band>> = vec![start; channels];
-        let mut levels: Vec<Vec<f64>> = vec![Vec::with_capacity(frames / hop + 1); BANDS.len()];
+        let mut levels: Vec<Vec<f64>> = BANDS.iter().map(|_| Vec::with_capacity(frames / hop + 1)).collect();
         let mut previous = vec![0f64; channels];
         let mut flush = |bands: &mut [Vec<Band>]| {
             for (b, level) in levels.iter_mut().enumerate() {

@@ -379,25 +379,34 @@ fn a_reset_at_the_projects_tempo_is_a_manual_tempo() {
 fn a_clip_keeps_its_own_warp_mode_settings() {
     let dir = TempDir::new("warp-settings");
     let (mut session, id) = tone(&dir);
-    let set = json!({ "clip": id, "mode": "texture", "grain": 120.0, "scatter": 70.0 });
+    let set = json!({ "clip": id, "mode": "texture", "grain": 120.0, "scatter": 70.0, "formants": 60.0 });
     let answer = run(&mut session, "clip.setAudio", set).unwrap();
     assert_eq!(answer["settings"]["grain"], json!(120.0));
+    assert_eq!(answer["settings"]["formants"], json!(60.0));
     let warp = clips(&session)[0].audio.warp;
-    assert_eq!((warp.grain, warp.scatter), (120.0, 70.0));
+    assert_eq!((warp.grain, warp.scatter, warp.formants), (120.0, 70.0, 60.0));
     run(&mut session, "clip.setAudio", json!({ "clip": id, "mode": "rhythmic", "slice": "1/16", "tail": "off" }))
         .unwrap();
     let audio = clips(&session)[0].audio.clone();
     assert_eq!(audio.stretch, StretchMode::Rhythmic);
     assert_eq!((audio.warp.slice, audio.warp.tail), (SliceAt::Sixteenth, SliceTail::Off));
     assert_eq!(audio.warp.grain, 120.0, "the grain is kept for when texture is picked again");
+    assert_eq!(audio.warp.formants, 60.0, "so is High quality's Formants");
     run(&mut session, "edit.undo", json!({})).unwrap();
     assert_eq!(clips(&session)[0].audio.warp.slice, SliceAt::Transients);
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(clips(&session)[0].audio.warp.formants, 100.0);
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(clips(&session)[0].audio.warp.formants, 60.0);
     for bad in [
         json!({ "clip": id, "slice": "1/7" }),
         json!({ "clip": id, "tail": 3 }),
         json!({ "clip": id, "envelope": 101.0 }),
         json!({ "clip": id, "grain": 5.0 }),
         json!({ "clip": id, "scatter": "lots" }),
+        json!({ "clip": id, "formants": 101.0 }),
+        json!({ "clip": id, "formants": -1.0 }),
+        json!({ "clip": id, "formants": "all" }),
         json!({ "clip": id }),
     ] {
         assert!(run(&mut session, "clip.setAudio", bad.clone()).is_err(), "{bad}");

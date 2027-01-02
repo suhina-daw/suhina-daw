@@ -3,7 +3,7 @@ description: Every executable SDK node, ports, defaults, formulas, state and rea
 read_when: SDK node reference, node ports, DSP primitives, graph authoring, AI device development
 type: spec
 status: current
-last_verified: 2026-11-27
+last_verified: 2026-12-31
 covers:
   - crates/device-sdk/src/sample_resource.rs
   - crates/device-sdk/src/nodes/audio.rs
@@ -41,7 +41,7 @@ covers:
 
 Audio and control ports carry one stereo pair per sample frame, in f64 internally. Audio and
 control signals share this representation: a constant or parameter broadcasts its value to both channels.
-Frequency, Q, filter gain, delay time, oscillator rate and balance read the left control channel.
+Frequency, Q, filter gain, oscillator rate and balance read the left control channel.
 Arithmetic, comparisons, smoothing and envelope controls operate independently per channel.
 Signal nodes have `out` (stereo), `left` (left broadcast) and `right` (right broadcast) outputs.
 Resource and event nodes expose their typed catalogue outputs instead.
@@ -197,9 +197,9 @@ The JSON catalog uses the same records and includes a minimal configuration exam
 | `midi_output` / `MidiOutput` | `in` (required, midi) | Emits processed MIDI events from a MIDI-effect graph. |
 | `midi_transpose` / `MidiTranspose` | `in` (required, midi) | Transposes note-on and note-off events by semitones; keys outside 0..127 are dropped. |
 | `midi_transpose_parameter` / `MidiTransposeParameter` | `in` (required, midi) | Transposes note events by an integer parameter; keys outside 0..127 are dropped. |
-| `midi_key` / `MidiKey` | None | Instrument signal containing the current MIDI key, or 0 when no key is held. |
+| `midi_key` / `MidiKey` | None | Instrument signal containing the last MIDI key played, kept after its release so a tail stays at its pitch, or 0 before the first. midi_gate says whether it is held. |
 | `midi_velocity` / `MidiVelocity` | None | Instrument signal containing the current note velocity from 0 to 1. |
-| `midi_gate` / `MidiGate` | None | Instrument signal set to 1 while a note is held and 0 otherwise. |
+| `midi_gate` / `MidiGate` | None | Instrument signal set to 1 while the last key played is held and 0 otherwise. |
 | `lfo_rate` / `LfoRate` | `rate` (0.5, Hz), `time` (2000, ms), `division` (4, divisor or sixteenth count), `mode` (0, 0 Rate, 1 Time, 2 Synced, 3 Triplet, 4 Dotted, 5 16th), `tempo` (120, BPM) | Stateless Hz conversion. Clamps rate to 0.01..20, time to 1..20000 ms, rounded division to 1..64, rounded mode to 0..5 and tempo to 1..1000 BPM. Modes output rate, 1000/time, tempo*division/240, tempo*division/160, tempo*division/360 or tempo/(15*division). Broadcasts mono; no reset state. |
 <!-- sdk-nodes:end -->
 

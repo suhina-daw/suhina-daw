@@ -357,3 +357,84 @@ fn the_meters_need_a_playing_engine() {
     assert!(error.contains("no audio engine"), "{error}");
     assert!(run(&mut session, "mixer.resetClip", json!({})).is_err());
 }
+
+#[test]
+fn strip_meters_follow_live_controls_and_automation_without_rebuilding() {
+    // A -12 dBFS tone sends half its level to a return. Check each strip
+    // separately so a correct Main meter cannot mask a stale source meter.
+    for (id, params, source, back, main) in [
+        ("track.setVolume", json!({"tracks":[1],"db":-12,"gesture":"g"}), [-24.; 2], [-30.1; 2], [-20.5; 2]),
+        ("track.setPan", json!({"tracks":[1],"pan":0.5,"gesture":"g"}), [-17.4, -9.7], [-23.4, -15.7], [-13.9, -6.2]),
+        ("track.setSend", json!({"track":1,"return":3,"level":-12,"gesture":"g"}), [-12.; 2], [-24.; 2], [-10.1; 2]),
+        ("track.setVolume", json!({"tracks":[3],"db":-12,"gesture":"g"}), [-12.; 2], [-30.1; 2], [-11.; 2]),
+        ("track.setPan", json!({"tracks":[3],"pan":0.5,"gesture":"g"}), [-12.; 2], [-23.4, -15.7], [-10., -7.7]),
+        ("mixer.setMainVolume", json!({"db":-12,"gesture":"g"}), [-12.; 2], [-18.1; 2], [-20.5; 2]),
+        (
+            "automation.addPoint",
+            json!({"track":1,"param":"volume","beat":0,"value":-12}),
+            [-24.; 2],
+            [-30.1; 2],
+            [-20.5; 2],
+        ),
+        (
+            "automation.addPoint",
+            json!({"track":1,"param":"pan","beat":0,"value":0.5}),
+            [-17.4, -9.7],
+            [-23.4, -15.7],
+            [-13.9, -6.2],
+        ),
+    ] {
+        let mut p = project_built(1.0);
+        p.channels.push(Channel { role: ChannelRole::Master, ..Channel::new(ChannelId(9), "Main") });
+        p.channels.push(Channel { role: ChannelRole::Effect, ..Channel::new(ChannelId(3), "Return") });
+        p.tracks.push(Track { channel: Some(ChannelId(3)), ..Track::new(TrackId(3), "Return") });
+        p.channels[0].sends.push(Send { target: ChannelId(3), level: 0.5, pre_fader: false });
+        let p = suhina_test_support::with_ids(p);
+        let mut renderer = Renderer::stopped(&p, &AudioPool::new(), SR, suhina_session::devices()).unwrap();
+        let mut session = crate::support::toned(p);
+        session.attach_player(Player::new(renderer.controller(), None));
+        run(&mut session, "transport.play", json!({})).unwrap();
+        let mut block = [0f32; 1024];
+        for _ in 0..24 {
+            renderer.process(&mut block);
+        }
+        run(&mut session, id, params.clone()).unwrap();
+        for end in [false, true] {
+            if end {
+                run(&mut session, "history.endGesture", json!({"gesture":"g"})).unwrap();
+            }
+            // Let the old peak fall away at the meter's normal decay rate.
+            for _ in 0..160 {
+                renderer.process(&mut block);
+            }
+            let l = run(&mut session, "mixer.levels", json!({})).unwrap();
+            assert_eq!(l["tracks"][0]["peak_db"], json!(source), "{id} {params}");
+            assert_eq!(l["tracks"][2]["peak_db"], json!(back), "{id} {params}");
+            assert_eq!(l["main"]["peak_db"], json!(main), "{id} {params}");
+        }
+    }
+}
+
+#[test]
+fn live_child_pan_and_volume_reach_the_group_meter_once() {
+    let mut session = crate::support::toned(project(1.0));
+    let group = run(&mut session, "track.group", json!({"tracks":[1],"name":"Bus"})).unwrap()["track"].clone();
+    run(&mut session, "track.setVolume", json!({"tracks":[group],"db":-6})).unwrap();
+    let mut renderer = Renderer::stopped(session.project(), &AudioPool::new(), SR, suhina_session::devices()).unwrap();
+    session.attach_player(Player::new(renderer.controller(), None));
+    run(&mut session, "transport.play", json!({})).unwrap();
+    let mut block = [0f32; 1024];
+    for _ in 0..24 {
+        renderer.process(&mut block);
+    }
+    run(&mut session, "track.setPan", json!({"tracks":[1],"pan":0.5})).unwrap();
+    run(&mut session, "track.setVolume", json!({"tracks":[1],"db":-6})).unwrap();
+    for _ in 0..160 {
+        renderer.process(&mut block);
+    }
+    let l = run(&mut session, "mixer.levels", json!({})).unwrap();
+    let rows = l["tracks"].as_array().unwrap();
+    let strip = |id| &rows.iter().find(|row| row["track"] == id).unwrap()["peak_db"];
+    assert_eq!(strip(json!(1)), &json!([-23.4, -15.7]));
+    assert_eq!(strip(group), &json!([-29.4, -21.7]));
+}

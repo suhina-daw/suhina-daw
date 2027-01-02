@@ -10,8 +10,8 @@ use crate::arrangement::Dragged;
 use crate::interaction::color_picker;
 use crate::kit::widgets::Drag;
 use suhina_engine::model::{
-    CLIP_TEMPO_RANGE, ENVELOPE_RANGE, GRAIN_RANGE, ROOT_NAMES, SCATTER_RANGE, ScaleMode, SliceAt, SliceTail,
-    StretchMode, TempoSource,
+    CLIP_TEMPO_RANGE, ENVELOPE_RANGE, FORMANTS_RANGE, GRAIN_RANGE, ROOT_NAMES, SCATTER_RANGE, ScaleMode, SliceAt,
+    SliceTail, StretchMode, TempoSource,
 };
 
 /// The gain fader's cap, and the pitch knob.
@@ -1365,12 +1365,12 @@ fn named_list(
 
 /// Whether the warp mode `mode` has settings of its own, which the Warp part shows.
 fn has_mode_settings(mode: StretchMode) -> bool {
-    matches!(mode, StretchMode::Rhythmic | StretchMode::Tonal | StretchMode::Texture)
+    matches!(mode, StretchMode::Rhythmic | StretchMode::Tonal | StretchMode::Texture | StretchMode::HighQuality)
 }
 
 /// The Warp part (`docs/spec/clip-panel.md` › Warp mode settings): the settings of the clip's
 /// warp mode, each a `clip.setAudio` parameter (Rhythmic's Slice at, Tail and Envelope, Tonal's
-/// Grain, Texture's Grain and Scatter). Returns where it ends.
+/// Grain, Texture's Grain and Scatter, High quality's Formants). Returns where it ends.
 fn warp_part(
     ui: &mut Ui,
     painter: &egui::Painter,
@@ -1445,6 +1445,12 @@ fn warp_part(
                 if let Some(change) = number(ui, &mut y, "Scatter", warp.scatter, range, "%") {
                     set(actions, with_more(json!({ "scatter": change.value }), change));
                 }
+            }
+        }
+        StretchMode::HighQuality => {
+            let range = (*FORMANTS_RANGE.start(), *FORMANTS_RANGE.end());
+            if let Some(change) = number(ui, &mut y, "Formants", warp.formants, range, "%") {
+                set(actions, with_more(json!({ "formants": change.value }), change));
             }
         }
         _ => {

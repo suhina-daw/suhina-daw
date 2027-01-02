@@ -56,6 +56,12 @@ impl Default for KeyRows {
 impl KeyRows {
     /// The rows of the keys `shown` keeps, highest first; every key when it keeps none.
     pub fn of(shown: impl Fn(u8) -> bool) -> Self {
+        let rows = Self::only(shown);
+        if rows.len == 0 { Self::default() } else { rows }
+    }
+
+    /// The rows of the keys `shown` keeps, highest first; none when it keeps none.
+    pub fn only(shown: impl Fn(u8) -> bool) -> Self {
         let mut rows = Self { keys: [0; 128], len: 0, row: [HIDDEN; 128] };
         for key in (0..=127u8).rev() {
             if shown(key)
@@ -66,7 +72,7 @@ impl KeyRows {
                 rows.len += 1;
             }
         }
-        if rows.len == 0 { Self::default() } else { rows }
+        rows
     }
 
     /// How many rows there are.
@@ -74,7 +80,8 @@ impl KeyRows {
         self.len
     }
 
-    /// Whether there are none (never: an empty fold shows every key).
+    /// Whether there are none (an empty fold falls back to every key; a drum kit with no
+    /// populated pad has no rows).
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -100,12 +107,30 @@ impl KeyRows {
     }
 
     /// The semitones a vertical drag of `rows_up` rows moves a note on `key` by: it steps through
-    /// the shown rows, stopping at the top and the bottom one. Unfolded, a row is a semitone.
+    /// the shown rows, stopping at the top and the bottom one. A note on a hidden key steps first
+    /// to the nearest shown key in the move's direction, then through the rows from there; with no
+    /// shown key in that direction it stays on its key. Unfolded, a row is a semitone.
     pub fn semitones(&self, key: u8, rows_up: i32) -> i32 {
-        let Some(row) = self.row_of(key).filter(|_| self.folded()) else { return rows_up };
-        let last = self.len.saturating_sub(1) as i64;
-        let target = (row as i64 - i64::from(rows_up)).clamp(0, last);
-        self.key_of(target as usize).map_or(0, |to| i32::from(to) - i32::from(key))
+        if rows_up == 0 || !self.folded() {
+            return rows_up;
+        }
+        if let Some(row) = self.row_of(key) {
+            let last = self.len.saturating_sub(1) as i64;
+            let target = (row as i64 - i64::from(rows_up)).clamp(0, last);
+            return self.key_of(target as usize).map_or(0, |to| i32::from(to) - i32::from(key));
+        }
+        if self.len == 0 {
+            return 0;
+        }
+        let shown = self.keys.iter().take(self.len).copied();
+        let first = if rows_up > 0 { shown.filter(|k| *k > key).min() } else { shown.filter(|k| *k < key).max() };
+        let Some(first) = first else { return 0 };
+        let Some(row) = self.row_of(first) else { return 0 };
+        let remaining = i64::from(rows_up) - i64::from(rows_up.signum());
+        let last = self.len as i64 - 1;
+        let target = (row as i64 - remaining).clamp(0, last) as usize;
+        let to = self.key_of(target).unwrap_or(first);
+        i32::from(to) - i32::from(key)
     }
 
     /// The row the middle of `low` to `high` falls in, for centring the view on the notes; the row
@@ -122,7 +147,8 @@ impl KeyRows {
     }
 }
 
-/// The rows `clip` shows with `fold`.
+/// The rows `clip` shows with `fold`: a drum kit's populated pads alone, or the keyboard's keys
+/// folded to notes or the clip's scale.
 pub fn rows(clip: &PianoClip, fold: Fold) -> KeyRows {
     let mut has_note = [false; 128];
     for note in &clip.notes {
@@ -131,6 +157,15 @@ pub fn rows(clip: &PianoClip, fold: Fold) -> KeyRows {
         }
     }
     let noted = |key: u8| has_note.get(usize::from(key)).copied().unwrap_or(false);
+    if clip.drum_rows.is_some() {
+        let pad = |key: u8| clip.drum_row_label(key).is_some();
+        let kept = match (fold, clip.scale) {
+            (Fold::Notes, _) => KeyRows::only(|key| pad(key) && noted(key)),
+            (Fold::Scale, Some(scale)) => KeyRows::only(|key| pad(key) && (scale.contains(key) || noted(key))),
+            (Fold::Off, _) | (Fold::Scale, None) => KeyRows::only(pad),
+        };
+        return if kept.is_empty() { KeyRows::only(pad) } else { kept };
+    }
     match (fold, clip.scale) {
         (Fold::Notes, _) => KeyRows::of(noted),
         (Fold::Scale, Some(scale)) => KeyRows::of(|key| scale.contains(key) || noted(key)),
@@ -222,7 +257,7 @@ pub(crate) fn key_readers(
     y_of: impl Fn(u8) -> f32,
     height: f32,
 ) {
-    if clip.scale.is_none() && !rows.folded() {
+    if clip.scale.is_none() && !rows.folded() && clip.drum_rows.is_none() {
         return;
     }
     for row in 0..rows.len() {
@@ -232,12 +267,19 @@ pub(crate) fn key_readers(
         if !rect.is_positive() {
             continue;
         }
-        let label = match clip.scale {
-            Some(scale) if scale.contains(key) => format!("Key {} in scale", key_name(key)),
-            _ => format!("Key {}", key_name(key)),
+        let drum_name = clip.drum_row_label(key);
+        let label = match drum_name {
+            Some(name) => format!("Key {name}"),
+            None => match clip.scale {
+                Some(scale) if scale.contains(key) => format!("Key {} in scale", key_name(key)),
+                _ => format!("Key {}", key_name(key)),
+            },
         };
         let response = ui.interact(rect, Id::unique(("piano-roll-key-row", key)), Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, &label));
+        if let Some(name) = drum_name {
+            let _ = response.on_hover_text(name);
+        }
     }
 }
 
@@ -285,6 +327,8 @@ mod tests {
     #[test]
     fn an_empty_fold_shows_every_key() {
         assert_eq!(KeyRows::of(|_| false).len(), 128);
+        assert!(KeyRows::only(|_| false).is_empty());
+        assert_eq!(KeyRows::only(|_| false).len(), 0);
     }
 
     #[test]

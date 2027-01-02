@@ -149,7 +149,7 @@ pub use live::{
 };
 pub use meters::{
     Level, MAX_METERED_TRACKS, MAX_READOUT_DEVICES, MODULATION_RECENT, MeterMonitor, ModulationFeedback,
-    ModulationRecent, PEAK_FALL_DB_PER_SECOND, RMS_SECONDS,
+    ModulationRecent, PEAK_FALL_DB_PER_SECOND, RMS_SECONDS, SamplePositions,
 };
 pub use metronome::{Click, ClickFamily, ClickRoute, ClickSet, MAX_CLICK_SECONDS, built_in_click_families};
 pub use midi_out::{MIDI_OUT_QUEUE, MidiOutMessage, MidiOutReceiver, encode as encode_midi};
@@ -2373,6 +2373,7 @@ pub fn render_offline_with_cue(
 ) -> Result<(Vec<f32>, Vec<f32>), RenderError> {
     let mut renderer = Renderer::build(project, inputs, sample_rate, RenderOptions::PLAYING)?;
     renderer.set_offline(true);
+    renderer.set_follow_loop(false);
     renderer.handle(LaunchCommand::SetCue { gain: Some(cue_gain), separate: Some(separate) });
     let total = offline_length(&renderer)?;
     let mut out = vec![0.0f32; total];

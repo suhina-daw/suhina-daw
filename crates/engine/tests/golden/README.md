@@ -29,6 +29,15 @@ playback: both run the same `Renderer::process` (AGENTS.md › One render path).
   1e-4, not 1e-6: the stretcher's floating-point maths differs in the last digits between
   platforms.
 
+- `formants-kept.f32` and `formants-half.f32` (`src/stretch_tests.rs`): a synthetic vowel (110 Hz
+  harmonics shaped by resonances near 600 Hz and 1.5 kHz) at High quality, transposed +7
+  semitones, with Formants at 100 % and 50 % respectively; one second at 48 kHz. The test also
+  checks that the 100 % render's spectral centroid stays within 12 % of the untransposed vowel's
+  (0 % moves it about 1.5× with the pitch). The sample tolerance is 0.05 because FFT rounding
+  can select an adjacent bin for near-tied harmonic peaks across platforms. Regenerate only when the
+  stretcher's formant handling changes:
+  `SUHINA_BLESS=1 cargo test -p suhina-engine high_quality_formant_renders_match_their_golden_files`.
+
 - `group-pan-left.f32` (`src/buses_tests.rs`): two tracks each playing an A4 for a beat into a
   group panned hard left, 8 kHz, both channels interleaved: the group's sum on the left and
   silence on the right (#1340). The test also checks that a group with a utility sounds the

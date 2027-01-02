@@ -3,7 +3,7 @@ description: Suhina's sample and granular instrument, sample loading and SDK pan
 read_when: sampler, granular instrument, sample recording, sample drop
 type: spec
 status: draft
-last_verified: 2026-12-28
+last_verified: 2026-12-31
 covers:
   - devices/sampler/**
   - crates/device-sdk/src/sample_instrument.rs
@@ -187,7 +187,8 @@ Simple and Grain modes. These parameters use the standard device parameter comma
 and project persistence. Defaults preserve existing projects.
 
 The waveform displays every active voice read head from the audio engine's
-atomic meter telemetry, including live MIDI. A visible waveform requests frames
+atomic meter telemetry, including live MIDI and a Sampler nested in a drum kit pad or another
+group (each device's heads are keyed by its device path). A visible waveform requests frames
 every 16 ms even while idle, so a new note does not wait for mouse activity. Grain mode shows the scan position.
 Record and the input selector occupy the top row outside the waveform; Stop
 is visible only while sample recording is active.
@@ -229,9 +230,10 @@ new controls are appended. The filter's previous envelope amount now uses its
 own ADSR, whose defaults match the amplitude envelope defaults.
 
 Each active voice publishes its own read head through a fixed 32-slot meter
-array, without allocation or locking on the audio thread. The waveform draws a
+array for its device, without allocation or locking on the audio thread. The waveform draws a
 line per active voice, including release tails, up to Poly's limit or one in
-Mono. Grain reports each voice's scan position. Inactive voices have no line.
+Mono. Grain reports each voice's scan position. Inactive voices have no line, and a Sampler in a
+group writes its own array under its device path.
 
 
 **The waveform** (the SDK's `SampleWaveform` widget, [custom panels](sdk-custom-ui.md) › Reusable functional widgets). `SampleWaveform` supports anchored vertical zoom and horizontal pan on empty space.

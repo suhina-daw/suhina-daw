@@ -639,6 +639,11 @@ impl Params {
                         let Some(info) = suhina_device_registry::info(id) else { continue };
                         for spec in info.params.iter() {
                             let lane = lane_of(&device.automation, &spec.id);
+                            // A refused parameter gets no lane; keep a legacy lane visible so it
+                            // can still be turned off, removed or cleared.
+                            if !spec.automatable && lane.is_none() {
+                                continue;
+                            }
                             params.push(Param {
                                 key: LaneKey { device: Some(index), param: spec.id.to_string() },
                                 name: spec.name.to_string(),
@@ -1752,6 +1757,19 @@ impl LanesState {
         if self.selection.as_ref().is_some_and(|s| s.track == track) {
             self.selection = None;
         }
+        if !self.is_open(track) {
+            self.let_go_of(track);
+        }
+    }
+
+    /// Lets go of what the edit keys would act on in `track`'s lanes, which close: its painted
+    /// range, its picked headers and the lane a paste goes to. A key never edits a lane that is not
+    /// on screen (#1798).
+    fn let_go_of(&mut self, track: TrackId) {
+        self.range.take_if(|r| r.track == track);
+        self.last_lane.take_if(|(t, _)| *t == track);
+        self.picked.retain(|(t, _)| *t != track);
+        self.picked_groups.retain(|(t, _)| *t != track);
     }
 
     /// Shows every one of `tracks`' lanes, or hides them all when they all show already

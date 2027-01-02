@@ -81,9 +81,9 @@
     ]
   },
   "Projects/Projects/Settings folder": {
-    "sourceFingerprint": "e9a6393566f14889a152c1a21df53eb72702cec82f708f67c835353620e43479",
-    "summary": "Choose the folder Suhina keeps its settings, keys, recent projects and themes in.",
-    "description": "Suhina keeps its settings, its keyboard shortcuts, the list of recent projects and the themes folder in its data folder. Choose another folder with Browse, or go back to the default (Suhina's folder of your app data) with Reset; the path is not typed, so it cannot change by accident.\n\nBefore anything changes Suhina asks whether to move these files there. If you agree, it makes a backup of them beside the current folder (named with the date and time), moves them into the new folder (files the new folder has already are kept) and uses it at once; a small file in the default folder remembers where it is for the next start.\n\nProjects, samples and plug-ins are not moved. Starting Suhina with --data-dir <folder> or the SUHINA_DATA environment variable wins over this setting.",
+    "sourceFingerprint": "726cb98b6a532a373baecc6ae1932ce455d531430598393d8448ca08e9d307ad",
+    "summary": "Choose the folder Suhina keeps its settings, keys, themes, browser library and backups in.",
+    "description": "Suhina keeps its settings, its keyboard shortcuts, the list of recent projects, the themes, the browser's library (its folders, pins and tags, with the sample map), the backups of projects never saved, the extensions and the sound of frozen tracks in its data folder. Choose another folder with Browse, or go back to the default (Suhina's folder of your app data) with Reset; the path is not typed, so it cannot change by accident.\n\nBefore anything changes Suhina asks whether to move these files there. If you agree, it makes a backup of them beside the current folder (named with the date and time), moves them into the new folder and uses it at once. Files the new folder has already are kept: if it has settings, keyboard shortcuts or a list of recent projects, Suhina uses those from then on, and yours are in the backup; a small file in the default folder remembers where it is for the next start. The sound of frozen tracks moves without a backup, since Suhina renders it again when it is missing.\n\nIf copying the files fails, or the new folder cannot be put in use, nothing is taken out of the current one, the copies are taken out of the new one, and Suhina goes on using the current one. Once the new folder is in use, a file that cannot be taken out of the old one stays there, and the status bar says so. A backup whose name the new folder has already gets a number after it. Files and folders that are links stay in the old folder: they are neither backed up nor moved, so if the browser's library or a theme is a link, the new folder starts without it.\n\nOn another drive the files are copied, so a large space for frozen tracks takes a while.\n\nProjects, samples and plug-ins are not moved. Starting Suhina with --data-dir <folder> or the SUHINA_DATA environment variable wins over this setting.",
     "options": [],
     "whenToChange": "Change this to keep Suhina's settings and themes where another program can reach them, such as in Documents (apps installed from the Microsoft Store may only see their own copy of the app data folder), on another drive, or in a folder you back up or sync.",
     "references": [
@@ -2431,6 +2431,142 @@
       "crates/ui/src/settings/keymap.rs",
       "crates/ui/src/settings/workflow.rs",
       "docs/shortcuts.md"
+    ]
+  },
+  "Keys/Arrow key steps/arrow_whole": {
+    "sourceFingerprint": "d6b99e646952b112f6e8ebb888cd8c68b250d0ee06d99aef61736b4c715bccf5",
+    "description": "An arrow moves five whole units by default. This setting applies to track pan in the mixer and Arrangement, and to Balance, Width and the Bass Mono frequency in Utility. The unit is a position on the pan or balance scale, a percentage point of Width or one hertz. Mouse movement keeps its original precision.",
+    "options": [
+      {
+        "name": "1",
+        "description": "Move one displayed unit per press."
+      },
+      {
+        "name": "2",
+        "description": "Move two displayed units per press."
+      },
+      {
+        "name": "3",
+        "description": "Move three displayed units per press."
+      },
+      {
+        "name": "5",
+        "description": "Move five displayed units per press."
+      },
+      {
+        "name": "10",
+        "description": "Move ten displayed units per press."
+      }
+    ],
+    "whenToChange": "Choose a small step for precise panning or a larger step to cover the stereo field in fewer presses.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/kit/widgets.rs::ArrowSteps",
+      "crates/ui/src/detail/device_canvas.rs",
+      "devices/utility/panel.json",
+      "docs/spec/utility.md"
+    ]
+  },
+  "Keys/Arrow key steps/arrow_whole_shift": {
+    "sourceFingerprint": "f27e4b39818682f397c3aa7e6e81bdfffd2737579645a6a5f5a1a458d5d4e83f",
+    "description": "Hold Shift and press an arrow to move one whole unit by default. This setting applies to track pan in the mixer and Arrangement, and to Balance, Width and the Bass Mono frequency in Utility. The unit is a position on the pan or balance scale, a percentage point of Width or one hertz. Mouse movement keeps its original precision.",
+    "options": [
+      {
+        "name": "1",
+        "description": "Move one displayed unit per press."
+      },
+      {
+        "name": "2",
+        "description": "Move two displayed units per press."
+      },
+      {
+        "name": "3",
+        "description": "Move three displayed units per press."
+      },
+      {
+        "name": "5",
+        "description": "Move five displayed units per press."
+      },
+      {
+        "name": "10",
+        "description": "Move ten displayed units per press."
+      }
+    ],
+    "whenToChange": "Choose a small step for precise panning or a larger step to cover the stereo field in fewer presses.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/kit/widgets.rs::ArrowSteps",
+      "crates/ui/src/detail/device_canvas.rs",
+      "devices/utility/panel.json",
+      "docs/spec/utility.md"
+    ]
+  },
+  "Keys/Arrow key steps/arrow_percent": {
+    "sourceFingerprint": "44f0d8de123987da75722afd4f16d7137eeaadfdd0b19b2e5dfd8a1a87bfd2e2",
+    "description": "An arrow moves a decimal value by one unit by default, keeping the tenths. For example, Right takes Utility’s Mid/Side slider from −51.5% to −50.5%. This applies to controls that use decimal steps. Mouse movement, typed values and controls with their own step stay unchanged.",
+    "options": [
+      {
+        "name": "0.1",
+        "description": "Move one tenth of a unit per press."
+      },
+      {
+        "name": "0.2",
+        "description": "Move two tenths of a unit per press."
+      },
+      {
+        "name": "0.5",
+        "description": "Move half a unit per press."
+      },
+      {
+        "name": "1",
+        "description": "Move one unit per press."
+      },
+      {
+        "name": "5",
+        "description": "Move five units per press."
+      }
+    ],
+    "whenToChange": "Pick a smaller step for subtle changes or a larger one to cover the range in fewer presses.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/kit/widgets.rs::ArrowSteps",
+      "crates/ui/src/detail/device_canvas.rs",
+      "devices/utility/panel.json",
+      "docs/spec/utility.md"
+    ]
+  },
+  "Keys/Arrow key steps/arrow_percent_shift": {
+    "sourceFingerprint": "b23c03ab3b771c660af6764be2c592fcfac3236424aa20efaa8a12b07b318d86",
+    "description": "Hold Shift and press an arrow to change a value in tenths. The default step is 0.1. On Utility’s Mid/Side slider, Shift and Right take 50% to 50.1%. This applies to controls that use decimal steps. Mouse movement, typed values and controls with their own step stay unchanged.",
+    "options": [
+      {
+        "name": "0.1",
+        "description": "Move one tenth of a unit per press."
+      },
+      {
+        "name": "0.2",
+        "description": "Move two tenths of a unit per press."
+      },
+      {
+        "name": "0.5",
+        "description": "Move half a unit per press."
+      },
+      {
+        "name": "1",
+        "description": "Move one unit per press."
+      },
+      {
+        "name": "5",
+        "description": "Move five units per press."
+      }
+    ],
+    "whenToChange": "Pick a smaller step than the regular arrow step for precise adjustments.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/kit/widgets.rs::ArrowSteps",
+      "crates/ui/src/detail/device_canvas.rs",
+      "devices/utility/panel.json",
+      "docs/spec/utility.md"
     ]
   },
   "Keys/Shortcuts/keymap.json": {

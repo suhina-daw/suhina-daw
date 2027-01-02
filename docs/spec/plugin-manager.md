@@ -3,7 +3,7 @@ description: The plug-in manager and the plug-in folders: every plug-in and ever
 read_when: plug-in manager, which plug-in opens a preset, plugin.setPresetPlugin, owned plug-ins, mark as owned, plugin.setOwned, manage plug-ins, switch a plug-in off, disable plug-in, blocklist, plug-in folders, VST2 folder, folder format, scan again, failed plug-ins, incompatible architecture, Intel plug-in on Apple silicon, plugin.setEnabled, plugin.setFolderEnabled, plugin.scanFile, Audio Unit, AU, AUv3
 type: spec
 status: current
-last_verified: 2026-12-29
+last_verified: 2026-12-30
 covers:
   - crates/ui/src/settings/plugin_manager.rs
   - crates/ui/src/settings/plugin_manager_tests.rs
@@ -23,6 +23,11 @@ takes the Settings dialog's place, larger than it where the window has room, unt
 agent and `suhina-cli plugins` do the same. Every color, font and surface in it comes from the
 current theme: switching the theme changes the manager with the rest of the app.
 
+Settings reads the scan counts and folders when their sections appear, including in search
+results and in a separate Settings window. Only the manager requests the full list and its
+preset choices. After a scan, the next view of each section shows the current folders, counts
+or rows. Switching a plug-in off or on refreshes both the count and the manager's choices.
+
 ## Layout
 
 - **Top bar:** the title and how many plug-ins were found on the left; **Scan for new** (drawn
@@ -39,7 +44,8 @@ current theme: switching the theme changes the manager with the rest of the app.
   found). A type or a vendor leaves the files out, since they have neither. At the bottom
   **Scan locations**, which
   shows the folders scans look in in the table's place (below), and **Reset filters**, which
-  shows every row again (the search too). The
+  shows every row again (the search too); both keep their place, and the lines above them scroll
+  where the window is too short for all. The
   counts beside the shelves follow the type, format and vendor filters and the search, so a
   shelf never says more rows than it shows.
 - **In the middle:** the search field; under it, when files failed or are built for another

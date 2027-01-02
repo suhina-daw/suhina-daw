@@ -118,10 +118,18 @@ pub struct MidiPort {
     pub mpe: suhina_session::MpeConfig,
 }
 
-/// The plug-in library as the page and the plug-in manager show it, read through the
-/// `plugin.*` commands.
+/// Each block requests its own data only when drawn, including in search results.
+pub enum PluginSection {
+    Folders,
+    Summary,
+}
+
+/// The plug-in library as the page and the plug-in manager show it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PluginsView {
+    pub summary: Option<suhina_plugins::library::ScanSummary>,
+    pub folders_read: bool,
+    pub manager_read: bool,
     /// The folders scans may look in: the system's standard ones, then the ones added.
     pub folders: Vec<FolderRow>,
     /// Each plug-in found.
@@ -511,6 +519,7 @@ pub struct Outcome {
 pub struct Sources<'a> {
     pub about: &'a About,
     pub plugins: &'a mut PluginsView,
+    pub read_plugins: &'a mut dyn FnMut(&mut PluginsView, PluginSection),
     pub themes: &'a ThemesView,
     pub keymap: &'a mut Keymap,
     /// The most color tags the browser may have now.
@@ -613,6 +622,7 @@ impl Entry {
         let text = format!("{} {} {} {}", self.name, self.note, self.section, self.page.name()).to_lowercase();
         words.iter().all(|word| text.contains(word.as_str()))
             || (self.page == Page::Keys
+                && self.section == "Shortcuts"
                 && actions().iter().any(|a| action_matches(&a.label, &a.id, a.group, "", words)))
     }
 }
@@ -633,6 +643,7 @@ pub struct Cx<'a> {
     pub settings: &'a mut Settings,
     pub about: &'a About,
     pub plugins: &'a mut PluginsView,
+    pub read_plugins: &'a mut dyn FnMut(&mut PluginsView, PluginSection),
     pub themes: &'a ThemesView,
     pub keymap: &'a mut Keymap,
     pub tag_limit: usize,
@@ -1374,7 +1385,7 @@ fn page_body(
     outcome: &mut Outcome,
     page: Rect,
 ) -> f32 {
-    let Sources { about, plugins, themes, keymap, tag_limit } = sources;
+    let Sources { about, plugins, read_plugins, themes, keymap, tag_limit } = sources;
     let painter = ui.painter().clone();
     let words = state.words();
     let shown = state.page;
@@ -1385,6 +1396,7 @@ fn page_body(
         settings,
         about,
         plugins,
+        read_plugins,
         themes,
         keymap,
         tag_limit,
@@ -1564,6 +1576,7 @@ pub(crate) fn shortcuts_block(cx: &mut Cx<'_>, y: &mut f32) {
 /// Plug-ins › Library: folders, scanning and what was found.
 pub(crate) fn plugin_library(cx: &mut Cx<'_>, y: &mut f32) {
     let bottom = cx.page.bottom();
+    (cx.read_plugins)(cx.plugins, PluginSection::Folders);
     if let Some(request) = plugin_folders(cx.ui, cx.painter, cx.page, y, bottom, cx.plugins) {
         cx.outcome.plugins = Some(request);
     }
@@ -1571,6 +1584,9 @@ pub(crate) fn plugin_library(cx: &mut Cx<'_>, y: &mut f32) {
 
 /// Plug-ins › Actions: scanning and the plug-in manager.
 pub(crate) fn plugin_buttons(cx: &mut Cx<'_>, y: &mut f32) {
+    if !cx.plugins.scanning {
+        (cx.read_plugins)(cx.plugins, PluginSection::Summary);
+    }
     if let Some(request) = plugin_actions(cx.ui, cx.painter, cx.page, y, cx.plugins) {
         cx.outcome.plugins = Some(request);
     }
@@ -2805,14 +2821,14 @@ fn plugin_actions(
     let summary = if plugins.scanning {
         crate::settings::plugin_manager::scan_detail(&plugins.scan_progress, plugins.scan_elapsed)
     } else {
-        let off = plugins.found.iter().filter(|p| !p.enabled).count();
-        let mut summary = format!("{} plug-ins found", plugins.found.len());
-        if off > 0 {
-            summary.push_str(&format!(" ({off} switched off)"));
+        let counts = plugins.summary.unwrap_or_default();
+        let mut summary = format!("{} plug-ins found", counts.found);
+        if counts.disabled > 0 {
+            summary.push_str(&format!(" ({} switched off)", counts.disabled));
         }
-        summary.push_str(&format!(", {} files failed to load", plugins.failed.len()));
-        if !plugins.incompatible.is_empty() {
-            summary.push_str(&format!(", {} built for another processor", plugins.incompatible.len()));
+        summary.push_str(&format!(", {} files failed to load", counts.failed));
+        if counts.incompatible > 0 {
+            summary.push_str(&format!(", {} built for another processor", counts.incompatible));
         }
         summary
     };

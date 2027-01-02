@@ -34,7 +34,7 @@ use suhina_model::{
     TempoPoint, TempoSource, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, Vst2Inputs, WarpMarker,
     automation, max_clip_gain, valid_bpm,
 };
-use suhina_model::{ENVELOPE_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail, WarpSettings};
+use suhina_model::{ENVELOPE_RANGE, FORMANTS_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail, WarpSettings};
 use suhina_model::{
     ExpressionKind, ExpressionPoint, MAX_CONTENT_EXPRESSION_POINTS, MAX_CURVE_POINTS, NoteExpression, Shared,
 };
@@ -49,7 +49,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 35;
+pub const VERSION: u64 = 37;
 /// The same encoded size limit applies to opening, saving and backing up a project.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -153,17 +153,17 @@ pub fn from_json(text: &str) -> Result<Project, ProjectFileError> {
 }
 
 /// Whether a file of `version` may hold buses, and with them tracks in the order they show in and
-/// only the sends they were given. That came with version 35; version 30 is the one the first test
-/// builds of buses wrote, and versions 31 to 34, written without them, have none of it.
+/// only the sends they were given. That came with version 37; version 30 is the one the first test
+/// builds of buses wrote, and versions 31 to 36, written without them, have none of it.
 fn holds_buses(version: u64) -> bool {
-    version >= 35 || version == 30
+    version >= 37 || version == 30
 }
 
 /// Whether `project`, read from a file of `version`, was written by a test build of buses from
-/// before they were merged, which called its files version 32 or 33 too: only those have a bus or
-/// an FX track among the others. They were built before next's version 33 was.
+/// before they were merged, which called its files version 32, 33 or 35 too: only those have a
+/// bus or an FX track among the others. Each was built before next's version of that number was.
 fn from_a_bus_test_build(version: u64, project: &Project) -> bool {
-    matches!(version, 32 | 33) && project.tracks.iter().any(|t| t.bus || t.among_tracks)
+    matches!(version, 32 | 33 | 35) && project.tracks.iter().any(|t| t.bus || t.among_tracks)
 }
 
 /// The format and key of a content's extension that names the file its audio is the reverse of
@@ -184,7 +184,7 @@ pub type FoundAudio<'a> = &'a dyn Fn(&str, Option<&str>) -> Option<PathBuf>;
 /// not touched when it is saved, or backed up while it is open (#617). A file `found` does not
 /// know is moved by its name alone, its absolute path kept as the project has it.
 pub fn rebase_audio(project: &mut Project, from: &Path, to: &Path, found: FoundAudio<'_>) {
-    let to = normalize(&std::path::absolute(to).unwrap_or_else(|_| to.into()));
+    let to = project_folder(to);
     // The absolute path to write and the file to make the relative path from.
     let place = |source: &str, absolute: Option<&str>| -> (PathBuf, Option<String>) {
         match found(source, absolute) {
@@ -262,7 +262,7 @@ fn faust_paths(channel: &Channel) -> Vec<Vec<usize>> {
 /// that folder becomes relative to it, so a moved or shared folder still finds it; a source
 /// outside the folder stays absolute. The reverse is [`resolve_faust`].
 pub fn rebase_faust(project: &mut Project, to: &Path) {
-    let to = normalize(&std::path::absolute(to).unwrap_or_else(|_| to.into()));
+    let to = project_folder(to);
     for channel in &mut project.channels {
         for path in faust_paths(channel) {
             let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &path) else { continue };
@@ -285,7 +285,7 @@ pub fn rebase_faust(project: &mut Project, to: &Path) {
 /// the file wrote it: the project opens, the device reports its source missing, and Collect
 /// refuses to follow it. The reverse is [`rebase_faust`].
 pub fn resolve_faust(project: &mut Project, folder: &Path) {
-    let folder = normalize(&std::path::absolute(folder).unwrap_or_else(|_| folder.into()));
+    let folder = project_folder(folder);
     for channel in &mut project.channels {
         for path in faust_paths(channel) {
             let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &path) else { continue };
@@ -300,6 +300,13 @@ pub fn resolve_faust(project: &mut Project, folder: &Path) {
             }
         }
     }
+}
+
+// A bare project filename has an empty parent. absolute("") fails, leaving
+// relative_to with no base to strip from a decoded file's absolute path.
+fn project_folder(to: &Path) -> PathBuf {
+    let folder = if to.as_os_str().is_empty() { Path::new(".") } else { to };
+    normalize(&std::path::absolute(folder).unwrap_or_else(|_| folder.into()))
 }
 
 /// `path` with `.` and `..` resolved without touching the disk.
@@ -1171,16 +1178,19 @@ fn clip_audio_value(a: &ClipAudio) -> Value {
         // code with one outside it still saves to a file that reads back.
         let w = a.warp.held();
         if w != WarpSettings::default() {
-            map.insert(
-                "warp_settings".into(),
-                json!({
-                    "slice": w.slice.name(),
-                    "tail": w.tail.name(),
-                    "envelope": number(w.envelope),
-                    "grain": number(w.grain),
-                    "scatter": number(w.scatter),
-                }),
-            );
+            let mut settings = json!({
+                "slice": w.slice.name(),
+                "tail": w.tail.name(),
+                "envelope": number(w.envelope),
+                "grain": number(w.grain),
+                "scatter": number(w.scatter),
+            });
+            if w.formants != WarpSettings::default().formants
+                && let Some(map) = settings.as_object_mut()
+            {
+                map.insert("formants".into(), json!(number(w.formants)));
+            }
+            map.insert("warp_settings".into(), settings);
         }
     }
     out
@@ -1222,6 +1232,7 @@ fn read_warp_settings(a: &Map<String, Value>, at: &str) -> Result<WarpSettings, 
         envelope: ranged("envelope", ENVELOPE_RANGE, default.envelope)?,
         grain: ranged("grain", GRAIN_RANGE, default.grain)?,
         scatter: ranged("scatter", SCATTER_RANGE, default.scatter)?,
+        formants: ranged("formants", FORMANTS_RANGE, default.formants)?,
     })
 }
 
@@ -1954,9 +1965,18 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
     // Before version 33 the bowed-string devices offered the old articulation and harmonic
     // choices: their values, lanes and group macro mappings move onto the compact controls so
     // every saved sound stays the same (docs/spec/violin.md › Parameters).
-    if version < 33 || from_a_bus_test_build(version, &project) {
+    if version < 33 || (version == 33 && from_a_bus_test_build(version, &project)) {
         for channel in &mut project.channels {
             suhina_model::string_devices_legacy_controls(&mut channel.devices);
+        }
+    }
+    // Older projects moved the formants with the pitch. Include takes, which have no clip IDs.
+    if version < 35 || from_a_bus_test_build(version, &project) {
+        let lanes = project.arrangement.lanes.iter_mut().flat_map(|lane| &mut lane.clips);
+        let takes = project.arrangement.takes.iter_mut().flat_map(|take| &mut take.clips);
+        let slots = project.launcher.columns.iter_mut().flat_map(|c| &mut c.slots).filter_map(|s| s.clip.as_mut());
+        for clip in lanes.chain(takes).chain(slots) {
+            clip.audio.warp.formants = 0.0;
         }
     }
     Ok(project)

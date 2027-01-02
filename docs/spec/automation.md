@@ -3,7 +3,7 @@ description: Automation envelopes - lanes of points over the arrangement for a t
 read_when: automation, envelope, curve family, Bezier, volume fader, fader law, volume taper, volume smoothing, Taper, VolumeTaper, Curve, CurveDrag, curve split, curve drag, automation lane, automation lanes view, show automation, automation.movePoints, automation.deletePoints, select points, breakpoint, automation point, curve, automation.addPoint, automation.movePoint, automation.deletePoint, automation.clear, automation.setEnabled, automation.list, device.setAutomation, automation off, re-enable automation, volume automation, pan automation, mute automation, device parameter automation, AutomationLane, AutomationPoint, MixLanes, DeviceLanes, Envelope
 type: spec
 status: current
-last_verified: 2026-12-27
+last_verified: 2027-01-01
 covers:
   - crates/model/src/automation.rs
   - crates/engine/src/automation.rs
@@ -45,6 +45,14 @@ MCP) and drawn and edited in the Arrangement view (#420, [below](#in-the-arrange
 
 The main channel's volume, pan and mute have lanes too ([ADR 0004](../decisions/0004-built-in-devices.md)
 › Amendment: a chain on the main channel). Send levels have none yet.
+
+Some built-in parameters have no lane and do not play from an existing lane: the EQ's passing
+audition parameters (`audition`, `auditionLevel`, `auditionKind`), and parameters that decide a
+device's delay when the graph is built (the EQ's `spectralWay` and `spectralResolution`, the Bus
+Compressor's `oversample`), which a lane could not move while the project plays. Automation
+commands refuse creating or editing their points and enabling their lanes; an existing lane for
+one of them (from an older project) can still be turned off, deleted or cleared, and
+`device.setAutomation` with no points removes it.
 
 ## Lanes and points
 
@@ -357,8 +365,11 @@ clip came from, whose devices they name. All of it is part of the clip's command
 
 Each track header has an envelope button at the end of its first row ("Show automation of
 Drums"); a click shows the track's automation lanes under it, and another hides them. Whether a
-track's lanes are open is the view's own state. Return tracks have no lanes yet; Main's are under
-its row ([arrangement editing](arrangement-editing.md), #687).
+track's lanes are open is the view's own state. Return tracks and Main show theirs under their
+rows ([arrangement editing](arrangement-editing.md), #687). **A** (`view.automation`) opens the
+lanes of every track and of Main, or closes them all when all of them are open (#1798). Closing a
+track's lanes lets go of the points, the range and the headers picked in them and of the lane a
+paste goes to, so an edit key never changes a lane that is not on screen.
 
 The lanes are the **top lane** and the **mounted lanes** under it (#1322):
 

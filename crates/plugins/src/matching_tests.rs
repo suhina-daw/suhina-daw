@@ -413,3 +413,51 @@ fn a_32_bit_copy_changes_no_match() {
     assert_eq!(path(catalog.match_vst2(id, name)), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn shared_presets_classify_each_plugin_once_and_keep_the_single_lookup_order() {
+    let mut catalog = Catalog::new();
+    for id in (1..=16).rev() {
+        let pair = vst2_catalog(id, "Test", true);
+        for mut plugin in pair.plugins().cloned() {
+            plugin.path = PathBuf::from(id.to_string()).join(plugin.path.file_name().unwrap());
+            catalog.insert(plugin.path.clone(), vec![plugin]);
+        }
+    }
+    let mut calls = 0;
+    let groups: Vec<_> = catalog
+        .shared_openers_by(|plugin| {
+            calls += 1;
+            preset_types(plugin)
+        })
+        .collect();
+    assert_eq!(calls, 32);
+    assert_eq!(groups.len(), 16);
+    for (id, (kind, openers)) in (1..=16).zip(groups) {
+        assert_eq!(kind, PresetType::Vst2(id));
+        assert_eq!(openers, catalog.preset_openers(kind));
+    }
+}
+
+#[test]
+fn a_bridged_copy_is_not_a_second_preset_choice_when_a_native_copy_exists() {
+    if !cfg!(target_arch = "x86_64") {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("suhina-preset-architectures-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut catalog = Catalog::new();
+    let pair = vst2_catalog(42, "Test", false);
+    let plugin = pair.plugins().next().unwrap();
+    for (name, machine) in [("bridge", 0x014c), ("native", 0x8664)] {
+        let mut copy = plugin.clone();
+        copy.path = dir.join(name).with_extension(plugin.path.extension().unwrap());
+        std::fs::write(&copy.path, pe(machine)).unwrap();
+        catalog.insert(copy.path.clone(), vec![copy]);
+    }
+    let openers = catalog.preset_openers(PresetType::Vst2(42));
+    assert_eq!(openers.len(), 1);
+    assert_eq!(openers[0].path.file_stem().unwrap(), "native");
+    assert_eq!(catalog.shared_preset_openers().count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}

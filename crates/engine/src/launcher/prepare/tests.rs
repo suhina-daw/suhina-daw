@@ -395,3 +395,61 @@ fn a_playing_clip_plays_on_through_its_own_voice_across_an_edit_of_another_slot(
     out.extend(play(&mut renderer, &[], 0.5));
     assert_eq!(max_diff(&left(&out), &reference), 0.0, "no break at the swap");
 }
+
+/// Report the worst launch callback and the worst subsequent block separately.
+/// This is a measurement for ADR 0003, never a timing gate.
+#[test]
+#[ignore = "manual block cost report, run in release mode"]
+fn formant_launch_cost_per_block() {
+    use std::time::{Duration, Instant};
+    for rate in [48_000, 96_000] {
+        let mut pool = AudioPool::new();
+        let mut samples = vec![0.0; rate as usize * 2];
+        for harmonic in 1..=24 {
+            let hz = f64::from(harmonic) * 110.0;
+            let gain = 0.01 + 0.1 * (-0.5 * ((hz - 600.0) / 140.0).powi(2)).exp();
+            for (i, sample) in samples.iter_mut().enumerate() {
+                *sample += (gain * (std::f64::consts::TAU * hz * i as f64 / f64::from(rate)).sin()) as f32;
+            }
+        }
+        pool.files.insert("voice.wav".into(), Arc::new(AudioData { sample_rate: rate, channels: 1, samples }));
+        for count in [1, 4, 8] {
+            for formants in [0.0, 100.0] {
+                let audio = ClipAudio {
+                    stretch: StretchMode::HighQuality,
+                    transpose: 7.0,
+                    warp: WarpSettings { formants, ..Default::default() },
+                    ..warped_audio(1.0)
+                };
+                let slot = with(Clip { audio, ..clip(1, 2.0, true) });
+                let mut content = warped(1, "voice.wav");
+                if let LaneData::Audio(region) = &mut content.lanes[0].data {
+                    region.sample_rate = Some(rate);
+                }
+                let p = project(vec![content], vec![vec![slot]; count]);
+                let mut r = Renderer::stopped(&p, &pool, 48_000, suhina_device_registry::factory()).unwrap();
+                let mut worker = r.graph.launcher.take_preparer().unwrap();
+                while worker.work(false) {}
+                r.graph.launcher.receive_voices();
+                assert_eq!(prepared(&r), vec![true; count]);
+                let mut block = [0.0; 1024];
+                let (mut launch, mut playback) = (Duration::ZERO, Duration::ZERO);
+                for _ in 0..4 {
+                    r.handle(LaunchCommand::Stop);
+                    r.process(&mut block);
+                    let start = Instant::now();
+                    r.handle(LaunchCommand::LaunchScene { scene: 0 });
+                    r.process(&mut block);
+                    launch = launch.max(start.elapsed());
+                    for _ in 0..32 {
+                        let start = Instant::now();
+                        r.process(&mut block);
+                        playback = playback.max(start.elapsed());
+                    }
+                    assert!(block.iter().any(|x| x.abs() > 1e-5));
+                }
+                eprintln!("{rate} Hz, {count} clips, {formants}%: launch {launch:?}, playback {playback:?}");
+            }
+        }
+    }
+}

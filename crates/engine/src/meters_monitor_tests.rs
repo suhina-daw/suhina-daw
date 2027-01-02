@@ -5,23 +5,28 @@
 //! track and device, including tracks past the metered cap.
 
 use super::*;
+
+fn publish_at(row: &Row, index: usize, path: &[usize], positions: [Option<f32>; 32]) {
+    let sequence = row.sample_positions.begin_write();
+    row.sample_positions.slots[index].publish(path_key(path), positions);
+    row.sample_positions.end_write(sequence);
+}
+
 #[test]
 fn voice_positions_remain_independent_and_inactive_slots_are_absent() {
     let mut writer = MeterWriter::new(48000);
     writer.assign(&[TrackId(7)]);
     let row = writer.monitor.row(TrackId(7)).unwrap();
-    for slot in &row.voices {
-        slot.store((-1f32).to_bits(), Ordering::Relaxed);
-    }
-    row.voices[0].store(0.25f32.to_bits(), Ordering::Relaxed);
-    row.voices[3].store(0.75f32.to_bits(), Ordering::Relaxed);
-    row.sample.store((3u64 << 32) | u64::from(0.25f32.to_bits()), Ordering::Release);
-    let positions = writer.monitor.sample_positions(TrackId(7), 2);
-    assert_eq!(positions[0], Some(0.25));
-    assert_eq!(positions[3], Some(0.75));
-    assert_eq!(positions.into_iter().flatten().count(), 2);
+    let mut positions = [None; 32];
+    positions[0] = Some(0.25);
+    positions[3] = Some(0.75);
+    publish_at(row, 0, &[2], positions);
+    let read = writer.monitor.sample_positions(TrackId(7), 2);
+    assert_eq!(read[0], Some(0.25));
+    assert_eq!(read[3], Some(0.75));
+    assert_eq!(read.into_iter().flatten().count(), 2);
     assert_eq!(writer.monitor.sample_positions(TrackId(7), 1), [None; 32]);
-    row.sample.store(0, Ordering::Release);
+    row.sample_positions.clear();
     assert_eq!(writer.monitor.sample_positions(TrackId(7), 2), [None; 32]);
 }
 
@@ -30,12 +35,71 @@ fn read_head_is_scoped_to_track_and_device_and_cleared_on_graph_swap() {
     let mut writer = MeterWriter::new(48000);
     writer.assign(&[TrackId(7)]);
     let row = writer.monitor.row(TrackId(7)).unwrap();
-    row.sample.store((3u64 << 32) | u64::from(0.25f32.to_bits()), Ordering::Relaxed);
+    let mut positions = [None; 32];
+    positions[0] = Some(0.25);
+    publish_at(row, 0, &[2], positions);
     assert_eq!(writer.monitor.sample_position(TrackId(7), 2), Some(0.25));
     assert_eq!(writer.monitor.sample_position(TrackId(7), 1), None);
     assert_eq!(writer.monitor.sample_position(TrackId(8), 2), None);
     writer.assign(&[TrackId(7)]);
     assert_eq!(writer.monitor.sample_position(TrackId(7), 2), None);
+}
+
+#[test]
+fn nested_sample_read_heads_are_scoped_to_their_device_paths() {
+    let mut writer = MeterWriter::new(48000);
+    writer.assign(&[TrackId(7)]);
+    let row = writer.monitor.row(TrackId(7)).unwrap();
+    let mut first = [None; 32];
+    first[0] = Some(0.2);
+    let mut second = [None; 32];
+    second[0] = Some(0.8);
+    let (first_path, second_path) = ([0, 36, 0], [0, 38, 0]);
+    publish_at(row, 0, &first_path, first);
+    publish_at(row, 1, &second_path, second);
+    assert_eq!(writer.monitor.sample_position_at(TrackId(7), &first_path), Some(0.2));
+    assert_eq!(writer.monitor.sample_position_at(TrackId(7), &second_path), Some(0.8));
+    assert_eq!(writer.monitor.sample_position_at(TrackId(7), &[0, 37, 0]), None);
+    assert_eq!(writer.monitor.sample_positions_at(TrackId(7), &[0, 37, 0]), [None; 32]);
+}
+
+/// The path key and voice positions are read as one validated snapshot: a reader never gets the
+/// voices of a path that reused another path's slot, and a bounded read during a write reports
+/// Busy instead of the previous or partial entry.
+#[test]
+fn sample_read_heads_are_read_as_one_validated_snapshot() {
+    let mut writer = MeterWriter::new(48000);
+    writer.assign(&[TrackId(7)]);
+    let row = writer.monitor.row(TrackId(7)).unwrap();
+    let mut a = [None; 32];
+    a[0] = Some(0.25);
+    a[1] = Some(0.5);
+    let mut b = [None; 32];
+    b[0] = Some(0.9);
+    let (a_path, b_path) = ([0, 36, 0], [0, 38, 0]);
+    publish_at(row, 0, &a_path, a);
+    assert_eq!(writer.monitor.sample_positions_state_at(TrackId(7), &a_path), SamplePositions::Positions(a));
+
+    // While a publication is in progress, even a slot reused from path A to path B yields Busy for
+    // A and never pairs A's key with B's voices.
+    let sequence = row.sample_positions.begin_write();
+    row.sample_positions.slots[0].clear();
+    row.sample_positions.slots[0].publish(path_key(&b_path), b);
+    assert_eq!(writer.monitor.sample_positions_state_at(TrackId(7), &a_path), SamplePositions::Busy);
+    assert_eq!(writer.monitor.sample_positions_at(TrackId(7), &a_path), [None; 32]);
+    row.sample_positions.end_write(sequence);
+    assert_eq!(writer.monitor.sample_positions_state_at(TrackId(7), &a_path), SamplePositions::Absent);
+    assert_eq!(writer.monitor.sample_positions_state_at(TrackId(7), &b_path), SamplePositions::Positions(b));
+
+    // Clearing and republishing the whole table is one atomic change to a reader.
+    let sequence = row.sample_positions.begin_write();
+    for slot in &row.sample_positions.slots {
+        slot.clear();
+    }
+    row.sample_positions.slots[0].publish(path_key(&a_path), a);
+    row.sample_positions.end_write(sequence);
+    assert_eq!(writer.monitor.sample_positions_state_at(TrackId(7), &b_path), SamplePositions::Absent);
+    assert_eq!(writer.monitor.sample_positions_state_at(TrackId(7), &a_path), SamplePositions::Positions(a));
 }
 
 #[test]
