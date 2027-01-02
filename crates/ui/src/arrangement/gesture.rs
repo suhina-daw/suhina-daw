@@ -74,8 +74,8 @@ pub(crate) enum Gesture {
     Send((TrackId, TrackId, f64)),
     /// A track header being moved to a new place.
     Track(crate::interaction::nesting::TrackDrag),
-    /// A marker: its index and where the pointer is, in beats before snapping.
-    Marker((usize, f64)),
+    /// A marker: its stable ID and where the pointer is, in beats before snapping.
+    Marker((u64, f64)),
     /// The loop brace row: what it changes and where the pointer is, in beats before snapping.
     Loop((LoopGrab, f64)),
     /// Across a take lane, picking the part to comp: the track, the take's number and the beat it
@@ -309,7 +309,7 @@ kinds! {
     Main(f64) => main, main_mut, end_main;
     Send((TrackId, TrackId, f64)) => send, send_mut, end_send;
     Track(crate::interaction::nesting::TrackDrag) => track, track_mut, end_track;
-    Marker((usize, f64)) => marker, marker_mut, end_marker;
+    Marker((u64, f64)) => marker, marker_mut, end_marker;
     Loop((LoopGrab, f64)) => loop_brace, loop_brace_mut, end_loop_brace;
     Take((TrackId, usize, f64)) => take, take_mut, end_take;
     TakeArea((TrackId, usize, f64)) => take_area, take_area_mut, end_take_area;

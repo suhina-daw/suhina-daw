@@ -18,6 +18,17 @@ pub(super) fn device_index_of(session: &Session, track: TrackId, device: DeviceI
     session.project().channel_of_track(track)?.devices.iter().position(|d| d.id == device)
 }
 
+/// Stores the sample read heads `state` published for a Sampler panel. A busy publication leaves
+/// the last coherent positions in place until the audio thread finishes writing the table.
+pub(super) fn store_sample_positions(ctx: &egui::Context, id: egui::Id, state: suhina_engine::SamplePositions) {
+    let positions = match state {
+        suhina_engine::SamplePositions::Positions(positions) => positions,
+        suhina_engine::SamplePositions::Absent => [None; 32],
+        suhina_engine::SamplePositions::Busy => return,
+    };
+    ctx.data_mut(|d| d.insert_temp(id.with("position"), positions));
+}
+
 /// Only the assigned host may open here. A missing report means it is still loading.
 pub(super) fn ara_editor(
     session: &Session,
@@ -567,22 +578,11 @@ impl App {
         // Where each plug-in on the shown track stands, read first: reading it needs the session
         // itself, building the detail only the project; and an editor embedded in the panel
         // decides how tall the panel is.
-        let mut reports = std::collections::HashMap::new();
-        if let Some(shown_track) = clip.map(ClipRef::track).or(track)
-            && let Ok(session) = self.projects.session_mut(None)
-        {
-            // Every device's path, inside device groups too.
-            let paths: Vec<Vec<usize>> = session.project().channel_of_track(shown_track).map_or_else(Vec::new, |c| {
-                suhina_engine::model::walk_devices(&c.devices).into_iter().map(|(path, _)| path).collect()
-            });
-            for path in paths {
-                // Its generated panel follows the parameters it lists (#679).
-                session.list_plugin_params_at(shown_track, &path);
-                if let Some(report) = session.plugin_report_at(shown_track, &path) {
-                    reports.insert((shown_track, path), report);
-                }
-            }
-        }
+        let shown_track = clip.map(ClipRef::track).or(track);
+        let mut reports: std::collections::HashMap<_, _> = shown_track
+            .into_iter()
+            .flat_map(|t| self.plugin_reports(t).into_iter().map(move |(path, report)| ((t, path), report)))
+            .collect();
         // An editor embedded in a panel: the area opens tall enough for it, once, as it opens;
         // after that the user sets the height and the editor is fitted to it (#689). An ARA
         // editor in the clip's place is fitted to the room there instead.
@@ -1157,7 +1157,6 @@ impl App {
                     {
                         continue;
                     }
-                    let index = path.first().copied().unwrap_or(0);
                     let id = crate::detail::device_canvas::sample_source_id_at(track.id, &path);
                     ui.ctx().data_mut(|d| {
                         let version = (self.projects.active(), self.revision);
@@ -1180,9 +1179,10 @@ impl App {
                             d.remove::<std::sync::Arc<[f64]>>(id.with("manual-points"));
                         }
                     });
-                    let position =
-                        session.player().map_or([None; 32], |p| p.meter_monitor().sample_positions(track.id, index));
-                    ui.ctx().data_mut(|d| d.insert_temp(id.with("position"), position));
+                    let positions = session.player().map_or(suhina_engine::SamplePositions::Absent, |p| {
+                        p.meter_monitor().sample_positions_state_at(track.id, &path)
+                    });
+                    store_sample_positions(ui.ctx(), id, positions);
                     let channels =
                         session.player().and_then(suhina_session::Player::output_info).map_or(0, |i| i.input_channels);
                     ui.ctx().data_mut(|d| {

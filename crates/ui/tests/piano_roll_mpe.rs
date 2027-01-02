@@ -12,9 +12,9 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use suhina_engine::model::{ContentLane, ExpressionKind, ExpressionPoint, LaneData, Note, NoteExpression, Shared};
 use suhina_session::Session;
+use suhina_ui::App;
 use suhina_ui::demo::demo_project;
 use suhina_ui::interaction::key_name::key_name;
-use suhina_ui::{App, kit::theme};
 
 const SIZE: (f32, f32) = (1280.0, 800.0);
 /// The demo clip the tests edit: on Drums, at bar 17 (beat 64).
@@ -50,21 +50,11 @@ fn mpe_app_with(notes: Vec<Note>) -> Harness<'static, App> {
     app.set_browser_open(false);
     app.set_session(Session::new(project), &[]);
     app.set_piano_grid(suhina_ui::detail::piano_roll_grid::PianoGrid::from_value("1/8"));
-    let mut harness = Harness::builder()
-        .allow_missing_glyphs()
-        .with_size(SIZE)
-        .with_step_dt(0.05)
-        .with_max_steps(20)
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
-    theme::install(&harness.ctx);
-    harness.run();
-    harness.get_by_label("Arrangement view").click();
-    harness.run();
     // MPE on before the clip opens, so the notes are fitted to the room its lanes leave.
     // The pressure lane alone below the notes, so it has the room to be worked in.
-    harness.state_mut().piano_roll_mut().expression = Some(ExpressionKind::Pitch);
-    harness.state_mut().piano_roll_mut().show_mpe_lanes([false, true, false, false]);
-    crate::window::open_clip(&mut harness, CLIP);
+    app.piano_roll_mut().expression = Some(ExpressionKind::Pitch);
+    app.piano_roll_mut().show_mpe_lanes([false, true, false, false]);
+    let mut harness = crate::window::piano_window(app, SIZE, CLIP, None);
     let roll = harness.state_mut().piano_roll_mut();
     roll.selected = [0].into();
     harness.run();

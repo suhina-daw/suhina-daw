@@ -69,6 +69,11 @@ pub(super) fn release_point(i: &egui::InputState) -> Option<Pos2> {
     })
 }
 
+/// Whether every item in a drag is a sample (none for an empty drag).
+fn sample_items(items: &[BrowserItem]) -> bool {
+    !items.is_empty() && items.iter().all(|item| item.kind == crate::interaction::drop::ItemKind::Sample)
+}
+
 /// Whether `device` is a MIDI effect, from the model alone (no session or plug-in catalog needed).
 fn model_midi_effect(device: &suhina_engine::model::Device) -> bool {
     match &device.kind {
@@ -207,6 +212,10 @@ fn faust_role(path: &Path) -> Option<PadItemRole> {
 }
 
 fn preset_role(path: &Path) -> Option<PadItemRole> {
+    // Plug-in presets require the session catalog. Do not cache a failed built-in lookup.
+    if suhina_media::info::kind_of(path) == Some(suhina_media::info::FileKind::PluginPreset) {
+        return None;
+    }
     let name = path.file_name()?.to_string_lossy();
     if name.ends_with(".drum-kit.preset.suhina") || name.ends_with(".syx") {
         return Some(PadItemRole::Instrument);
@@ -382,7 +391,31 @@ impl App {
         })
     }
 
-    fn clear_browser_drag(&mut self, ui: &Ui) {
+    /// The pointer of a sample drag (from the browser, the map's own window or the system) while
+    /// it hovers the main window, for a drum kit pad to outline; `None` as it releases, cancels
+    /// or leaves, or over a plug-in's editor.
+    pub(super) fn sample_drop_pointer(
+        &self,
+        ui: &Ui,
+        over_editor: bool,
+        system: Option<&(Vec<BrowserItem>, bool)>,
+    ) -> Option<Pos2> {
+        if over_editor || ui.input(|i| i.key_pressed(Key::Escape)) {
+            return None;
+        }
+        let active = if let Some(remote) = self.map_window.drag {
+            !remote.released && !remote.escape && self.browser.drag.as_deref().is_some_and(sample_items)
+        } else if let Some(items) = self.browser.drag.as_deref() {
+            ui.input(|i| i.pointer.primary_down()) && sample_items(items)
+        } else if let Some((items, dropped)) = system {
+            !*dropped && sample_items(items)
+        } else {
+            false
+        };
+        active.then(|| self.drag_pointer(ui.ctx())).flatten()
+    }
+
+    pub(super) fn clear_browser_drag(&mut self, ui: &Ui) {
         ui.ctx().stop_dragging();
         self.browser.drag = None;
         self.map_window.drag = None;
@@ -554,17 +587,9 @@ impl App {
                 return;
             }
         }
-        let target = self.drop_target(&items, pointer);
-        // Samples on a MIDI track that holds clips, or MIDI files on such an audio track, are
-        // refused, with the pointer saying so (#945).
-        let refused = self.refused_drop(&items, target.clone());
-        if refused.is_some() && !released {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
-        }
+        let target = self.pointer_drop_target(ui, &items, pointer, released);
         let separate = ctrl != self.settings.drop_separate;
-        if let Some(pointer) = pointer {
-            self.drag_label(ui, pointer, &items, target.clone(), separate);
-        }
+        let refused = self.show_drop_target(ui, pointer, &items, target.as_ref(), separate);
         if released {
             self.browser.drag = None;
             self.map_window.drag = None;
@@ -655,8 +680,8 @@ impl App {
 
     /// Why dropping `items` on `target` is refused (#945): samples on a MIDI track, or MIDI files
     /// on an audio track, that holds clips. An empty track takes their kind instead.
-    pub(super) fn refused_drop(&self, items: &[BrowserItem], target: Option<DropTarget>) -> Option<String> {
-        let track = match target? {
+    pub(super) fn refused_drop(&self, items: &[BrowserItem], target: &DropTarget) -> Option<String> {
+        let track = match *target {
             DropTarget::Track(t)
             | DropTarget::Chain(t)
             | DropTarget::Lane { track: t, .. }
@@ -665,11 +690,11 @@ impl App {
         };
         let session = self.session()?;
         let t = session.project().track(track)?;
-        let samples = items.iter().any(|i| i.kind == crate::interaction::drop::ItemKind::Sample);
+        let samples = items.iter().any(|i| i.kind == drop::ItemKind::Sample && !drop::is_stems(i));
         let midi = items.iter().any(|i| i.kind == crate::interaction::drop::ItemKind::Midi);
-        let other = (samples && !t.content.audio && t.content.notes) || (midi && !t.content.notes && t.content.audio);
+        let other = drop::incompatible_files(t.content, samples, midi);
         (other && !session.track_is_empty(track)).then(|| {
-            let what = if samples { "audio" } else { "MIDI" };
+            let what = if samples && !t.content.audio { "audio" } else { "MIDI" };
             format!(
                 "{} holds clips of another kind: drop the {what} on an empty track, or below the tracks",
                 session.project().shown_track_name(track)
@@ -842,7 +867,14 @@ impl App {
     /// Samples and MIDI files from the system over the window: the label beside the pointer while
     /// they hover, and the drop where the views say. Without a pointer position (an OS drag on a
     /// platform that does not report one) they go where Enter puts them.
-    pub(super) fn system_drag(&mut self, ui: &Ui, items: Vec<BrowserItem>, dropped: bool, over_editor: bool) {
+    pub(super) fn system_drag(
+        &mut self,
+        ui: &Ui,
+        items: Vec<BrowserItem>,
+        dropped: bool,
+        over_editor: bool,
+        pointer: Option<Pos2>,
+    ) {
         // A system drag can come back through the main window's drop target. Never
         // dispatch that event to the lane behind a native editor.
         if over_editor {
@@ -851,14 +883,11 @@ impl App {
             self.arrangement.drop = None;
             return;
         }
-        let pointer = self.drag_pointer(ui.ctx());
-        let target = self.drop_target(&items, pointer);
+        let target = pointer.and_then(|at| self.pointer_drop_target(ui, &items, Some(at), dropped));
         let separate = ui.input(|i| i.modifiers.command) != self.settings.drop_separate;
+        let refused = self.show_drop_target(ui, pointer, &items, target.as_ref(), separate);
         if !dropped {
             self.system_separate = Some(separate);
-            if let Some(pointer) = pointer {
-                self.drag_label(ui, pointer, &items, target.clone(), separate);
-            }
             return;
         }
         // The drop does what the label said while the files hovered: on Windows the drag runs in
@@ -867,6 +896,10 @@ impl App {
         let separate = self.system_separate.take().unwrap_or(separate);
         self.view.drop = None;
         self.arrangement.drop = None;
+        if let Some(why) = refused {
+            self.status = Status::Hint(why);
+            return;
+        }
         match (target, pointer) {
             _ if self.session().is_none() => self.status = Status::Hint("Open a project to add the files to".into()),
             (Some(target), _) => self.drop_items(&items, target, separate),
@@ -882,6 +915,88 @@ impl App {
         self.session()
             .and_then(|s| s.project().channel_of_track(track).and_then(|ch| ch.devices.get(device)))
             .is_some_and(|d| matches!(&d.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "instrument"))
+    }
+
+    fn chain_role(&self, item: &BrowserItem) -> Option<PadItemRole> {
+        if item.kind == drop::ItemKind::Preset
+            && let Some(path) = item.path()
+            && suhina_media::info::kind_of(&path) == Some(suhina_media::info::FileKind::PluginPreset)
+        {
+            return cached_file_role(&path, |path| {
+                Some(if self.session()?.plugin_preset_is_instrument(path).ok()? {
+                    PadItemRole::Instrument
+                } else {
+                    PadItemRole::Effect
+                })
+            });
+        }
+        pad_item_role(item)
+    }
+
+    // Show the nearest legal gap. The instrument command chooses its own fixed slot.
+    fn chain_position(&self, track: TrackId, items: &[BrowserItem], slot: usize) -> Option<(usize, PadItemRole)> {
+        let role = self.chain_role(items.first()?)?;
+        if items[1..].iter().any(|item| self.chain_role(item) != Some(role)) {
+            return None;
+        }
+        let session = self.session()?;
+        let devices = &session.project().channel_of_track(track)?.devices;
+        let midi = devices.iter().take_while(|device| model_midi_effect(device)).count();
+        let position = match role {
+            PadItemRole::Instrument => {
+                if items.len() != 1 || !session.project().track(track)?.content.notes {
+                    return None;
+                }
+                midi
+            }
+            PadItemRole::MidiEffect => slot.min(midi),
+            PadItemRole::Effect => {
+                slot.max(midi + usize::from(session.device_is_instrument(track, &[midi]).unwrap_or(false)))
+            }
+        };
+        Some((position, role))
+    }
+
+    /// Only a drop on the actual device list chooses a position. Elsewhere (including a
+    /// track header or an empty chain), keep the usual add-to-track behaviour.
+    fn pointer_drop_target(
+        &self,
+        ui: &Ui,
+        items: &[BrowserItem],
+        pointer: Option<Pos2>,
+        dropped: bool,
+    ) -> Option<DropTarget> {
+        // A file may have changed role since hover. Choose the final slot from its current contents.
+        if dropped {
+            FILE_PAD_ROLES.with(|cache| cache.borrow_mut().clear());
+        }
+        let target = self.drop_target(items, pointer)?;
+        if let DropTarget::Chain(track) | DropTarget::Track(track) = target
+            && items.iter().all(|item| item.kind.is_device())
+            && let Some(pointer) = pointer
+            && let Some(list) = drop::device_slots_under(ui.ctx(), track, pointer)
+            && list.pass == ui.ctx().cumulative_pass_nr()
+            && let Some(slot) = list.at(pointer)
+            && let Some((position, role)) = self.chain_position(track, items, slot.max(list.host_floor.unwrap_or(0)))
+        {
+            let painter = ui.painter().with_clip_rect(list.area);
+            let color = crate::kit::element::DROP_TARGET.attribute("kind", "insert").look().color();
+            let stroke = egui::Stroke::new(2.0, color);
+            let before = list.slots.iter().find(|(i, _)| *i == position);
+            if let Some((_, rect)) = before.or_else(|| list.slots.last()) {
+                if list.vertical {
+                    let y = if before.is_some() { rect.top() } else { rect.bottom() };
+                    painter.hline(list.area.x_range(), y, stroke);
+                } else {
+                    let x = if before.is_some() { rect.left() } else { rect.right() };
+                    painter.vline(x, list.area.y_range(), stroke);
+                }
+            }
+            if role != PadItemRole::Instrument {
+                return Some(DropTarget::Insert { track, position });
+            }
+        }
+        Some(target)
     }
 
     /// The target the views found under the pointer, or the detail area's track for devices.
@@ -917,6 +1032,9 @@ impl App {
             View::Arrangement => self.arrangement.drop.as_ref().and_then(|p| p.target.clone()),
         };
         match (target.clone(), pointer, self.detail_drop) {
+            (Some(DropTarget::Track(track)), _, _) if items.iter().any(|item| item.kind.is_file_clip()) => {
+                self.enter_target(items, Some(track))
+            }
             (None, Some(pointer), Some((detail, track)))
                 if detail.contains(pointer)
                     && items.iter().any(|i| i.kind.is_device() || i.kind == drop::ItemKind::Sample) =>
@@ -927,25 +1045,31 @@ impl App {
         }
     }
 
-    /// The label beside the pointer while dragging: what a drop there does, or what is dragged.
-    /// The pill beside the pointer that says what a drag does, accent-edged while what is
-    /// under the pointer accepts the drop.
-    pub(super) fn drag_label(
+    /// Browser and system drags use the same refusal for the cursor, the label
+    /// and the release. A positionless system drop follows Enter instead.
+    fn show_drop_target(
         &self,
         ui: &Ui,
-        pointer: Pos2,
+        pointer: Option<Pos2>,
         items: &[BrowserItem],
-        target: Option<DropTarget>,
+        target: Option<&DropTarget>,
         separate: bool,
-    ) {
-        let plan = target.clone().and_then(|t| self.plan_drop(items, t, separate));
-        let label = plan.as_ref().map(|p| p.label.clone());
-        let refused = if label.is_none() { target.and_then(|t| self.drop_refusal_label(items, &t)) } else { None };
+    ) -> Option<String> {
+        let pointer = pointer?;
+        if let Some(why) = target.and_then(|t| self.refused_drop(items, t)) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
+            drag_pill(ui, pointer, &why, false);
+            return Some(why);
+        }
+        let plan = target.and_then(|t| self.plan_drop(items, t.clone(), separate));
+        let label = plan.map(|p| p.label);
+        let refused = if label.is_none() { target.and_then(|t| self.drop_refusal_label(items, t)) } else { None };
         let text = label.clone().or(refused).unwrap_or_else(|| match items {
             [one] => one.name.clone(),
             many => format!("{} items", many.len()),
         });
         drag_pill(ui, pointer, &text, label.is_some());
+        None
     }
 
     /// Why a drop on `target` would change nothing, when the target itself refuses it.
@@ -1468,12 +1592,7 @@ impl App {
                 }
             }
         }
-        let name = |t: TrackId| {
-            if t == TrackId::MAIN {
-                return "Main".to_string();
-            }
-            project.track(t).map_or_else(|| t.0.to_string(), |x| x.name.clone())
-        };
+        let name = |track| self.track_name(track);
         if let [sample] = items
             && sample.kind == drop::ItemKind::Sample
             && sample.path().is_some_and(|path| !suhina_media::stems::is_stems_path(&path))
@@ -1499,14 +1618,33 @@ impl App {
             return Some(plan);
         }
         let stack = self.settings.sample_stacking || self.settings.midi_stacking;
+        let stems_label = if !items.is_empty() && items.iter().all(drop::is_stems) {
+            let groups = if items.len() == 1 { "a group".to_string() } else { format!("{} groups", items.len()) };
+            match &target {
+                DropTarget::Lane { track, .. } | DropTarget::Slot { track, .. } => {
+                    let group = project
+                        .channel_of_track(*track)
+                        .is_some_and(|c| c.role == suhina_engine::model::ChannelRole::Submix);
+                    let place = if group { "in" } else { "after" };
+                    Some(format!("Add {groups} {place} {}", name(*track)))
+                }
+                DropTarget::NewTracks { .. } => Some(format!("Add {groups}")),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let mut plan = drop::plan(items, target, separate, self.settings.warp_mode.param(), stack, &name)?;
+        if let Some(label) = stems_label {
+            plan.label = label;
+        }
         plan.samples.sort();
         plan.samples.dedup();
         Some(plan)
     }
 
     /// The plan for a drop that is actually happening, with a kit preset's pad samples handed
-    /// to the decoder. [`App::drag_label`] uses [`App::plan_drop`] alone: a hover must not read
+    /// to the decoder. [`App::show_drop_target`] uses [`App::plan_drop`] alone. Hovering must not read
     /// and parse a preset, nor check its files on the window thread.
     pub(super) fn plan_drop_with_resources(
         &self,
@@ -1654,6 +1792,21 @@ impl App {
             let _ = self.run_drop(commands);
             return;
         }
+        // Never replace a receiver: even a result already sent still owns its commands.
+        if let Some(pending) = &mut self.pending_drop {
+            let retry = if quick_add.is_some() {
+                "Quick add skipped. Try adding it again."
+            } else if commands.iter().any(|(id, _)| *id == "project.relinkFiles") {
+                "Relink skipped. Try relinking the files again."
+            } else if commands.iter().any(|(id, _)| *id == "clip.addFiles") {
+                "Files not added. Try adding them again."
+            } else {
+                "Drop skipped. Drop these files again."
+            };
+            pending.retry = Some(retry);
+            self.status = Status::Hint(format!("Still reading the previous samples. {retry}"));
+            return;
+        }
         let (send, decoded) = std::sync::mpsc::channel();
         let count = samples.len();
         let started = std::thread::Builder::new().name("suhina-drop".into()).spawn(move || {
@@ -1681,8 +1834,14 @@ impl App {
         match started {
             Ok(_) => {
                 self.status = Status::Hint(format!("Reading {count} sample{}", if count == 1 { "" } else { "s" }));
-                self.pending_drop =
-                    Some(PendingDrop { project: self.projects.active(), commands, guards, quick_add, decoded });
+                self.pending_drop = Some(PendingDrop {
+                    project: self.projects.active(),
+                    commands,
+                    guards,
+                    quick_add,
+                    decoded,
+                    retry: None,
+                });
             }
             Err(_) => self.status = Status::Error("could not start the sample decoder".into()),
         }
@@ -1739,6 +1898,11 @@ impl App {
                     && let Some(quick) = quick_add
                 {
                     self.finish_quick_add(&quick.name, quick.track, &result);
+                }
+                if let Some(retry) = pending.retry {
+                    let (Status::Hint(text) | Status::Done(text) | Status::Error(text)) = &mut self.status;
+                    text.push_str(" · ");
+                    text.push_str(retry);
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {

@@ -7,20 +7,22 @@
 //! there is no git (a source export) it is `unknown`, and a release build may set the
 //! environment itself, which this takes over what nothing else says.
 //!
-//! A moved HEAD — a commit, a branch switch or a rebase — is what the name names, so the git
-//! index and refs are watched and the crate rebuilds when they move.
+//! Watch HEAD and the refs it can point to, including the shared refs of a linked worktree.
 
 use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    if let Some(git_dir) = one(&["rev-parse", "--git-dir"]) {
-        let git_dir = PathBuf::from(git_dir);
-        for watched in ["HEAD", "packed-refs"] {
-            println!("cargo:rerun-if-changed={}", git_dir.join(watched).display());
+    println!("cargo:rerun-if-env-changed=SUHINA_BUILD");
+    // Cargo treats a missing watched file as changed on every build. Fresh CI checkouts
+    // often have no packed-refs. Packing loose refs also changes the refs directory.
+    for name in ["HEAD", "refs", "packed-refs"] {
+        if let Some(path) = git_line(&["rev-parse", "--git-path", name]).map(PathBuf::from)
+            && path.exists()
+        {
+            println!("cargo:rerun-if-changed={}", path.display());
         }
-        println!("cargo:rerun-if-changed={}", git_dir.join("refs").display());
     }
     // A release build may set the environment itself; that value wins over what git says, and
     // the crate is told which of the two happened (`SUHINA_BUILD_FROM_ENVIRONMENT`), so tests
@@ -34,8 +36,8 @@ fn main() {
         None => match (
             // The full hash, cut to seven characters: `--short=7` is a minimum, so a shared
             // prefix would give a longer abbreviation and the format would not hold.
-            one(&["rev-parse", "HEAD"]).and_then(|hash| hash.get(..7).map(str::to_owned)),
-            one(&["-c", "log.showSignature=false", "log", "-1", "--date=format-local:%Y%m%d", "--format=%cd"]),
+            build_value(&["rev-parse", "HEAD"]).and_then(|hash| hash.get(..7).map(str::to_owned)),
+            build_value(&["-c", "log.showSignature=false", "log", "-1", "--date=format-local:%Y%m%d", "--format=%cd"]),
         ) {
             (Some(hash), Some(date)) => format!("{date}+{hash}"),
             _ => String::from("unknown"),
@@ -44,13 +46,18 @@ fn main() {
     println!("cargo:rustc-env=SUHINA_BUILD={build}");
 }
 
-/// The one line git's stdout gives, dates in UTC; `None` without a git checkout or for anything
-/// unwelcome.
-fn one(args: &[&str]) -> Option<String> {
+/// Only the values in the build label are short. A worktree's Git paths can be much longer.
+fn build_value(args: &[&str]) -> Option<String> {
+    git_line(args).filter(|line| line.len() <= 128)
+}
+
+/// One line for a Cargo directive, with dates in UTC.
+fn git_line(args: &[&str]) -> Option<String> {
     let out = Command::new("git").args(args).env("TZ", "UTC").output().ok()?;
     if !out.status.success() {
         return None;
     }
-    let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    if line.is_empty() || line.len() > 128 { None } else { Some(line) }
+    let output = String::from_utf8(out.stdout).ok()?;
+    let line = output.trim_end_matches(['\r', '\n']);
+    if line.is_empty() || line.contains(['\r', '\n']) { None } else { Some(line.to_owned()) }
 }

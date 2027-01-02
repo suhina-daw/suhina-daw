@@ -734,8 +734,18 @@ fn the_plug_in_a_preset_opens_in_is_chosen_and_a_vst3_is_the_default() {
         rows[0]["plugin"].clone()
     };
     assert_eq!(opens_in(&mut p), json!(vst3.spec()), "the VST3 by default");
+    let kind = suhina_plugins::preset_file::PresetType::Vst2(0x7379_6C31);
+    // A missing choice falls back to the default on both rows.
+    p.library_mut().set_preset_plugin(kind, Some("missing")).unwrap();
+    assert_eq!(opens_in(&mut p), json!(vst3.spec()));
     let choose = |p: &mut Projects, params: Value| run(p, "plugin.setPresetPlugin", params);
     choose(&mut p, json!({ "type": "vst2:73796C31", "plugin": vst2.spec() })).unwrap();
+    assert_eq!(opens_in(&mut p), json!(vst2.spec()));
+    run(&mut p, "plugin.setEnabled", json!({"plugin": vst2.spec(), "enabled": false})).unwrap();
+    let listed = run(&mut p, "plugin.list", json!({})).unwrap();
+    assert!(listed["plugins"].as_array().unwrap().iter().all(|row| row["presets"] == json!([])));
+    assert_eq!(p.library_mut().scan_summary().disabled, 1);
+    run(&mut p, "plugin.setEnabled", json!({"plugin": vst2.spec(), "enabled": true})).unwrap();
     assert_eq!(opens_in(&mut p), json!(vst2.spec()));
     choose(&mut p, json!({ "type": "vst2:73796C31" })).unwrap();
     assert_eq!(opens_in(&mut p), json!(vst3.spec()), "without a plug-in the default again");
@@ -750,4 +760,22 @@ fn the_plug_in_a_preset_opens_in_is_chosen_and_a_vst3_is_the_default() {
         assert!(choose(&mut p, wrong.clone()).is_err(), "{wrong}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn listing_keeps_the_first_bundle_and_otherwise_each_plugins_own_path() {
+    let (mut p, dir) = projects("bundle-paths");
+    let settings = dir.join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    let entry = |path, id| json!({"path": path, "modified": 1, "size": 1, "plugins": [{"id": id}]});
+    let mut bundled = entry("p/a.clap", "a");
+    bundled["bundle"] = json!("p/installed");
+    let catalog = json!({"version": 7, "entries": [
+        bundled, entry("p/./a.clap", "b"), entry("p/c.clap", "c"), entry("p/./c.clap", "d")
+    ]});
+    std::fs::write(settings.join("plugin-catalog.json"), catalog.to_string()).unwrap();
+    let listed = run(&mut p, "plugin.list", json!({})).unwrap();
+    let files: Vec<_> = listed["plugins"].as_array().unwrap().iter().map(|row| row["file"].as_str().unwrap()).collect();
+    assert_eq!(files, ["p/installed", "p/installed", "p/c.clap", "p/./c.clap"]);
+    std::fs::remove_dir_all(dir).unwrap();
 }

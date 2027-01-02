@@ -35,6 +35,39 @@ pub fn pointer_over(ui: &Ui, rect: Rect) -> Option<Pos2> {
     if ui.rect_contains_pointer(rect) { ui.ctx().pointer_hover_pos() } else { None }
 }
 
+/// Settings › Keys › Arrow key steps. Decimal steps count tenths of a percentage point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArrowSteps {
+    pub whole: u8,
+    pub whole_shift: u8,
+    pub tenths: u8,
+    pub tenths_shift: u8,
+}
+
+impl Default for ArrowSteps {
+    fn default() -> Self {
+        Self { whole: 5, whole_shift: 1, tenths: 10, tenths_shift: 1 }
+    }
+}
+
+impl ArrowSteps {
+    pub(crate) fn install(self, ctx: &egui::Context) {
+        ctx.data_mut(|d| d.insert_temp(Id::unique("arrow-steps"), self));
+    }
+
+    pub(crate) fn get(ctx: &egui::Context) -> Self {
+        ctx.data(|d| d.get_temp(Id::unique("arrow-steps"))).unwrap_or_default()
+    }
+
+    pub(crate) fn whole(self, shift: bool) -> u8 {
+        if shift { self.whole_shift } else { self.whole }
+    }
+
+    pub(crate) fn tenths(self, shift: bool) -> u8 {
+        if shift { self.tenths_shift } else { self.tenths }
+    }
+}
+
 /// Normalized device parameter range traversed by a vertical drag.
 pub(crate) const PARAMETER_DRAG_PIXELS: f64 = 400.;
 
@@ -1249,20 +1282,16 @@ pub fn value_active(ctx: &egui::Context) -> bool {
     let separators = active && ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(SEPARATORS))).unwrap_or(false);
     // Tab only when the control holding the keys hands them on with it ([`value_tab`]); after any
     // other control it still switches views.
-    let tabs = active && takes_tab(ctx);
+    let tabs = active && active_reads(ctx, TABS);
+    let horizontal = active && active_reads(ctx, HORIZONTAL_ARROWS);
     active
         && ctx.input(|i| {
             i.events.iter().any(|event| match event {
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
                     !modifiers.command
-                        && (matches!(
-                            key,
-                            egui::Key::ArrowUp
-                                | egui::Key::ArrowDown
-                                | egui::Key::Enter
-                                | egui::Key::Escape
-                                | egui::Key::Backspace
-                        ) || (tabs && *key == egui::Key::Tab)
+                        && (value_step(*key, horizontal).is_some()
+                            || matches!(key, egui::Key::Enter | egui::Key::Escape | egui::Key::Backspace)
+                            || (tabs && *key == egui::Key::Tab)
                             || (separators && *key == egui::Key::Space))
                 }
                 egui::Event::Text(text) => text.chars().all(|c| {
@@ -1333,11 +1362,24 @@ const SEPARATORS: &str = "active-value-separators";
 /// The last value control that read Tab ([`value_tab`]).
 const TABS: &str = "active-value-tabs";
 
-/// Whether the control holding the keys hands them on with Tab: it called [`value_tab`].
-fn takes_tab(ctx: &egui::Context) -> bool {
+/// The last slider that read Left and Right as well as Up and Down.
+const HORIZONTAL_ARROWS: &str = "active-value-horizontal-arrows";
+
+fn value_step(key: egui::Key, horizontal: bool) -> Option<i32> {
+    match key {
+        egui::Key::ArrowUp => Some(1),
+        egui::Key::ArrowDown => Some(-1),
+        egui::Key::ArrowRight if horizontal => Some(1),
+        egui::Key::ArrowLeft if horizontal => Some(-1),
+        _ => None,
+    }
+}
+
+/// Whether the active control registered for these extra keys.
+fn active_reads(ctx: &egui::Context, keys: &'static str) -> bool {
     ctx.data(|d| {
         let held = d.get_temp::<(egui::Id, u64)>(egui::Id::unique(ACTIVE_VALUE)).map(|(id, _)| id);
-        held.is_some() && d.get_temp::<egui::Id>(egui::Id::unique(TABS)) == held
+        held.is_some() && d.get_temp::<egui::Id>(egui::Id::unique(keys)) == held
     })
 }
 
@@ -1444,7 +1486,7 @@ pub(crate) fn value_keys_accepting(
     response: &Response,
     accept: fn(char) -> bool,
 ) -> (i32, bool, Option<String>) {
-    value_keys_with(ui, response, response.rect, accept)
+    value_keys_with(ui, response, response.rect, accept, false)
 }
 
 /// [`value_keys`] for a control that shows its value in `typed_at`, a part of it (a knob's or a
@@ -1452,7 +1494,12 @@ pub(crate) fn value_keys_accepting(
 /// is typed shows in a box over `typed_at`, as wide as it needs, so the knob or fader stays in
 /// sight.
 pub(crate) fn value_keys_at(ui: &Ui, response: &Response, typed_at: Rect) -> (i32, bool, Option<String>) {
-    value_keys_with(ui, response, typed_at, number_char)
+    value_keys_with(ui, response, typed_at, number_char, false)
+}
+
+/// A horizontal slider also takes Left and Right while active, including in a docked panel.
+pub(crate) fn horizontal_value_keys_at(ui: &Ui, response: &Response, typed_at: Rect) -> (i32, bool, Option<String>) {
+    value_keys_with(ui, response, typed_at, number_char, true)
 }
 
 /// The keys of [`value_keys`], what is typed shown over `typed_at` and made of what `accept` lets in.
@@ -1461,6 +1508,7 @@ fn value_keys_with(
     response: &Response,
     typed_at: Rect,
     accept: fn(char) -> bool,
+    horizontal: bool,
 ) -> (i32, bool, Option<String>) {
     let ctx = ui.ctx();
     // A caller that gives no place of its own takes the one its control's painting keeps.
@@ -1472,16 +1520,18 @@ fn value_keys_with(
     let key = egui::Id::unique(ACTIVE_VALUE);
     let typed_id = response.id.with("typed");
     let pass = ctx.cumulative_pass_nr();
-    if response.clicked() || response.drag_started_by(egui::PointerButton::Primary) {
+    let pointer_edit =
+        response.clicked_by(egui::PointerButton::Primary) || response.drag_started_by(egui::PointerButton::Primary);
+    let active = ctx.data(|d| d.get_temp::<(egui::Id, u64)>(key)).is_some_and(|(id, _)| id == response.id);
+    // Enter also counts as a click on the focused widget. Keep its typed number until Enter commits it.
+    if pointer_edit || (!active && response.clicked()) {
         suhina_plugins::trace!("value control takes the keys: {:?}", response.id);
         ctx.data_mut(|d| {
             d.insert_temp(key, (response.id, pass));
             d.remove::<bool>(egui::Id::unique(SEPARATORS));
             d.remove::<String>(typed_id);
         });
-    }
-    let active = ctx.data(|d| d.get_temp::<(egui::Id, u64)>(key)).is_some_and(|(id, _)| id == response.id);
-    if !active {
+    } else if !active {
         return (0, false, None);
     }
     // A control that became disabled while it held the keys (a parameter a macro now maps) lets
@@ -1502,21 +1552,16 @@ fn value_keys_with(
         });
         return (0, false, None);
     }
-    ctx.data_mut(|d| d.insert_temp(key, (response.id, pass)));
+    ctx.data_mut(|d| {
+        d.insert_temp(key, (response.id, pass));
+        if horizontal {
+            d.insert_temp(egui::Id::unique(HORIZONTAL_ARROWS), response.id);
+        }
+    });
     let mut typed = ctx.data(|d| d.get_temp::<String>(typed_id)).unwrap_or_default();
     let (mut steps, mut fine, mut enter, mut escape) = (0i32, false, false, false);
     ctx.input_mut(|i| {
         i.events.retain(|event| match event {
-            egui::Event::Key { key: egui::Key::ArrowUp, pressed: true, modifiers, .. } if !modifiers.command => {
-                steps += 1;
-                fine |= modifiers.shift;
-                false
-            }
-            egui::Event::Key { key: egui::Key::ArrowDown, pressed: true, modifiers, .. } if !modifiers.command => {
-                steps -= 1;
-                fine |= modifiers.shift;
-                false
-            }
             egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. } if !modifiers.command => {
                 enter = true;
                 false
@@ -1527,6 +1572,12 @@ fn value_keys_with(
             }
             egui::Event::Key { key: egui::Key::Backspace, pressed: true, modifiers, .. } if !modifiers.command => {
                 typed.pop();
+                false
+            }
+            egui::Event::Key { key, pressed: true, modifiers, .. } if !modifiers.command => {
+                let Some(step) = value_step(*key, horizontal) else { return true };
+                steps += step;
+                fine |= modifiers.shift;
                 false
             }
             egui::Event::Text(text) if text.chars().all(accept) => {
@@ -1683,7 +1734,7 @@ fn along_chosen_axis(ui: &Ui, id: egui::Id, moved: Vec2) -> f32 {
 /// A number changed by dragging vertically (up raises it), by the wheel over it and by a
 /// double-click; clicked, the arrow keys step it (Shift: ten times finer) and a number typed and
 /// Enter set it (#707). `per_point` is the change per point of drag and `per_tick` the change
-/// per wheel tick or arrow key; Shift makes both ten times finer.
+/// per wheel tick or arrow key. Shift makes both ten times finer.
 #[allow(clippy::too_many_arguments)]
 pub fn drag_value(
     ui: &Ui,
@@ -1738,7 +1789,19 @@ pub fn drag_value_axis_at(
     axis: DragAxis,
     typed_at: Rect,
 ) -> Drag {
-    drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, axis, Some(typed_at), None)
+    drag_value_inner(
+        ui,
+        response,
+        preview,
+        value,
+        per_point,
+        per_tick,
+        range,
+        default,
+        axis,
+        Some(typed_at),
+        ValueKeys::Normal,
+    )
 }
 
 /// [`drag_value`] for a value in whole semitones: an arrow key steps one semitone, and Shift with
@@ -1767,7 +1830,7 @@ pub fn drag_semitones(
         default,
         DragAxis::Vertical,
         Some(typed_at.unwrap_or(response.rect)),
-        Some(OCTAVE),
+        ValueKeys::Semitones,
     )
 }
 
@@ -1787,7 +1850,26 @@ pub fn drag_value_without_keys(
     range: (f64, f64),
     default: f64,
 ) -> Drag {
-    drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, DragAxis::Vertical, None, None)
+    drag_value_inner(
+        ui,
+        response,
+        preview,
+        value,
+        per_point,
+        per_tick,
+        range,
+        default,
+        DragAxis::Vertical,
+        None,
+        ValueKeys::Normal,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ValueKeys {
+    Normal,
+    Pan,
+    Semitones,
 }
 
 /// How far from the default level a dragged volume stops at it: in points along a fader, and in dB
@@ -1852,13 +1934,18 @@ const PAN_SNAP: f64 = 0.04;
 
 /// [`drag_value_axis`] for a pan, -1 to 1: dragged, it stops in the middle ([`drag_stopping_at`]),
 /// where a double-click puts it.
+/// The arrow keys use whole positions on the 50L to 50R scale; pointer edits keep their own
+/// sensitivity. Both Arrangement and the mixer use this control.
 pub fn drag_pan(ui: &Ui, response: &Response, preview: &mut Option<f64>, value: f64, axis: DragAxis) -> Drag {
     drag_stopping_at(
         ui,
         response,
         preview,
         PAN_SNAP,
-        |preview| drag_value_axis(ui, response, preview, value, 0.01, 0.02, (-1.0, 1.0), 0.0, axis),
+        |preview| {
+            let typed_at = Some(response.rect);
+            drag_value_inner(ui, response, preview, value, 0.01, 0.02, (-1.0, 1.0), 0.0, axis, typed_at, ValueKeys::Pan)
+        },
         0.0,
     )
 }
@@ -1911,12 +1998,13 @@ fn drag_value_inner(
     axis: DragAxis,
     // Whether it takes the keys, and where a number typed into it shows.
     keys: Option<Rect>,
-    // What Shift with an arrow key steps by instead of a tenth of `per_tick`.
-    shift_tick: Option<f64>,
+    key_mode: ValueKeys,
 ) -> Drag {
     let _el = VALUE.response(response).enter();
     // Keys to the control clicked last: the arrows step it, Enter sets what was typed.
+    let pan = key_mode == ValueKeys::Pan;
     let (steps, fine, typed) = match keys {
+        Some(typed_at) if pan => horizontal_value_keys_at(ui, response, typed_at),
         Some(typed_at) => value_keys_at(ui, response, typed_at),
         None => (0, false, None),
     };
@@ -1928,13 +2016,19 @@ fn drag_value_inner(
         return Drag::Set(typed_value(number, range));
     }
     if steps != 0 {
+        *preview = None;
+        if pan && value.is_finite() {
+            // Start at the exact position shown by format_pan, including after a drag.
+            let amount = ArrowSteps::get(ui.ctx()).whole(fine);
+            let position = (value * 50.).round() + f64::from(steps) * f64::from(amount);
+            return Drag::Done((position / 50.).clamp(range.0, range.1));
+        }
         let step = f64::from(steps)
-            * match (fine, shift_tick) {
-                (true, Some(tick)) => tick,
-                (true, None) => per_tick * 0.1,
+            * match (fine, key_mode) {
+                (true, ValueKeys::Semitones) => OCTAVE,
+                (true, _) => per_tick * 0.1,
                 (false, _) => per_tick,
             };
-        *preview = None;
         return Drag::Done(stepped(value, range, step));
     }
     // Ctrl/Cmd and the wheel over the control move it, as a drag would; the caller commits what it is

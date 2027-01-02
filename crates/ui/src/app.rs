@@ -198,6 +198,8 @@ struct QuickAddDrop {
 
 /// A drop whose samples are being decoded on another thread before its commands run.
 struct PendingDrop {
+    /// Keep a refused second action visible when the first one finishes.
+    retry: Option<&'static str>,
     project: Option<ProjectId>,
     commands: Vec<(&'static str, serde_json::Value)>,
     /// The kit, pad or Sampler the commands target, checked when decoding finishes.
@@ -642,7 +644,6 @@ pub struct App {
     waveforms: std::sync::Arc<crate::kit::waveform::Waveforms>,
     /// The plug-in library as Settings shows it, and a scan running in the background.
     plugins: PluginsView,
-    plugins_read: bool,
     scan: Option<RunningScan>,
     rendering_ara: Option<RenderingAra>,
     ara_cache: ara_cache::Cache,
@@ -905,6 +906,10 @@ pub struct App {
     /// pointer said in the last frame they hovered: the drop does what the label said, though the
     /// window, given the focus by the drop, reads the keys afresh (`App::system_drag`).
     system_separate: Option<bool>,
+    /// Last position reported during this system drag, including stationary hover frames.
+    system_pointer: Option<Pos2>,
+    /// Temporary status bar text while no position is available.
+    system_hint: Option<String>,
     pending_drop: Option<PendingDrop>,
     /// Where the detail area is this frame and the track it shows, for drops on its devices.
     detail_drop: Option<(Rect, TrackId)>,
@@ -1060,7 +1065,6 @@ impl App {
             touched_lanes: Vec::new(),
             waveforms: std::sync::Arc::default(),
             plugins: PluginsView::default(),
-            plugins_read: false,
             scan: None,
             rendering_ara: None,
             ara_cache: ara_cache::Cache::default(),
@@ -1171,6 +1175,8 @@ impl App {
             fit_folder_target: None,
             drag_out: None,
             system_separate: None,
+            system_pointer: None,
+            system_hint: None,
             pending_drop: None,
             detail_drop: None,
             expanded_panel: None,
@@ -2015,6 +2021,7 @@ impl App {
         motion::set_enabled(ctx, settings.animations);
         crate::kit::widgets::set_drag_hides_pointer(ctx, settings.drag_hides_pointer);
         crate::kit::widgets::set_volume_default(ctx, f64::from(settings.view.volume_default) / 10.0);
+        settings.arrow_steps.install(ctx);
         self.arrangement.headers_left = headers_left(settings.track_headers);
         self.arrangement.returns_hidden = settings.view.returns_hidden;
         self.arrangement.buses_hidden = settings.view.buses_hidden;
@@ -2277,6 +2284,23 @@ impl App {
     /// The themes folder used while Settings › Themes › Themes folder is empty.
     pub fn set_default_themes_folder(&mut self, folder: PathBuf) {
         self.themes_default_folder = folder;
+    }
+
+    /// The themes could not leave `folder`, so it is where they are kept again, and the settings
+    /// are saved with it.
+    pub fn revert_themes_folder(&mut self, folder: &Path) {
+        let default = folder == self.themes_default_folder;
+        self.settings.themes_folder = if default { String::new() } else { folder.display().to_string() };
+        self.settings_changed = true;
+    }
+
+    /// The themes in `from` moved with the settings folder to the new default: a Themes folder
+    /// setting that names `from` goes back to the default, which is where they are.
+    pub fn themes_folder_moved(&mut self, from: &Path) {
+        if Path::new(self.settings.themes_folder.trim()) == from {
+            self.settings.themes_folder.clear();
+            self.settings_changed = true;
+        }
     }
 
     /// Suhina's default data folder, shown while Settings › Projects and backups › Settings folder is empty.
@@ -3120,7 +3144,7 @@ impl App {
         }
         if let Some((field, to)) = self.folder_move.clone() {
             let what =
-                if field == PickField::DataFolder { "settings, keys, recent projects and themes" } else { "themes" };
+                if field == PickField::DataFolder { "settings, themes, browser library and backups" } else { "themes" };
             let target = to.clone().unwrap_or_else(|| {
                 if field == PickField::DataFolder {
                     self.data_default_folder.clone()
@@ -4290,6 +4314,8 @@ impl App {
             self.device_focus = false;
         }
         self.frame_trace.mark("input");
+        // Collect before the sample map, browser or a system drop can start a new decode.
+        suhina_plugins::trace::timed("drop poll", || self.poll_drop(ui.ctx()));
         self.poll_scan(ui.ctx());
         self.poll_ara_render(ui.ctx());
         self.poll_ara_cache(ui.ctx());
@@ -4546,6 +4572,21 @@ impl App {
             });
         }
         self.frame_trace.mark("control bar");
+        // Samples and MIDI files from the system: dropped this frame, or still over the window.
+        let system = match (self.browser.drag.is_some(), dropped.is_empty()) {
+            (true, _) => None,
+            (false, false) => Some((dropped, true)),
+            (false, true) => Some((self.hovered_files(ui), false)).filter(|(items, _)| !items.is_empty()),
+        };
+        // A single snapshot for the view probe and the more specific device targets.
+        let system_pointer = system.as_ref().and_then(|_| self.drag_pointer(ui.ctx()));
+        let hovering = matches!(system, Some((_, false)));
+        self.system_pointer = system_pointer.filter(|_| hovering);
+        self.system_hint = if hovering && system_pointer.is_none() {
+            system.as_ref().and_then(|(items, _)| self.fallback_hint(items))
+        } else {
+            None
+        };
         self.status_bar_rect = region(Region::StatusBar);
         if let Some(rect) = region(Region::StatusBar) {
             let bar = crate::kit::element::STATUS_BAR.enter();
@@ -4562,12 +4603,6 @@ impl App {
             });
         }
         self.frame_trace.mark("bars");
-        // Samples and MIDI files from the system: dropped this frame, or still over the window.
-        let system = match (self.browser.drag.is_some(), dropped.is_empty()) {
-            (true, _) => None,
-            (false, false) => Some((dropped, true)),
-            (false, true) => Some((self.hovered_files(ui), false)).filter(|(items, _)| !items.is_empty()),
-        };
         let over_editor;
         // No files from the system over the window: the next drag starts with the keys as they are.
         if system.is_none() {
@@ -4626,6 +4661,8 @@ impl App {
                         suhina_plugins::plugin_editor_at,
                     )
                 };
+            let sample_drop_pointer = self.sample_drop_pointer(ui, over_editor, system.as_ref());
+            detail_view::set_sample_drop_pointer(ui.ctx(), sample_drop_pointer);
             self.detail_drop = None;
             self.sample_drops.clear();
             self.pad_drops.clear();
@@ -4752,20 +4789,29 @@ impl App {
             };
             let dropped = dragged.as_deref().map(|items| self.carried_files(items)).unwrap_or_default();
             // The tracks a drop turns to its first file's kind, for the files to be drawn there.
-            let empty_tracks = if dropped.is_empty() {
-                Vec::new()
-            } else {
-                self.session().map_or_else(Vec::new, |s| {
-                    let p = s.project();
-                    p.tracks.iter().map(|t| t.id).filter(|t| suhina_session::takes_any_kind(p, *t)).collect()
-                })
-            };
+            let mut empty_tracks = Vec::new();
+            let mut refused_tracks = Vec::new();
+            if !dropped.is_empty()
+                && let Some(s) = self.session()
+            {
+                let samples = dropped.iter().any(|f| f.audio);
+                let midi = dropped.iter().any(|f| !f.audio);
+                for t in &s.project().tracks {
+                    if suhina_session::takes_any_kind(s.project(), t.id) {
+                        empty_tracks.push(t.id);
+                    } else if drop::incompatible_files(t.content, samples, midi) {
+                        refused_tracks.push(t.id);
+                    }
+                }
+            }
             let probe = dragged.as_ref().and_then(|items| {
-                self.drag_pointer(ui.ctx()).map(|pointer| DropProbe {
+                let pointer = if system.is_some() { system_pointer } else { self.drag_pointer(ui.ctx()) };
+                pointer.map(|pointer| DropProbe {
                     separate: items.iter().filter(|i| i.kind.is_file_clip()).count() > 1
                         && ui.input(|i| i.modifiers.command) != self.settings.drop_separate,
                     dropped,
                     empty_tracks,
+                    refused_tracks,
                     ..DropProbe::new(pointer, items)
                 })
             });
@@ -5171,12 +5217,14 @@ impl App {
         self.tag_drag(ui);
         self.device_drag(ui);
         if let Some((items, dropped)) = system {
-            self.system_drag(ui, items, dropped, over_editor);
+            self.system_drag(ui, items, dropped, over_editor, system_pointer);
         }
         self.frame_trace.mark("views");
         self.sync_pad_controller(ui.ctx(), true);
         self.carry_clip(ui);
-        suhina_plugins::trace::timed("drop poll", || self.poll_drop(ui.ctx()));
+        if self.pending_drop.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+        }
         self.frame_trace.mark("drags");
 
         crate::kit::liquid::finish_surfaces(ui.ctx());

@@ -6,9 +6,32 @@ use super::*;
 
 pub(super) struct Controller {
     pub(super) parameters: Parameters,
+    pub(super) handler: HandlerLink,
 }
 impl Class for Controller {
-    type Interfaces = (IEditController,);
+    type Interfaces = (IEditController, IConnectionPoint);
+}
+impl IConnectionPointTrait for Controller {
+    unsafe fn connect(&self, other: *mut IConnectionPoint) -> tresult {
+        if other.is_null() { kInvalidArgument } else { kResultOk }
+    }
+    unsafe fn disconnect(&self, _other: *mut IConnectionPoint) -> tresult {
+        kResultOk
+    }
+    unsafe fn notify(&self, message: *mut IMessage) -> tresult {
+        // SAFETY: the host passes a live message or null for this call.
+        let Some(message) = (unsafe { ComRef::from_raw(message) }) else { return kInvalidArgument };
+        // SAFETY: a live message returns a zero-terminated id or null.
+        let id = unsafe { message.getMessageID() };
+        if id.is_null() {
+            return kResultOk;
+        }
+        // SAFETY: the id belongs to the live message for this call.
+        if unsafe { CStr::from_ptr(id) }.to_bytes() == LATENCY_MESSAGE_BYTES {
+            self.handler.notify_latency_changed();
+        }
+        kResultOk
+    }
 }
 impl IPluginBaseTrait for Controller {
     unsafe fn initialize(&self, _context: *mut FUnknown) -> tresult {
@@ -52,7 +75,7 @@ impl IEditControllerTrait for Controller {
             host_default(&self.parameters.info.id, parameter),
         );
         info.unitId = 0;
-        info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate as int32;
+        info.flags = if parameter.automatable { ParameterInfo_::ParameterFlags_::kCanAutomate as int32 } else { 0 };
         kResultOk
     }
     unsafe fn getParamStringByValue(&self, id: u32, value: f64, output: *mut String128) -> tresult {
@@ -133,7 +156,8 @@ impl IEditControllerTrait for Controller {
         self.parameters.control_set_host(id, host_plain);
         kResultOk
     }
-    unsafe fn setComponentHandler(&self, _handler: *mut IComponentHandler) -> tresult {
+    unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
+        self.handler.set_handler(handler);
         kResultOk
     }
     unsafe fn createView(&self, _name: *const c_char) -> *mut IPlugView {

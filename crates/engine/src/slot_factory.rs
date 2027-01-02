@@ -273,7 +273,7 @@ impl SlotFactory<'_> {
         // only (an EQ's spectral transform).
         for lane in stored.automation.iter().filter(|lane| lane.enabled) {
             let Some(index) = info.param_index(&lane.param) else { continue };
-            let Some(param) = info.params.get(index) else { continue };
+            let Some(param) = info.params.get(index).filter(|param| param.automatable) else { continue };
             let reached: Vec<f64> = lane.points.iter().map(|point| param.clamp(point.value)).collect();
             device.reachable(index, &reached);
         }

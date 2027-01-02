@@ -13,11 +13,11 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use suhina_engine::model::{LaneData, Note};
 use suhina_session::Session;
+use suhina_ui::App;
 use suhina_ui::demo::demo_project;
 use suhina_ui::detail::piano_roll::Tool;
 use suhina_ui::interaction::key_name::key_name;
 use suhina_ui::kit::widgets::Action;
-use suhina_ui::{App, kit::theme};
 
 const SIZE: (f32, f32) = (1280.0, 800.0);
 /// The demo clip the tests edit: on Drums, at bar 17 (beat 64), a one-bar loop.
@@ -31,19 +31,7 @@ fn piano_app(renderer: &mut suhina_engine::Renderer) -> Harness<'static, App> {
     let mut app = App::new();
     app.set_browser_open(false);
     app.set_session(session, &[]);
-    let mut harness = Harness::builder()
-        .allow_missing_glyphs()
-        .allow_missing_glyphs()
-        .with_size(SIZE)
-        .with_step_dt(0.05)
-        .with_max_steps(20)
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
-    theme::install(&harness.ctx);
-    harness.run();
-    harness.get_by_label("Arrangement view").click();
-    harness.run();
-    crate::window::open_clip(&mut harness, CLIP);
-    harness
+    crate::window::piano_window(app, SIZE, CLIP, None)
 }
 
 fn engine() -> suhina_engine::Renderer {

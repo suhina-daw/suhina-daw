@@ -550,14 +550,10 @@ impl Chain {
         crate::group::visit_readouts(&self.slots, &self.positions, crate::meters::READOUT_PATH, visit);
     }
 
-    pub(crate) fn sample_positions(&self) -> Option<(usize, [Option<f32>; 32])> {
-        self.slots.iter().zip(&self.positions).find_map(|(slot, &position)| match slot {
-            DeviceSlot::Device(device) => {
-                let positions = device.samples_ref()?.sample_positions();
-                positions.iter().any(Option::is_some).then_some((position, positions))
-            }
-            _ => None,
-        })
+    /// Hands `visit` the active sample read heads of every sample device, inside groups too,
+    /// with the device's path key from `crate::meters::READOUT_PATH`. Never allocates.
+    pub(crate) fn visit_sample_positions(&self, visit: &mut dyn FnMut(u64, [Option<f32>; 32])) {
+        crate::group::visit_sample_positions(&self.slots, &self.positions, crate::meters::READOUT_PATH, visit);
     }
 
     /// The chain for `track` at `sample_rate`, or `None` when its channel holds no device
@@ -2231,6 +2227,23 @@ impl Chain {
         }
     }
 
+    /// Takes a parameter message `value` that this chain was built after ([`Chain::set_param`]'s
+    /// `position` and `param`): the device gets the value the chain holds, as an undo can have
+    /// come after the message. Never allocates.
+    pub(crate) fn set_covered_param(&mut self, position: usize, param: usize, value: f64) {
+        let Some(index) = self.positions.iter().position(|&p| p == position) else { return };
+        if let Some(DeviceSlot::Plugin(plugin)) = self.slots.get_mut(index) {
+            if let Ok(id) = u32::try_from(param) {
+                plugin.params.set_covered(id, value);
+            }
+            return;
+        }
+        let Some(&held) = self.params.get(index).and_then(|values| values.get(param)) else { return };
+        // A retrigger pressed and let go between two blocks still counts.
+        self.modulation.note_param_set(position, param, value);
+        self.set_param(position, param, held);
+    }
+
     /// Takes the running devices of `old` for the same track, with this chain's parameter
     /// values and plug-in settings and `old`'s held notes. When `old` holds the same devices
     /// under the same ids in the same order, all of them; otherwise each device of this chain that `old` runs under
@@ -3009,7 +3022,7 @@ impl LiveVolume {
     }
 
     /// Whether it stays the same through the block.
-    fn steady(&self) -> bool {
+    pub(crate) fn steady(&self) -> bool {
         self.from == self.to
     }
 }

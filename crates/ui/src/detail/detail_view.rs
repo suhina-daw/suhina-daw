@@ -43,7 +43,7 @@ pub use self::configure::*;
 pub use self::expanded::*;
 use self::group_panel::*;
 pub(crate) use self::group_panel::{
-    SampleReplacementView, pad_bank_view, reveal_pad_bank, set_sample_replacement_view,
+    SampleReplacementView, pad_bank_view, reveal_pad_bank, set_sample_drop_pointer, set_sample_replacement_view,
 };
 pub use self::midi_panel::MidiTools;
 #[cfg(test)]
@@ -253,18 +253,20 @@ pub(crate) struct ChainPicture {
 
 /// Draws `track`'s devices out of sight and takes what was painted. They are drawn by the same
 /// code as the detail area's, as a track with an id of its own, so nothing of theirs meets the
-/// panels on show; what they do reaches nothing. `None` for a track without devices.
+/// panels on show; what they do reaches nothing. A plug-in's panel is drawn from its report in
+/// `plugins`. `None` for a track without devices.
 pub(crate) fn chain_picture(
     ui: &mut Ui,
     project: &suhina_engine::model::Project,
     track: TrackId,
+    plugins: &mut dyn FnMut(TrackId, &[usize]) -> Option<suhina_session::PluginReport>,
     nam: crate::detail::device_widgets::Lists,
 ) -> Option<ChainPicture> {
     /// Far above the window: nothing there is seen or takes the pointer.
     const AWAY: f32 = -20_000.0;
     /// Room for the longest chain.
     const WIDE: f32 = 40_000.0;
-    let mut chain = model::chain(project, track, &mut |_, _| None, &mut |_, _| None, nam, None);
+    let mut chain = model::chain(project, track, plugins, &mut |_, _| None, nam, None);
     if chain.devices.is_empty() {
         return None;
     }
@@ -291,6 +293,8 @@ pub(crate) fn chain_picture(
     {
         let mut away = ui.new_child(egui::UiBuilder::new().max_rect(area));
         away.set_clip_rect(area);
+        // A picture is nothing to read or press: a screen reader passes over its controls.
+        ctx.accesskit_node_builder(away.unique_id(), |node| node.set_hidden());
         let el = crate::kit::element::DETAIL.enter();
         let mut styled = el.ui(&mut away);
         let painter = styled.painter_at(area);
@@ -681,9 +685,8 @@ fn device_strip(
     selected: bool,
     actions: &mut Vec<Action>,
 ) -> bool {
-    let strip = ui
-        .interact(rect, Id::unique(("device-panel", track.0, &device.at)), Sense::click_and_drag())
-        .on_hover_text(format!("{}: double-click to open its panel again", device.name));
+    let strip = ui.interact(rect, Id::unique(("device-panel", track.0, &device.at)), Sense::click_and_drag());
+    let strip_hint = format!("{}: double-click to open its panel again", device.name);
     if strip.drag_started_by(egui::PointerButton::Primary) && device.at.top() {
         crate::interaction::drop::start_device_carry(ui.ctx(), track, device.index);
     }
@@ -745,7 +748,8 @@ fn device_strip(
     let ink = if device.enabled { bright } else { dim };
     if across {
         let name = Rect::from_min_max(Pos2::new(switch.right() + PAD, header.top()), header.max);
-        if !crate::app::renaming_device(ui.ctx(), track, &device.at) {
+        let renaming = crate::app::renaming_device(ui.ctx(), track, &device.at);
+        if !renaming {
             widgets::text_in(painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT_SMALL), ink);
         }
         crate::app::note_device_name(
@@ -756,12 +760,14 @@ fn device_strip(
             (name, header_fill, ink, theme::TEXT_SMALL),
             true,
         );
+        let clicked = strip.clicked();
+        let _ = strip.on_hover_text(panel_tooltip(ui, name, device, renaming, &strip_hint, true));
         drop(own);
         if selected {
             let edge = strip_element(device, true).enter().accent();
             painter.rect_stroke(rect, 1.0, theme::hairline(edge), egui::StrokeKind::Inside);
         }
-        return strip.clicked();
+        return clicked;
     }
     // The name, read from the bottom up, cut short to the strip's height.
     let room = Rect::from_min_max(Pos2::new(content.left(), header.bottom() + PAD), content.max);
@@ -795,7 +801,10 @@ fn device_strip(
         let edge = strip_element(device, true).enter().accent();
         painter.rect_stroke(rect, 1.0, theme::hairline(edge), egui::StrokeKind::Inside);
     }
-    strip.clicked()
+    let clicked = strip.clicked();
+    let renaming = crate::app::renaming_device(ui.ctx(), track, &device.at);
+    let _ = strip.on_hover_text(panel_tooltip(ui, room, device, renaming, &strip_hint, true));
+    clicked
 }
 
 /// How wide the field is that a folded strip's name is renamed in (Ctrl+R), opening across from
@@ -1144,7 +1153,7 @@ fn chain_stack(
     actions: &mut Vec<Action>,
     places: &mut Vec<EditorPlace>,
 ) -> Picked {
-    let (area, shown, _) = with_ara_tabs(ui, painter, area, chain);
+    let (area, shown, ara_only) = with_ara_tabs(ui, painter, area, chain);
     let chain: &Chain = &shown;
     if chain.devices.is_empty() {
         hint(painter, area, &format!("No devices on {} yet", chain.name));
@@ -1162,7 +1171,8 @@ fn chain_stack(
                 let content = Rect::from_min_size(ui.max_rect().min, Vec2::new(area.width(), tall));
                 ui.allocate_rect(content, Sense::hover());
                 let painter = ui.painter().clone();
-                let (inner, used) = chain_stack_in(ui, &painter, content, area, chain, selected, actions, places);
+                let (inner, used) =
+                    chain_stack_in(ui, &painter, content, area, chain, selected, actions, places, ara_only);
                 picked = inner;
                 ui.data_mut(|d| d.insert_temp(tall_id, used));
             },
@@ -1184,8 +1194,8 @@ fn chain_stack_in(
     selected: &[(TrackId, DeviceAt)],
     actions: &mut Vec<Action>,
     places: &mut Vec<EditorPlace>,
+    ara_only: bool,
 ) -> (Picked, f32) {
-    let _ = painter;
     let _one_column = OneColumn::new();
     let scale = ui.ctx().pixels_per_point();
     let mut picked = Picked::default();
@@ -1194,6 +1204,7 @@ fn chain_stack_in(
     flattened(ui, chain.track, &chain.devices, &mut entries);
     let limited: Vec<Option<DeviceBox>> = entries.iter().map(|d| limited_list(ui, chain.track, d)).collect();
     let entries: Vec<&DeviceBox> = entries.iter().zip(&limited).map(|(d, l)| l.as_ref().unwrap_or(d)).collect();
+    let mut slots = Vec::new();
     for device in entries {
         crate::detail::macro_map::publish(ui.ctx(), chain.track, &device.at, &device.macros);
         // Folded (#1082): a strip across the stack, as tall as a header.
@@ -1201,6 +1212,9 @@ fn chain_stack_in(
             let lit = selected.iter().any(|(t, at)| *t == chain.track && *at == device.at);
             let [top, _, bottom, _] = strip_element(device, lit).enter().insets();
             let rect = Rect::from_min_size(Pos2::new(area.left(), y), Vec2::new(area.width(), ROW + top + bottom));
+            if device.at.top() {
+                slots.push((device.index, rect));
+            }
             y = rect.bottom() + 1.0;
             if rect.top() > visible.bottom() || rect.bottom() < visible.top() {
                 continue;
@@ -1222,6 +1236,9 @@ fn chain_stack_in(
                 Pos2::new(area.left(), y),
                 Vec2::new(area.width(), group_height(ui, chain.track, device, group, insets)),
             );
+            if device.at.top() {
+                slots.push((device.index, rect));
+            }
             y = rect.bottom() + 1.0;
             if rect.top() > visible.bottom() || rect.bottom() < visible.top() {
                 continue;
@@ -1252,6 +1269,9 @@ fn chain_stack_in(
         let right = sdk_viewport(device)
             .map_or(area.right(), |v| (area.left() + side_left + side_right + v[0] + PAD * 2.0).min(area.right()));
         let rect = Rect::from_min_max(Pos2::new(area.left(), y), Pos2::new(right, y + height));
+        if device.at.top() {
+            slots.push((device.index, rect));
+        }
         y = rect.bottom() + 1.0;
         if rect.top() > visible.bottom() || rect.bottom() < visible.top() {
             continue;
@@ -1272,6 +1292,29 @@ fn chain_stack_in(
             places.push(editor_place(ui, visible, content, editor, chain.track, device, origin));
         }
     }
+    let host_floor = ara_only.then(|| chain.devices.iter().map(|d| d.index.saturating_add(1)).max().unwrap_or(0));
+    let pass = ui.ctx().cumulative_pass_nr();
+    let list = crate::interaction::drop::DeviceSlots {
+        track: chain.track,
+        area: visible,
+        slots,
+        vertical: true,
+        pass,
+        host_floor,
+    };
+    let carrying = ui.data(|d| d.get_temp::<(TrackId, usize)>(Id::unique(crate::interaction::drop::DEVICE_CARRYING)));
+    if let Some((_, from)) = carrying.filter(|(track, _)| *track == chain.track)
+        && let Some(pointer) = ui.ctx().pointer_latest_pos().filter(|p| visible.contains(*p))
+        && let Some(to) = list.at_from(pointer, from)
+        && to != from
+        && to != from + 1
+        && let Some((_, last)) = list.slots.last()
+    {
+        let y = list.slots.iter().find(|(i, _)| *i == to).map_or(last.bottom(), |(_, rect)| rect.top());
+        let color = crate::kit::element::DROP_TARGET.attribute("kind", "insert").look().color();
+        painter.with_clip_rect(visible).hline(visible.x_range(), y, egui::Stroke::new(2.0, color));
+    }
+    crate::interaction::drop::note_device_slots(ui.ctx(), list);
     (picked, y - area.top())
 }
 
@@ -1668,6 +1711,21 @@ fn hint(painter: &egui::Painter, area: Rect, text: &str) {
     painter.text(area.center(), Align2::CENTER_CENTER, text, theme::ui_font(theme::TEXT), hint_ink());
 }
 
+/// The hover text of a device's panel: over its title, `Preset of <device>` when a preset named
+/// it, else `rest`. Where `rest` is the only hint the panel shows (`keep_rest`), it stays under
+/// the preset line.
+fn panel_tooltip(ui: &Ui, title: Rect, device: &DeviceBox, renaming: bool, rest: &str, keep_rest: bool) -> String {
+    let over_title = !renaming && ui.ctx().pointer_hover_pos().is_some_and(|p| title.contains(p));
+    match (over_title, device.preset_of.as_deref()) {
+        (true, Some(origin)) if keep_rest => format!("Preset of {origin}\n{rest}"),
+        (true, Some(origin)) => format!("Preset of {origin}"),
+        _ => rest.to_owned(),
+    }
+}
+
+/// The hint a device panel shows on hover, outside its title.
+const PANEL_HINT: &str = "Right-click for the device's menu; drag onto another track to move it there, Ctrl to copy it";
+
 /// A device's on switch in its header, `on` while it runs: a power symbol (a ring open at the
 /// top, a stroke down into it), drawn in `bright` (the header's `color`) while on, else in `dim`.
 /// It is `button#control-device-on`, `[checked]` while on, and a theme's rule that reaches it, one
@@ -1734,9 +1792,7 @@ fn device_panel(
     // the preset name's field and button live here (the slot menu does the same). Its label is
     // the screen-reader and test name the chain drew for it before. A click selects the device,
     // so the Delete key takes it off the track.
-    let panel = ui
-        .interact(rect, Id::unique(("device-panel", track.0, &device.at)), Sense::click_and_drag())
-        .on_hover_text("Right-click for the device's menu; drag onto another track to move it there, Ctrl to copy it");
+    let panel = ui.interact(rect, Id::unique(("device-panel", track.0, &device.at)), Sense::click_and_drag());
     if panel.drag_started_by(egui::PointerButton::Primary) && device.at.top() {
         crate::interaction::drop::start_device_carry(ui.ctx(), track, device.index);
     }
@@ -2118,7 +2174,8 @@ fn device_panel(
     };
     let name =
         Rect::from_min_max(Pos2::new(name_left, header.top()), Pos2::new(name_right.max(name_left), header.bottom()));
-    if !crate::app::renaming_device(ui.ctx(), track, &device.at) {
+    let renaming = crate::app::renaming_device(ui.ctx(), track, &device.at);
+    if !renaming {
         widgets::text_in(painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT), name_color);
     }
     crate::app::note_device_name(
@@ -2129,6 +2186,7 @@ fn device_panel(
         (name, header_fill, name_color, theme::TEXT),
         true,
     );
+    let _ = panel.on_hover_text(panel_tooltip(ui, name, device, renaming, PANEL_HINT, false));
     let kind_rect =
         Rect::from_min_max(Pos2::new(kind_left, header.top()), Pos2::new(kind_left + kind_width, header.bottom()));
     widgets::text_in(painter, kind_rect, Align2::RIGHT_CENTER, kind, theme::ui_font(theme::TEXT_TINY), dim);

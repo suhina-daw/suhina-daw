@@ -3,7 +3,7 @@ description: Backups (autosave) of open projects - when they are written (an int
 read_when: backup, backups, autosave, auto save, recovery, crash, lost work, .backup folder, project.autosave, critical operation, clean-up, power cut
 type: spec
 status: draft
-last_verified: 2026-12-17
+last_verified: 2027-01-01
 covers:
   - crates/session/src/backup.rs
   - crates/ui/src/app/project_dialog.rs
@@ -147,6 +147,11 @@ up, its newest backup and its project file (none for one never saved):
   quitting Suhina normally remove the entry; saving it removes it too, since the project file is
   then the newest. The journal is written by the backup thread only, atomically, so its writes
   follow the backups in order.
+- When the settings folder moves (Settings › Projects and backups › Settings folder), its backups
+  move with it. The journal in the new folder keeps the entries it had and takes those that move,
+  each naming its backup where it is now, and is written before the new folder is in use: a move
+  that cannot write it changes nothing. A backup whose name the new folder has already gets the
+  next number, as one written in the same second does, and the other stays as it was.
 - What remains in the journal at start is therefore what a run left behind when it did not end
   normally. The journal is read with limits (at most 1 MiB, at most 256 entries); a broken journal
   is ignored and started again.

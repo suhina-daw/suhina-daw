@@ -992,7 +992,7 @@ fn gain_db(gain: f64) -> f64 {
 }
 
 /// The built-in devices that read a key; a plug-in reads one through its first auxiliary input.
-pub(crate) const KEYED_BUILTINS: [&str; 2] = ["compressor", "eq"];
+pub(crate) const KEYED_BUILTINS: [&str; 3] = ["compressor", "bus-compressor", "eq"];
 
 /// Whether `device` has a sidechain input to read a key with.
 pub fn reads_a_key(device: &Device) -> bool {
@@ -1213,11 +1213,17 @@ pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, Comman
             Some(state_text)
         }
     };
+    // A device added from a preset shows the preset's name in its header and menus; the device
+    // added without one keeps its own name.
+    let name = preset.as_ref().map_or_else(|| info.name.to_string(), |p| preset_device_name(&p.name, &info.name));
     let mut device = Device {
         params: params_of_preset,
         state: state.as_deref().map(|state| state.as_bytes().into()),
-        ..Device::new(&*info.name, DeviceKind::Builtin(info.id.to_string()))
+        ..Device::new(name.clone(), DeviceKind::Builtin(info.id.to_string()))
     };
+    if preset.is_some() {
+        device.set_preset_of(&info.name);
+    }
     if let Some(instrument) = preset.as_ref().and_then(|p| p.instrument.as_ref()) {
         let path = Args::new(params).raw_str("preset").map(std::path::Path::new);
         file_missing = crate::instrument_presets::prepare(session, instrument, path, &mut device)?;
@@ -1233,7 +1239,7 @@ pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, Comman
     };
     if let Some(value) = crate::device_groups::insert_into_group(session, params, device.clone())? {
         return Ok(with_file_result(
-            json!({ "device": value, "id": info.id, "name": info.name, "preset": preset.map(|p| p.name), "file": state }),
+            json!({ "device": value, "id": info.id, "name": name, "preset": preset.map(|p| p.name), "file": state }),
         ));
     }
     let instrument = info.role == Role::Instrument;
@@ -1282,7 +1288,7 @@ pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, Comman
     let position = take_out(&mut channel.devices, replaced.as_ref(), position);
     channel.devices.insert(position, device);
     Ok(with_file_result(json!({
-        "device": position, "id": info.id, "name": info.name, "preset": preset.map(|p| p.name),
+        "device": position, "id": info.id, "name": name, "preset": preset.map(|p| p.name),
         "file": state,
         "replaced": replaced.map(|(_, name)| name),
     })))
@@ -2374,6 +2380,14 @@ pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, Co
 /// The longest name `device.rename` takes, in characters.
 pub(crate) const MAX_DEVICE_NAME: usize = 200;
 
+/// The shown name of a device added from a preset: the preset's own name, clipped to
+/// [`MAX_DEVICE_NAME`] characters, or `fallback` when the preset names none. A plain device,
+/// without a preset, keeps its own name.
+pub(crate) fn preset_device_name(preset: &str, fallback: &str) -> String {
+    let preset = preset.trim();
+    if preset.is_empty() { fallback.to_owned() } else { preset.chars().take(MAX_DEVICE_NAME).collect() }
+}
+
 /// `device.rename {track, device, name}`: the name the panel, the menus and an editor's window
 /// show. A plug-in keeps its own name the first time it is renamed (`Device::plugin_name`), as
 /// finding it among the installed plug-ins goes by that name. One undo step.
@@ -2935,10 +2949,12 @@ pub(crate) fn set_param_free(
     // heard alone; one that turned a lane off needs the new graph, which holds the values too.
     // An EQ band's mode, slot or type can make it Spectral or stop it being so, which changes the
     // EQ's delay: the engine reads a delay when it builds, so these take a new graph.
-    // So do its spectral way and resolution, which set the delay too.
-    let delay_may_change = matches!(&device.kind, DeviceKind::Builtin(id) if id == "eq")
+    // So do its spectral way and resolution, which set the delay too. The Bus Compressor's
+    // oversampling adds or removes its 31 frames of latency in the same way.
+    let delay_may_change = (matches!(&device.kind, DeviceKind::Builtin(id) if id == "eq")
         && (["Mode", "InUse", "Type"].iter().any(|field| param.ends_with(field))
-            || matches!(param, "spectralWay" | "spectralResolution"));
+            || matches!(param, "spectralWay" | "spectralResolution")))
+        || (matches!(&device.kind, DeviceKind::Builtin(id) if id == "bus-compressor") && param == "oversample");
     let applies_macro =
         matches!(&device.kind, DeviceKind::Group(_)).then(|| crate::macros::macro_number(param)).flatten();
     let live = !off && !delay_may_change && all_live;
@@ -4379,6 +4395,28 @@ pub(crate) fn send_macro_restores(session: &mut Session, edits: &[(u64, u32, f64
     session.macro_restored = kept;
 }
 
+/// Why a built-in parameter cannot be automated, if it cannot: passing state, or a parameter
+/// that decides the device's delay when the graph is built. The parameter's
+/// [`suhina_device_api::ParamInfo`] says whether it is automatable; this names the reason for
+/// the ones that are not.
+pub(crate) fn automation_refusal(id: &str, param: &str) -> Option<&'static str> {
+    let info = suhina_device_registry::info(id)?;
+    let parameter = info.params.iter().find(|p| p.id == param)?;
+    if parameter.automatable {
+        return None;
+    }
+    Some(match (id, param) {
+        ("eq", "audition" | "auditionLevel" | "auditionKind") => {
+            "the EQ's audition cannot be automated: device.audition sets it while a band is held"
+        }
+        ("eq", "spectralWay" | "spectralResolution") => {
+            "the EQ's spectral way and resolution set its delay and cannot be automated"
+        }
+        ("bus-compressor", "oversample") => "the Bus Compressor's oversampling sets its delay and cannot be automated",
+        _ => "this parameter cannot be automated",
+    })
+}
+
 /// Most points one automation lane holds.
 const MAX_POINTS: usize = 65_536;
 
@@ -4411,22 +4449,15 @@ pub(crate) fn set_automation(session: &mut Session, params: &Value) -> Result<Va
         DeviceKind::Builtin(id) => {
             let info =
                 suhina_device_registry::info(id).ok_or_else(|| format!("{id:?} is not a device this version knows"))?;
-            // The EQ's audition, its level and what it plays are passing state: they have no lane,
-            // as they have no stored value.
-            if id == "eq" && matches!(param, "audition" | "auditionLevel" | "auditionKind") {
-                return Err(
-                    "the EQ's audition cannot be automated: device.audition sets it while a band is held".into()
-                );
-            }
-            // Its spectral way and resolution set its delay, which the engine reads when it builds:
-            // a lane could not move them while the project plays.
-            if id == "eq" && matches!(param, "spectralWay" | "spectralResolution") {
-                return Err("the EQ's spectral way and resolution set its delay and cannot be automated".into());
-            }
             let spec = info
                 .param_index(param)
                 .and_then(|i| info.params.get(i))
                 .ok_or_else(|| format!("{} has no parameter {param:?}; device.list lists them", info.name))?;
+            if !numbers.is_empty()
+                && let Some(reason) = crate::devices::automation_refusal(id, param)
+            {
+                return Err(reason.into());
+            }
             (Some(spec), None)
         }
         DeviceKind::Sd => {
@@ -4599,7 +4630,7 @@ fn plugin_key(session: &Session, params: &Value) -> Result<u64, CommandError> {
 
 /// Adds an installed plug-in from the catalog to a track.
 pub(crate) fn add_plugin(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
-    add_plugin_with(session, params, None)
+    add_plugin_with(session, params, None, None)
 }
 
 /// Identify a plug-in-specific file. The chosen plug-in determines how it is loaded.
@@ -4631,6 +4662,13 @@ fn own_preset_state(
         .into());
     }
     Ok(None)
+}
+
+impl Session {
+    /// Resolve a preset against the same catalog as device.add without loading the plug-in.
+    pub fn plugin_preset_is_instrument(&self, path: &std::path::Path) -> Result<bool, CommandError> {
+        plugin_of_preset(self, path).map(|(plugin, _)| crate::is_instrument(&plugin))
+    }
 }
 
 pub(crate) type PluginPreset = (suhina_plugins::scan::PluginInfo, Option<suhina_plugins::SavedState>);
@@ -4690,8 +4728,9 @@ pub(crate) fn add_plugin_preset(
         map.insert("plugin".into(), json!(plugin.spec()));
     }
     let hand_over = state.is_none();
-    let mut out = add_plugin_with(session, &inner, state)?;
-    out["preset"] = json!(path.file_stem().map(|stem| stem.to_string_lossy().into_owned()));
+    let preset_name = path.file_stem().map(|stem| stem.to_string_lossy().into_owned());
+    let mut out = add_plugin_with(session, &inner, state, preset_name.as_deref())?;
+    out["preset"] = json!(preset_name);
     if hand_over {
         // The running plug-in is known by the device's id, which it has only now.
         session.project.assign_ids()?;
@@ -4705,11 +4744,14 @@ pub(crate) fn add_plugin_preset(
     Ok(out)
 }
 
-/// [`add_plugin`], with the state the new device starts on when a preset file gives one.
+/// [`add_plugin`], with the state the new device starts on when a preset file gives one and the
+/// preset's name, which the device shows in its header while `Device::plugin_name` keeps the
+/// plug-in's own name for finding it among the installed ones.
 fn add_plugin_with(
     session: &mut Session,
     params: &Value,
     state: Option<suhina_plugins::SavedState>,
+    preset: Option<&str>,
 ) -> Result<Value, CommandError> {
     let name = Args::new(params).raw_str("plugin").ok_or("plugin must be a plug-in name, id or file")?;
     let env = session.plugins.env().ok_or("no plug-in catalog is open; plugin.scan looks for installed ones")?;
@@ -4722,7 +4764,18 @@ fn add_plugin_with(
         return Err("ARA is disabled for this plug-in".into());
     }
     let instrument = crate::is_instrument(&plugin);
-    let mut device = Device { instrument, ..Device::new(plugin.name.clone(), crate::rack::device_kind(&plugin)) };
+    let shown_name = preset.map_or_else(|| plugin.name.clone(), |preset| preset_device_name(preset, &plugin.name));
+    let mut device = Device { instrument, ..Device::new(shown_name.clone(), crate::rack::device_kind(&plugin)) };
+    if preset.is_some() {
+        device.set_preset_of(&plugin.name);
+    }
+    if shown_name != plugin.name {
+        device.extensions.0.push(suhina_model::Extension {
+            format: "suhina".into(),
+            key: Device::PLUGIN_NAME.into(),
+            data: plugin.name.as_bytes().to_vec(),
+        });
+    }
     if let Some(state) = state {
         // As a project saves it: the plug-in starts with this state (`rack::saved_state`).
         device.state = Some(state.data.as_slice().into());
@@ -4736,7 +4789,7 @@ fn add_plugin_with(
     }
     if let Some(value) = crate::device_groups::insert_into_group(session, params, device.clone())? {
         return Ok(json!({
-            "device": value, "name": plugin.name, "vendor": plugin.vendor, "format": plugin.format(), "instrument": instrument,
+            "device": value, "name": shown_name, "vendor": plugin.vendor, "format": plugin.format(), "instrument": instrument,
         }));
     }
     if instrument {
@@ -4793,7 +4846,7 @@ fn add_plugin_with(
     channel.devices.insert(position, Device { clip_host, ..device });
     let result = json!({
         "device": position,
-        "name": plugin.name,
+        "name": shown_name,
         "vendor": plugin.vendor,
         "format": plugin.format(),
         "instrument": instrument,

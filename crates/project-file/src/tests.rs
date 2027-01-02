@@ -268,6 +268,7 @@ fn everything() -> Project {
                                 envelope: 40.0,
                                 grain: 120.0,
                                 scatter: 60.0,
+                                formants: 70.0,
                             },
                         },
                         ..clip(2, 4.0)
@@ -1238,6 +1239,16 @@ fn found_on_disk(from: PathBuf) -> impl Fn(&str, Option<&str>) -> Option<PathBuf
 }
 
 #[test]
+fn saving_to_a_bare_filename_keeps_media_relative_to_the_current_directory() {
+    let mut project = everything();
+    let to = Path::new("Song.suhina").parent().unwrap();
+    let file = std::env::current_dir().unwrap().join("Samples/loop.wav");
+    rebase_audio(&mut project, Path::new("."), to, &|_, _| Some(file.clone()));
+    let LaneData::Audio(region) = &project.contents[1].lanes[0].data else { panic!("missing audio fixture") };
+    assert_eq!(region.file, "Samples/loop.wav");
+}
+
+#[test]
 fn audio_paths_follow_a_project_saved_elsewhere() {
     let base = std::env::temp_dir().join(format!("suhina-project-file-rebase-{}", std::process::id()));
     let samples = base.join("old").join("Samples");
@@ -1840,6 +1851,25 @@ fn a_kit_preset_strips_sidechain_keys_and_refuses_instruments_in_returns() {
     assert!(from_json(&to_json(&project)).is_err());
 }
 
+/// A stored graph's role counts on a return whatever else its text holds: a key no reader knows
+/// does not let an instrument through.
+#[test]
+fn a_kit_return_reads_the_role_of_a_graph_with_an_unknown_key() {
+    use suhina_device_sdk::{Connection, DeviceGraph, DeviceRole, Node, NodeKind};
+    let mut effect = DeviceGraph::new("org.test.through", "Through", DeviceRole::Effect);
+    effect.nodes = vec![Node::audio_input("in"), Node::audio_output("out")];
+    effect.connections = vec![Connection::new("in", "out")];
+    let mut instrument = DeviceGraph::new("org.test.gate", "Gate", DeviceRole::Instrument);
+    instrument.nodes = vec![Node::new("gate", NodeKind::MidiGate), Node::audio_output("out")];
+    instrument.connections = vec![Connection::new("gate", "out")];
+    for (graph, accepted) in [(effect, true), (instrument, false)] {
+        let mut device = Device::new(&graph.name, DeviceKind::Sd);
+        let text = graph.to_sd().unwrap().replacen('{', r#"{"smoothing":1e400,"#, 1);
+        device.state = Some(text.into_bytes().into());
+        assert_eq!(return_device_is_effect(&device), accepted, "{}", graph.name);
+    }
+}
+
 #[test]
 fn a_kit_return_accepts_an_effect_plugin_and_refuses_an_instrument_plugin() {
     let pads: Vec<Branch> =
@@ -1967,6 +1997,8 @@ fn every_feature() -> Project {
     // Version 26: a built-in device's controller-dial parameter map extension.
     project.channels[0].devices[0].set_parameter_map(&["volume".into(), "filter_freq".into()]).unwrap();
     project.channels[0].devices[0].save_parameter_map_config("Live", &["filter_freq".into(), "volume".into()]).unwrap();
+    // Version 36: the name a device had before a preset named it.
+    project.channels[0].devices[0].set_preset_of("FM Synth");
     // Version 11: a clip's own swing (#1221).
     project.arrangement.lanes[0].clips[0].swing = ClipSwing { amount: 0.6, own: true };
     // Version 13: a note's velocity range (#1282).
@@ -2030,7 +2062,7 @@ fn every_feature() -> Project {
     // Version 34: the selected VST2 build.
     let DeviceKind::Vst2 { inputs, .. } = &mut project.channels[1].devices[4].kind else { panic!() };
     *inputs = Some(Vst2Inputs::Mono);
-    // Version 35: a bus, and tracks in the order they are in.
+    // Version 37: a bus, and tracks in the order they are in.
     let bus = TrackId(project.tracks.iter().map(|t| t.id.0).max().unwrap_or(0) + 1);
     let channel = ChannelId(project.channels.iter().map(|c| c.id.0).max().unwrap_or(0) + 1);
     project.channels.push(Channel { role: ChannelRole::Submix, ..Channel::new(channel, "Bus") });
@@ -2044,7 +2076,7 @@ fn every_feature() -> Project {
 }
 
 /// `project`, an [`every_feature`], as a file without buses holds it: they came with version
-/// 35 (docs/spec/buses.md), and with them the order of the tracks, which older files hold as
+/// 37 (docs/spec/buses.md), and with them the order of the tracks, which older files hold as
 /// they were made.
 fn without_buses(project: &mut Project) {
     let bus = project.tracks.iter().find(|t| t.bus).and_then(|t| t.channel);
@@ -2059,7 +2091,7 @@ fn without_buses(project: &mut Project) {
 fn a_damaged_bus_refuses_the_file() {
     let read = |bus: &str, more_tracks: &str, more: &str| {
         from_json(&format!(
-            r#"{{ "format": "suhina", "version": 35, "project": {{
+            r#"{{ "format": "suhina", "version": 37, "project": {{
                 "channels": [ {{ "id": 1, "role": "submix" }}, {{ "id": 2, "role": "regular" }}, {{ "id": 3, "role": "submix" }} ],
                 "tracks": [ {{ "id": 1, "name": "Bus", "bus": true{bus} }}, {{ "id": 3, "name": "Group", "channel": 3 }}{more_tracks} ]{more} }} }}"#
         ))
@@ -2085,8 +2117,8 @@ fn a_damaged_bus_refuses_the_file() {
     assert!(read(r#", "channel": 1, "bus": 1"#, "", "").is_err(), "bus is true or false");
 }
 
-/// The test builds of buses called their files version 32 and then 33, as two versions without
-/// buses are called: one that holds a bus is read as it was written, and one without as every older file is.
+/// The test builds of buses called their files version 32, 33 and then 35, as three versions
+/// without buses are called: one that holds a bus is read as it was written, and one without as every older file is.
 #[test]
 fn a_test_builds_file_with_a_bus_keeps_its_order_and_its_sends() {
     let read = |version: u64, bus: &str| {
@@ -2101,7 +2133,7 @@ fn a_test_builds_file_with_a_bus_keeps_its_order_and_its_sends() {
         let order: Vec<u32> = project.tracks.iter().map(|t| t.id.0).collect();
         (order, project.channels[2].sends.len())
     };
-    for version in [32, 33] {
+    for version in [32, 33, 35] {
         assert_eq!(read(version, r#", "bus": true"#), (vec![1, 2, 3], 1), "version {version}");
         assert_eq!(read(version, ""), (vec![2, 3, 1], 0), "version {version}");
     }
@@ -2315,6 +2347,22 @@ fn a_file_of_every_version_reads() {
                     *inputs = None;
                 }
             }
+        }
+        if version < 35 {
+            for clip in expected.arrangement.takes.iter_mut().flat_map(|t| &mut t.clips) {
+                clip.audio.warp.formants = 0.0;
+            }
+            for clip in expected.arrangement.lanes.iter_mut().flat_map(|l| &mut l.clips) {
+                clip.audio.warp.formants = 0.0;
+            }
+            for clip in expected.launcher.columns.iter_mut().flat_map(|c| &mut c.slots).filter_map(|s| s.clip.as_mut())
+            {
+                clip.audio.warp.formants = 0.0;
+            }
+        }
+        if version < 36 {
+            // The preset-origin marker came with version 36 (docs/spec/suhina-format.md).
+            expected.channels[0].devices[0].clear_preset_of();
         }
         // Devices get their ids in document order when a file before version 6 is read.
         assert_eq!(from_json(&text).map(renumbered), Ok(renumbered(expected)), "version {version}");
@@ -2563,7 +2611,11 @@ fn an_older_files_region_audio_moves_to_each_clip_that_plays_it() {
         assert_eq!((clip.audio.stretch, clip.audio.warp_markers.len()), (StretchMode::Tonal, 2));
         assert_eq!(clip.audio.tempo(), Some(120.0));
     }
-    assert_eq!(clips[2].audio, ClipAudio::default());
+    assert_eq!(
+        clips[2].audio,
+        ClipAudio { warp: WarpSettings { formants: 0.0, ..WarpSettings::default() }, ..ClipAudio::default() },
+        "a file before version 35 has no Formants setting: its clips read 0 %"
+    );
     // Written again, the state is the clips' and the regions keep only the source.
     let written = to_json(&project);
     let again = from_json(&written).expect("it reads back");
@@ -2819,12 +2871,41 @@ fn warp_settings_are_written_when_changed_and_checked_when_read() {
         json!({ "envelope": 101.0 }),
         json!({ "grain": 5.0 }),
         json!({ "scatter": -1.0 }),
+        json!({ "formants": 101.0 }),
         json!({ "grain": "long" }),
         json!("loud"),
     ] {
         assert!(read_with(bad.clone()).is_err(), "{bad}");
     }
     assert!(read_with(Value::Null).is_ok(), "null is no settings");
+}
+
+/// High quality's Formants value is written with the other warp settings and reads back. A file
+/// before version 35 reads it as 0 %, where the formants move with the pitch as they did then.
+#[test]
+fn formants_round_trip_and_files_before_35_read_them_at_zero() {
+    let mut project = everything();
+    for lane in &mut project.arrangement.lanes {
+        for clip in &mut lane.clips {
+            clip.audio.warp.formants = 37.0;
+        }
+    }
+    for slot in project.launcher.columns.iter_mut().flat_map(|c| &mut c.slots) {
+        if let Some(clip) = &mut slot.clip {
+            clip.audio.warp.formants = 37.0;
+        }
+    }
+    let written = to_json(&project);
+    assert!(written.contains("\"formants\": 37.0"), "{written}");
+    assert!(from_json(&written).unwrap().all_clips().all(|clip| clip.audio.warp.formants == 37.0));
+    let old = written.replacen(&format!("\"version\": {VERSION}"), "\"version\": 34", 1);
+    assert!(old.contains("\"version\": 34"));
+    assert!(from_json(&old).unwrap().all_clips().all(|clip| clip.audio.warp.formants == 0.0));
+    // A test build of buses called its files version 35 before it had Formants: its bus tells it apart.
+    let with_bus = to_json(&every_feature());
+    let test_build = with_bus.replacen(&format!("\"version\": {VERSION}"), "\"version\": 35", 1);
+    assert!(from_json(&test_build).unwrap().all_clips().all(|clip| clip.audio.warp.formants == 0.0));
+    assert!(from_json(&with_bus).unwrap().all_clips().any(|clip| clip.audio.warp.formants != 0.0));
 }
 
 /// Settings out of their ranges (a project built in code) are written as the engine plays them,
@@ -2974,7 +3055,15 @@ fn a_project_without_curves_writes_what_version_24_wrote() {
             *inputs = None;
         }
     }
+    // Formants came with version 35; at its default (100 %) it is left out.
+    for clip in project.arrangement.lanes.iter_mut().flat_map(|l| &mut l.clips) {
+        clip.audio.warp.formants = WarpSettings::default().formants;
+    }
+    for clip in project.launcher.columns.iter_mut().flat_map(|c| &mut c.slots).filter_map(|s| s.clip.as_mut()) {
+        clip.audio.warp.formants = WarpSettings::default().formants;
+    }
     project.channels[0].devices[0].clear_parameter_map();
+    project.channels[0].devices[0].clear_preset_of();
     let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 24", 1);
     let v24 = std::fs::read_to_string(version_file(24)).unwrap().replace("\r\n", "\n");
     assert!(written == v24, "a project without curves writes something else than version 24 did");
@@ -3137,6 +3226,30 @@ fn a_device_lanes_fingerprint_survives_a_round_trip() {
     });
     let back = from_json(&to_json(&project)).unwrap();
     assert_eq!(back.channels[0].devices[0].automation[0].fingerprint(), lane.fingerprint());
+}
+
+#[test]
+fn faust_paths_round_trip_beside_a_bare_project_filename() {
+    let folder = Path::new("Song.suhina").parent().unwrap();
+    let source = std::env::current_dir().unwrap().join("Devices/gain.dsp");
+    let mut project = Project {
+        channels: vec![Channel {
+            devices: vec![
+                Device::new("Gain", DeviceKind::Faust { path: source.display().to_string() }),
+                Device::new("Outside", DeviceKind::Faust { path: "../hidden.dsp".into() }),
+            ],
+            ..Channel::new(ChannelId(1), "C")
+        }],
+        ..Project::default()
+    };
+    rebase_faust(&mut project, folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(path, "Devices/gain.dsp");
+    resolve_faust(&mut project, folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(Path::new(path), source);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[1].kind else { panic!() };
+    assert_eq!(path, "../hidden.dsp");
 }
 
 #[test]

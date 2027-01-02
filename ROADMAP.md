@@ -36,8 +36,7 @@ The gaps that matter most, in the order [ADR 0016](docs/decisions/0016-scope.md)
    the cue output works.
 5. **Arrangement editing:** the loop brace ([#98](https://github.com/suhina-daw/suhina-daw/issues/98)),
    locators ([#99](https://github.com/suhina-daw/suhina-daw/issues/99)).
-6. **EQ and filter**, then bus compressor and a modulation delay (see the devices below; the delay
-   and reverb are done).
+6. **EQ and filter**, then a modulation delay (the bus compressor, delay and reverb are done).
 
 Finishing what is in flight (M3's commands, M6's automation and editors, M7, M8's installers and
 detail area) goes alongside this list, not after it.
@@ -66,8 +65,8 @@ its copyright notices kept and credited in [`ATTRIBUTION.md`](ATTRIBUTION.md).
   most used ones. Which stored device lands in which Suhina device, and how each mapping is learnt
   and tested: [`docs/spec/device-import.md`](docs/spec/device-import.md). The sampler and drum kit
   as import targets: [#101](https://github.com/suhina-daw/suhina-daw/issues/101).
-- **Order:** EQ and filter first, then bus compressor and the modulation delay (the delay and
-  reverb are done, and multiband dynamics); saturation and the sampler later
+- **Order:** EQ and filter first, then the modulation delay (the bus compressor, delay, reverb
+  and multiband dynamics are done); saturation and the sampler later
   ([ADR 0016](docs/decisions/0016-scope.md)).
 
 ### The devices
@@ -84,7 +83,7 @@ exists in `devices/`, passes its tests and runs in track chains.
 | vinyl distortion | own, oversampled | done |
 | overdrive | own, oversampled | done |
 | compressor: stereo-linked, soft knee, side-chain high-pass, dry/wet | own | done |
-| bus compressor | own, Airwindows (MIT) for reference | planned |
+| bus compressor: stereo-linked, stepped Ratio/Attack/Release with Auto, Range, soft clip, Dry/Wet, side-chain key and EQ, 2× oversampling ([spec](docs/spec/bus-compressor.md)) | own | done |
 | limiter: brickwall, 1.5 ms lookahead | own | done |
 | NAM Amp Modeler: a `.nam` capture through the pure-Rust `nam-rs` inference (MIT), with trims, its own EQ, HQ for the A2 width dial, a trim delay | nam-rs (MIT) | done |
 | NAM Cab Loader: a `.wav` impulse response through uniform-partitioned FFT convolution, with a phase invert, a high pass, tone cuts, a trim delay and a volume | fft-convolver (MIT) under `dsp` | done |
@@ -95,12 +94,14 @@ exists in `devices/`, passes its tests and runs in track chains.
 | reverb: algorithmic, early reflections, damped feedback delay network, chorus, freeze | own | done |
 | convolution reverb | own convolution | planned |
 | saturator: eight curves, Color filters and their inverse, post clip, waveshaper, dry/wet | own, oversampled | done |
+| Drum Enhancer: input trim, fixed compressor, three Drive types with fixed tone curve and Hard's bass lift, Crunch, Damp, transient shaper, Boom resonator with Decay and Audition, dry/wet and output; imported from Live Sets ([spec](docs/spec/drum-enhancer.md)) | own, no oversampling | done |
 | multi-stage saturation | own, oversampled | planned |
 | EQ: up to 24 bands of eight types (cuts of 6 to 96 dB/octave, tilt shelf and flat tilt among them), each placed Stereo, Left, Right, Mid or Side and Static, Dynamic or Spectral, Scale, Adaptive Q | own (`dsp` state-variable filters) | done, with Dynamic and Spectral bands (three ways of making the cuts), Audition, draw mode, typed values, the band column, the response display, its analyser (input, output and another EQ's spectrum), a band list, an expanded strip and eight stock presets |
 | filter | own (`dsp` filters) | planned |
 | FM synth: six operators, 43 algorithms, waveforms and drawn partials, DX7 and time envelopes, filter and shaper, two LFOs, modulation matrix, spread, randomizer ([spec](docs/spec/fm-synth.md)) | MSFA (Apache-2.0) via Dexed, own parts around it | done; import from Live Sets planned |
 | wavetable synth | Vital (GPL-3.0), under its own name | planned |
 | Subtractive: two band-limited oscillators and a sub oscillator with waveform-specific Shape and noise, switchable low-pass, 24 dB low-pass, high-pass, band-pass and notch filters with a response graph and gain-staged saturation, two envelopes with a cycling Envelope 2, two nine-shape LFOs, local modulation slots and a three-row matrix, Poly/Mono/Stereo/Unison voice modes, Variation and per-note expression ([spec](docs/spec/subtractive.md)) | own | done |
+| Drum Synth: a one-shot synthesized drum voice with Kick, Snare, Hi-hat, Clap, Tom and Cymbal voices, per-voice settings, a shared Volume, a Hi-hat choke group across drum kit pads and group branches, and a compact panel with the envelope as a curve ([spec](docs/spec/drum-synth.md)) | own | done; import from Live Sets planned |
 | sampler | own | single-source Simple/Grain instrument, SDK panel, source loading and recording, tempo-synchronised sample Warp with six selectable modes and automatically initialized, editable source BPM |
 | drum kit: 128 pads in eight banks, each a device chain with its own note, velocity range and choke group, shown as a scrollable pad grid ([spec](docs/spec/drum-kit.md)) | own, on device groups | done |
 | Violin: a bowed-string instrument powered by the vendored Spectral FFT engine, always-on simple four-voice polyphony, with 15 parameters (Sounding Point, Bow Noise, Vibrato Depth, Bow Lift / Decay, Mute, Pizzicato, Articulation, Harmonic, Expression CC, Pan, Volume, Mic Blend, Room, Finish, Room / Finish), optional room/finish stage, expressive MIDI and compact/expanded SDK panels ([spec](docs/spec/violin.md)) | own (spectral engine vendored from Viola Ex Machina, LGPL-2.1-or-later) | done |
@@ -457,6 +458,10 @@ refused or suspended, never by losing its edits.
 - **Viola:** a bowed viola powered by the vendored Spectral FFT engine: C3/G3/D4/A4 strings, always-on simple four-voice polyphony, the shared 15 Spectral parameters, compact and expanded panels ([spec](https://github.com/suhina-daw/suhina-daw/blob/next/docs/spec/viola.md)).
 - **Violin:** a bowed violin powered by the vendored Spectral FFT engine: always-on simple four-voice polyphony, Sounding Point, Bow Noise, Vibrato Depth, Bow Lift / Decay, Mute, Pizzicato, Articulation, Harmonic, Expression CC, Pan, Volume, Mic Blend, Room, Finish and Room / Finish ([spec](https://github.com/suhina-daw/suhina-daw/blob/next/docs/spec/violin.md)).
 
+- A device added from a preset, stock preset or plug-in preset file shows the preset's name in
+  its header instead of the device's own name, and hovering the title says "Preset of <device>";
+  a device added without a preset keeps its own name.
+
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and
   macOS for every change; macOS does not block merging yet.
@@ -607,7 +612,10 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   sends; the panel keeps every device's height, and each pad has a play button that sounds it
   without picking it. A pad
   can audition a replacement sample before accepting it as one undo step, and empty pads are
-  skipped by the audio engine. A kit saves as a preset from its panel and comes back from the
+  skipped by the audio engine. On a drum kit track the piano roll shows only populated pads,
+  named by their sounds and tied to their trigger keys, and a sample dragged over a pad outlines
+  the pad it will fill before release. An open Sampler's waveform shows its own read head for
+  both pad audition and clip playback. A kit saves as a preset from its panel and comes back from the
   browser under **Instruments › Drum Kit**, samples, returns, sends and outgoing notes all; the
   row is also in search and quick-add, and a drop on empty track space makes a MIDI track with the
   default kit. Optional MIDI pad-controller bank sync and live MIDI pad follow are off by default
@@ -637,6 +645,17 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
 - The experimental **Instrument** can adopt bounded modal profiles as a single undoable edit.
   Stored resonances become its playable sound, shaped by the same Model controls, and survive
   project save/reopen without refitting. The original model revision keeps its existing sound.
+
+- Drum Enhancer: an all-in-one drum bus effect with input Trim, fixed Comp, Soft, Medium and Hard Drive, Crunch, Damp, Transients, Boom with Decay and Audition, Dry/Wet and Output, its own theme-colored panel, and a matching device from a Live Set imports into it ([spec](docs/spec/drum-enhancer.md)).
+
+- Drum Synth: a one-shot synthesized drum voice with Kick, Snare, Hi-hat, Clap, Tom and Cymbal voices, each with its own tuning, decay and tone controls, a shared Volume, a Hi-hat choke group that cuts other hi-hats on a drum kit's pads or a group's branches, and a compact panel with the selected voice's dials and its decay envelope as a curve ([spec](docs/spec/drum-synth.md)).
+
+- Bus compressor: a stereo-linked bus compressor with stepped Ratio, Attack and Release (Auto
+  as a fast and a slow release follower), Range, Makeup, soft clip, Dry/Wet, a side-chain key
+  with Gain, equal-power Dry/Wet, Listen and six-type EQ, and 2× oversampling; its compact face
+  and expanded strip follow the theme; the matching device in a Live Set comes in with its settings
+  (the external side-chain routing is not imported and gives a warning)
+  ([spec](docs/spec/bus-compressor.md)).
 
 ### M3 Commands and agents (in progress)
 - Every edit is a command with an id, typed parameters and one undo step; failed or invalid edits
@@ -808,9 +827,9 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   against unstretched ones.
 - Arrangement clips are stretched 0.5 s ahead on a worker thread; the audio thread only copies
   their frames (3 % of one core on the same set, 99 % of blocks within 1.3 ms of their 10.7 ms).
-- Later, not needed for M5: launched clips stretched ahead too; formant shifting for transposed
-  vocals. Warp modes other than re-pitch share one stretcher today; separate algorithms per mode,
-  and Rubber Band for a high-quality mode if a listening test shows it is worth it.
+- Each warp mode has its own sound. In High quality, the clip's
+  [Formants](docs/spec/clip-panel.md#warp-mode-settings) control sets how much of a voice's
+  vowel character to keep when changing its pitch.
 
 - Reverse an audio clip from its menu in the Arrangement or the clip panel's Reverse switch, and
   again to play it forwards.
@@ -1646,4 +1665,7 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   Hz so notes far from the sample's key do not sound like a smaller instrument. The fit report
   names the vibrato, noise and release it found. It reproduces measured statistics of one
   recording, not a physical bowing or breath model.
+
+- **Instrument** shows every choice in its Body and Modes per voice menus in both dark and
+  light themes, even before you move the pointer over a row.
 

@@ -6,6 +6,46 @@
 use super::*;
 
 #[test]
+fn track_pan_steps_in_whole_displayed_units_in_both_views() {
+    let mut app = App::new();
+    app.set_browser_open(false);
+    app.set_session(Session::new(drums_alone()), &[]);
+    let mut h = window(app);
+    let pan = |h: &Harness<'static, App>| h.state().session().unwrap().project().channels[0].pan;
+    for arrangement in [false, true] {
+        if arrangement {
+            h.get_by_label("Arrangement view").click();
+            h.run();
+        }
+        h.get_by_label("Drums pan").click();
+        h.run();
+        for (key, fine, want) in [
+            (Key::ArrowUp, false, 0.1),
+            (Key::ArrowLeft, true, 0.08),
+            (Key::ArrowRight, true, 0.1),
+            (Key::ArrowDown, false, 0.),
+        ] {
+            h.key_press_modifiers(if fine { Modifiers::SHIFT } else { Modifiers::NONE }, key);
+            h.run();
+            assert_eq!(pan(&h), want, "Arrangement {arrangement}, {key:?}, Shift {fine}");
+        }
+    }
+    let (settings, warnings) = suhina_ui::settings::Settings::from_text("arrow_whole = 3\narrow_whole_shift = 2");
+    assert!(warnings.is_empty());
+    let ctx = h.ctx.clone();
+    h.state_mut().set_settings(&ctx, settings);
+    h.run();
+    h.get_by_label("Drums pan").click();
+    h.run();
+    h.key_press(Key::ArrowLeft);
+    h.run();
+    assert_eq!(pan(&h), -0.06);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+    h.run();
+    assert_eq!(pan(&h), -0.02);
+}
+
+#[test]
 fn return_tracks_have_a_mixer_but_no_slots() {
     let harness = view();
     assert!(harness.query_by_label("Turn A Reverb off").is_some());

@@ -187,6 +187,13 @@ impl App {
         if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false)))) {
             self.arrangement.lose_focus();
         }
+        // A browser drag owns Escape before any focused field or the map do: cancelling the drag
+        // never clears the search text or closes the map instead.
+        if (self.browser.drag.is_some() || self.map_window.drag.is_some())
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.clear_browser_drag(ui);
+        }
         let drag_owns_escape = self.drag_owns_escape();
         if self.arrangement.gesture_under_way() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.arrangement.cancel_gesture();

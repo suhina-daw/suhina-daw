@@ -408,7 +408,6 @@ fn files_from_the_system_outline_the_target_they_hover_and_change_nothing_until_
     let before = harness.state().session().map(|s| s.project().clone());
     let at = harness.get_by_label("Stop Keys (scene 1)").rect().center();
     harness.hover_at(at);
-    harness.run();
     let file = egui::HoveredFile { path: Some(PathBuf::from("/x/Groove.mid")), ..Default::default() };
     harness.input_mut().hovered_files.push(file);
     harness.step();
@@ -486,6 +485,477 @@ fn a_drag_from_the_map_window_lands_where_the_pointer_is_on_the_main_window() {
     assert_eq!(drag_pointer_in(&app, main, None, Some((2020, 400))), Some(Pos2::new(100.0, 300.0)));
 }
 
+#[derive(Debug)]
+struct TestFile(PathBuf);
+impl egui::DroppedFile for TestFile {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        Ok(Vec::new())
+    }
+}
+
+fn drop_window(view: View) -> egui_kittest::Harness<'static, App> {
+    let mut project = suhina_session::blank_project();
+    project.tracks[0].name = "First".into();
+    project.tracks[1].name = "Second".into();
+    let mut app = App::new();
+    app.set_session(Session::new(project), &[]);
+    app.shown = view;
+    app.view.selected = Some(TrackId(2));
+    app.arrangement.selected_tracks = vec![TrackId(2)];
+    let mut h = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    h.run();
+    h
+}
+
+fn drop_sample() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/metronome/tick.wav")
+}
+
+#[test]
+fn a_pointer_from_before_the_system_drag_does_not_target_a_slot() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = drop_window(View::Session);
+    h.hover_at(h.get_by_label("Stop First (scene 1)").rect().center());
+    h.run();
+    let path = drop_sample();
+    h.input_mut().hovered_files.push(egui::HoveredFile { path: Some(path.clone()), ..Default::default() });
+    h.step();
+    assert!(h.state().view.drop.is_none() && h.state().arrangement.drop.is_none());
+    assert_eq!(h.state().system_hint.as_deref(), Some("Drop as with Enter: Second in scene 1"));
+    h.input_mut().hovered_files.clear();
+    h.input_mut().dropped_files.push(std::sync::Arc::new(TestFile(path)));
+    h.step();
+    h.state_mut().finish_drop();
+    assert!(h.state().system_hint.is_none());
+    let columns = &h.state().session().unwrap().project().launcher.columns;
+    assert!(columns[0].slots[0].clip.is_none());
+    assert!(columns[1].slots[0].clip.is_some(), "{:?}", h.state().status());
+}
+
+#[test]
+fn a_move_only_on_the_drop_frame_does_not_override_the_fallback_hint() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = drop_window(View::Session);
+    let at = h.get_by_label("Stop First (scene 1)").rect().center();
+    let path = drop_sample();
+    h.input_mut().hovered_files.push(egui::HoveredFile { path: Some(path.clone()), ..Default::default() });
+    h.step();
+    assert_eq!(h.state().system_hint.as_deref(), Some("Drop as with Enter: Second in scene 1"));
+    h.input_mut().hovered_files.clear();
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    h.input_mut().dropped_files.push(std::sync::Arc::new(TestFile(path)));
+    h.step();
+    h.state_mut().finish_drop();
+    let p = h.state().session().unwrap().project();
+    assert!(p.launcher.columns[0].slots[0].clip.is_none());
+    assert!(p.launcher.columns[1].slots[0].clip.is_some());
+}
+
+#[test]
+fn an_explicit_system_release_still_wins_over_the_fallback_hint() {
+    let mut app = App::new();
+    app.system_hint = Some("Drop as with Enter: Second in scene 1".into());
+    let mut input = egui::RawInput::default();
+    let at = Pos2::new(54.0, 123.0);
+    input.dropped_files.push(std::sync::Arc::new(TestFile(drop_sample())));
+    input.events.push(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    });
+    input.events.push(egui::Event::PointerMoved(Pos2::ZERO));
+    egui::Context::default()
+        .run_ui(input, |ui| {
+            assert_eq!(app.drag_pointer_with(ui.ctx(), None), Some(at));
+        })
+        .textures_delta
+        .clear();
+}
+
+#[test]
+fn the_stems_fallback_hint_matches_the_new_group() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/tests/data/tones-aac.stem.mp4");
+    let items = vec![drop::system_file(&path).unwrap()];
+    let mut h = drop_window(View::Arrangement);
+    let app = h.state_mut();
+    app.run(&Action::new("clip.create", json!({"track": 2, "scene": 0})));
+    let target = DropTarget::Lane { track: TrackId(2), beat: 4.0 };
+    assert!(app.refused_drop(&items, &target).is_none());
+    assert!(app.carried_files(&items).is_empty());
+    assert_eq!(app.plan_drop(&items, target.clone(), false).unwrap().label, "Add a group after Second");
+    let mixed = [items[0].clone(), drop::system_file(&drop_sample()).unwrap()];
+    assert!(app.refused_drop(&mixed, &target).is_some());
+    assert_eq!(app.carried_files(&mixed).len(), 1);
+    assert_eq!(
+        app.fallback_hint(&items).unwrap(),
+        "Drop as with Enter: a new group after Second at the play start marker"
+    );
+    app.add_to_selected(items);
+    app.finish_drop();
+    let p = app.session().unwrap().project();
+    let group = &p.tracks[2];
+    assert_eq!(group.name, "tones-aac");
+    assert_eq!(p.tracks.iter().filter(|t| t.parent == Some(group.id)).count(), 5);
+}
+
+#[test]
+fn fallback_hints_match_group_return_and_stems_routing() {
+    for view in [View::Session, View::Arrangement] {
+        let mut session = Session::new(suhina_session::blank_project());
+        let group = session.execute("track.group", &json!({"tracks": [1, 2], "name": "Drums"})).unwrap();
+        let group = TrackId(group["track"].as_u64().unwrap() as u32);
+        let ret = session.execute("return.add", &json!({"name":"Room"})).unwrap();
+        let ret = TrackId(ret["track"].as_u64().unwrap() as u32);
+        let mut app = App::new();
+        app.set_session(session, &[]);
+        app.shown = view;
+        let select = |app: &mut App, id| {
+            app.view.selected = Some(id);
+            app.arrangement.selected_tracks = vec![id];
+        };
+        let items = vec![drop::system_file(&drop_sample()).unwrap()];
+        let stems = [drop::system_file(Path::new("beats.stem.mp4")).unwrap()];
+        select(&mut app, TrackId(3));
+        assert!(app.fallback_hint(&stems).unwrap().contains("a new group after "));
+        select(&mut app, group);
+        assert!(app.fallback_hint(&stems).unwrap().contains("a new group in Drums"));
+        let project = app.session().unwrap().project();
+        let before = project.tracks.len();
+        let scene = project.launcher.scenes.len();
+        let when = match view {
+            View::Session => format!("in scene {}", scene + 1),
+            View::Arrangement => "at the play start marker".into(),
+        };
+        assert_eq!(
+            app.fallback_hint(&items).unwrap(),
+            format!("Drop as with Enter: new tracks after the regular tracks {when}")
+        );
+        app.add_to_selected(items.clone());
+        app.finish_drop();
+        let p = app.session().unwrap().project();
+        assert_eq!(p.tracks.len(), before + 1);
+        let added = p.tracks.iter().find(|t| t.id.0 > ret.0).unwrap();
+        assert!(added.content.audio && added.parent.is_none());
+        assert_eq!(p.tracks.iter().filter(|t| t.parent == Some(group)).count(), 2);
+        match view {
+            View::Session => {
+                assert!(p.launcher.columns.iter().find(|c| c.track == added.id).unwrap().slots[scene].clip.is_some())
+            }
+            View::Arrangement => {
+                assert!(p.arrangement.lanes.iter().any(|l| l.track == Some(added.id) && !l.clips.is_empty()))
+            }
+        }
+        let before = p.clone();
+        select(&mut app, ret);
+        assert_eq!(app.fallback_hint(&items).unwrap(), "Room cannot hold clips. Select an audio or MIDI track.");
+        app.add_to_selected(items);
+        app.finish_drop();
+        assert_eq!(app.session().unwrap().project(), &before);
+        assert!(matches!(app.status(), Status::Error(s) if s.contains("holds no clips")));
+    }
+}
+
+#[test]
+fn the_fallback_hint_includes_the_new_track_after_an_occupied_midi_track() {
+    for view in [View::Session, View::Arrangement] {
+        let mut h = drop_window(view);
+        let app = h.state_mut();
+        app.run(&Action::new("clip.create", json!({"track": 2, "scene": 0})));
+        let items = vec![drop::system_file(&drop_sample()).unwrap()];
+        let place = match view {
+            View::Session => "in scene 2",
+            View::Arrangement => "at the play start marker",
+        };
+        assert_eq!(
+            app.fallback_hint(&items).unwrap(),
+            format!("Drop as with Enter: a new audio track after Second {place}")
+        );
+        app.add_to_selected(items);
+        app.finish_drop();
+        let p = app.session().unwrap().project();
+        let track = p.tracks[2].id;
+        assert!(p.tracks[2].content.audio && !p.tracks[1].content.audio);
+        match view {
+            View::Session => {
+                assert!(p.launcher.columns.iter().find(|c| c.track == track).unwrap().slots[1].clip.is_some())
+            }
+            View::Arrangement => {
+                assert!(p.arrangement.lanes.iter().any(|l| l.track == Some(track) && !l.clips.is_empty()))
+            }
+        }
+    }
+}
+
+#[test]
+fn a_completed_decode_is_collected_before_an_add_from_the_sample_map() {
+    let mut h = drop_window(View::Session);
+    h.state_mut().set_browser_open(true);
+    h.run();
+    let app = h.state_mut();
+    let (send, decoded) = std::sync::mpsc::channel();
+    app.pending_drop = Some(PendingDrop {
+        retry: None,
+        project: app.projects.active(),
+        commands: vec![("marker.add", json!({"beat": 4.0, "name": "First"}))],
+        guards: vec![],
+        quick_add: None,
+        decoded,
+    });
+    send.send(Vec::new()).unwrap();
+    app.sample_map.add.push(drop::system_file(&drop_sample()).unwrap());
+    h.step();
+    h.state_mut().finish_drop();
+    let p = h.state().session().unwrap().project();
+    assert_eq!(p.arrangement.markers[0].name, "First");
+    assert_eq!(p.all_clips().count(), 1);
+}
+
+#[test]
+fn a_sample_on_a_header_uses_that_track_in_either_view() {
+    use egui_kittest::kittest::Queryable;
+    for view in [View::Arrangement, View::Session] {
+        for system in [true, false] {
+            let mut h = drop_window(view);
+            let at = h.get_by_label("Track First").rect().center();
+            let path = drop_sample();
+            let items = vec![drop::system_file(&path).unwrap()];
+            if system {
+                h.input_mut().hovered_files.push(egui::HoveredFile { path: Some(path.clone()), ..Default::default() });
+            } else {
+                h.drag_at(at);
+                h.step();
+                h.state_mut().browser.drag = Some(items.clone());
+            }
+            h.hover_at(at);
+            h.step();
+            let probe = match view {
+                View::Arrangement => h.state().arrangement.drop.as_ref(),
+                View::Session => h.state().view.drop.as_ref(),
+            }
+            .unwrap();
+            assert!(probe.area.is_some_and(|r| r.contains(at)));
+            let device = drop::system_file(Path::new("effect.dsp")).unwrap();
+            assert_eq!(h.state().drop_target(&[device], Some(at)), Some(DropTarget::Track(TrackId(1))));
+            let target = h.state().drop_target(&items, Some(at)).unwrap();
+            let plan = h.state().plan_drop(&items, target, false).unwrap();
+            assert_eq!(plan.commands[0].0, "clip.addFiles");
+            assert!(plan.label.contains("First"), "{}", plan.label);
+            if system {
+                h.input_mut().hovered_files.clear();
+                h.input_mut().dropped_files.push(std::sync::Arc::new(TestFile(path)));
+            } else {
+                h.drop_at(at);
+            }
+            h.step();
+            h.state_mut().finish_drop();
+            let p = h.state().session().unwrap().project();
+            assert!(p.tracks[0].content.audio && !p.tracks[1].content.audio, "{:?}", h.state().status());
+            match view {
+                View::Session => assert!(p.launcher.columns[0].slots[0].clip.is_some()),
+                View::Arrangement => assert_eq!(p.arrangement.lanes[0].clips[0].start, 0.0),
+            }
+            assert_eq!(p.all_clips().count(), 1);
+            h.state_mut().run(&Action::new("edit.undo", json!({})));
+            let p = h.state().session().unwrap().project();
+            assert_eq!(p.all_clips().count(), 0);
+            assert!(!p.tracks[0].content.audio);
+        }
+    }
+}
+
+#[test]
+fn an_occupied_midi_header_refuses_audio_from_both_sources() {
+    use egui_kittest::kittest::Queryable;
+    for view in [View::Arrangement, View::Session] {
+        for system in [true, false] {
+            let mut h = drop_window(view);
+            h.state_mut().run(&Action::new("clip.create", json!({"track": 1, "scene": 0})));
+            h.run();
+            let before = h.state().session().unwrap().project().clone();
+            let at = h.get_by_label("Track First").rect().center();
+            let path = drop_sample();
+            let items = vec![drop::system_file(&path).unwrap()];
+            if system {
+                h.input_mut().hovered_files.push(egui::HoveredFile { path: Some(path.clone()), ..Default::default() });
+            } else {
+                h.drag_at(at);
+                h.step();
+                h.state_mut().browser.drag = Some(items.clone());
+            }
+            h.hover_at(at);
+            h.step();
+            let app = h.state();
+            let target = app.drop_target(&items, Some(at)).unwrap();
+            let probe = match view {
+                View::Arrangement => app.arrangement.drop.as_ref(),
+                View::Session => app.view.drop.as_ref(),
+            }
+            .unwrap();
+            assert!(probe.area.is_none(), "a refused target has no outline");
+            let why = app.refused_drop(&items, &target).unwrap();
+            assert!(why.starts_with("First holds clips of another kind"));
+            if system {
+                h.input_mut().hovered_files.clear();
+                h.input_mut().dropped_files.push(std::sync::Arc::new(TestFile(path)));
+            } else {
+                h.drop_at(at);
+            }
+            h.step();
+            assert_eq!(h.state().status(), &Status::Hint(why));
+            assert!(h.state().pending_drop.is_none());
+            assert_eq!(h.state().session().unwrap().project(), &before);
+        }
+    }
+}
+
+#[test]
+fn a_drop_uses_the_probed_position_even_if_the_cursor_moves_to_a_sampler() {
+    let mut app = App::new();
+    app.set_session(Session::new(suhina_session::blank_project()), &[]);
+    app.shown = View::Arrangement;
+    let items = vec![drop::system_file(&drop_sample()).unwrap()];
+    let at = Pos2::new(100.0, 100.0);
+    let mut probe = DropProbe::new(at, &items);
+    probe.target = Some(DropTarget::Lane { track: TrackId(3), beat: 8.0 });
+    app.arrangement.drop = Some(probe);
+    let later = Pos2::new(100.0, 400.0);
+    app.sample_drops.push((Rect::from_center_size(later, Vec2::splat(30.0)), TrackId(1), vec![0]));
+    assert!(matches!(app.drop_target(&items, Some(later)), Some(DropTarget::Sampler { .. })));
+    let mut input = egui::RawInput::default();
+    input.events.push(egui::Event::PointerMoved(later));
+    egui::Context::default()
+        .run_ui(input, |ui| app.system_drag(ui, items.clone(), true, false, Some(at)))
+        .textures_delta
+        .clear();
+    app.finish_drop();
+    let p = app.session().unwrap().project();
+    assert_eq!(p.arrangement.lanes[2].clips[0].start, 8.0);
+    assert_eq!(p.all_clips().count(), 1);
+}
+
+#[test]
+fn a_second_decode_cannot_replace_an_uncollected_drop() {
+    for ready in [false, true] {
+        let mut app = App::new();
+        app.set_session(Session::new(suhina_session::blank_project()), &[]);
+        let (send, decoded) = std::sync::mpsc::channel();
+        app.pending_drop = Some(PendingDrop {
+            retry: None,
+            project: app.projects.active(),
+            commands: vec![("marker.add", json!({"beat": 4.0, "name": "First"}))],
+            guards: vec![],
+            quick_add: None,
+            decoded,
+        });
+        if ready {
+            send.send(Vec::new()).unwrap();
+        }
+        app.relink(vec![("gone.wav".into(), drop_sample())]);
+        assert!(matches!(app.status(), Status::Hint(s) if s.contains("Relink skipped")));
+        app.decode_then_run_guarded(
+            vec![drop_sample()],
+            vec![],
+            vec![],
+            Some(QuickAddDrop { name: "Kit".into(), track: None }),
+        );
+        assert!(matches!(app.status(), Status::Hint(s) if s.contains("Quick add skipped")));
+        app.decode_then_run(vec![drop_sample()], vec![("clip.addFiles", json!({}))]);
+        assert!(matches!(app.status(), Status::Hint(s) if s.contains("previous samples")));
+        if !ready {
+            send.send(Vec::new()).unwrap();
+        }
+        app.finish_drop();
+        assert!(matches!(app.status(), Status::Hint(s) | Status::Done(s) if s.contains("Files not added.")));
+        let markers = &app.session().unwrap().project().arrangement.markers;
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].name, "First");
+        app.run(&Action::new("edit.undo", json!({})));
+        assert!(app.session().unwrap().project().arrangement.markers.is_empty());
+    }
+}
+
+/// A file dragged in from the system is dropped on the frame egui-winit has cleared
+/// `hovered_files` and set `dropped_files` instead; the desktop pointer, which the outline
+/// followed while hovering, still has to place the drop (#1312).
+#[test]
+fn a_system_file_drop_uses_the_desktop_pointer_after_the_hover_files_are_cleared() {
+    let app = App::new();
+    let main = Rect::from_min_size(Pos2::new(1920.0, 100.0), Vec2::new(1280.0, 800.0));
+    let screen = Some((2020, 400));
+    let ctx = egui::Context::default();
+    let mut input = egui::RawInput::default();
+    if let Some(info) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+        info.inner_rect = Some(main);
+    }
+    // No pointer events come with the drag on Windows: egui's own pointer is not where the
+    // pointer is.
+    input.hovered_files.push(egui::HoveredFile { path: Some(PathBuf::from("/x/loop.wav")), ..Default::default() });
+    let mut found = None;
+    let mut output = ctx.run_ui(input, |ui| found = app.drag_pointer_with(ui.ctx(), screen));
+    output.textures_delta.clear();
+    assert_eq!(found, Some(Pos2::new(100.0, 300.0)), "the hover uses the desktop pointer");
+
+    // egui-winit clears hovered_files on the drop frame and sets dropped_files instead.
+    let mut input = egui::RawInput::default();
+    if let Some(info) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+        info.inner_rect = Some(main);
+    }
+    input.dropped_files.push(std::sync::Arc::new(TestFile(PathBuf::from("/x/loop.wav"))));
+    let mut found = None;
+    let mut output = ctx.run_ui(input, |ui| found = app.drag_pointer_with(ui.ctx(), screen));
+    output.textures_delta.clear();
+    assert_eq!(found, Some(Pos2::new(100.0, 300.0)), "the drop lands where the outline showed");
+}
+
+#[test]
+fn a_map_sample_drag_gives_the_pointer_for_the_pad_highlight() {
+    use crate::interaction::drop::{BrowserItem, ItemKind};
+    let item =
+        BrowserItem { key: "/samples/kick.wav".into(), name: "kick.wav".into(), kind: ItemKind::Sample, plugin: false };
+    let mut app = App::new();
+    app.browser.drag = Some(vec![item.clone()]);
+    app.map_window.drag = Some(RemoteDrag { screen: Some(Pos2::new(2020.0, 400.0)), ..RemoteDrag::default() });
+    let main = Rect::from_min_size(Pos2::new(1920.0, 100.0), Vec2::new(1280.0, 800.0));
+    let pointer = |app: &App, system: Option<&(Vec<BrowserItem>, bool)>, over_editor: bool| {
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        if let Some(info) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+            info.inner_rect = Some(main);
+        }
+        let mut found = None;
+        let mut output = ctx.run_ui(input, |ui| found = app.sample_drop_pointer(ui, over_editor, system));
+        output.textures_delta.clear();
+        found
+    };
+    assert_eq!(
+        pointer(&app, None, false),
+        Some(Pos2::new(100.0, 300.0)),
+        "the map window's pointer moves onto the main window"
+    );
+    assert_eq!(pointer(&app, None, true), None, "over a plug-in editor no pad is outlined");
+    app.map_window.drag =
+        Some(RemoteDrag { screen: Some(Pos2::new(2020.0, 400.0)), released: true, ..RemoteDrag::default() });
+    assert_eq!(pointer(&app, None, false), None, "releasing clears the outline");
+    app.map_window.drag =
+        Some(RemoteDrag { screen: Some(Pos2::new(2020.0, 400.0)), escape: true, ..RemoteDrag::default() });
+    assert_eq!(pointer(&app, None, false), None, "cancelling clears the outline");
+    app.map_window.drag = Some(RemoteDrag { screen: Some(Pos2::new(2020.0, 400.0)), ..RemoteDrag::default() });
+    app.browser.drag = Some(vec![BrowserItem {
+        key: "device:utility".into(),
+        name: "Utility".into(),
+        kind: ItemKind::Effect,
+        plugin: false,
+    }]);
+    assert_eq!(pointer(&app, None, false), None, "a device drag is not a sample drop");
+}
+
 #[test]
 fn a_kit_preset_drop_decodes_its_samples_on_the_drop_worker() {
     let dir = std::env::temp_dir().join(format!("suhina-ui-kit-preset-drop-{}", std::process::id()));
@@ -550,6 +1020,7 @@ fn failed_sampler_decode_leaves_the_empty_track_unchanged() {
         };
         send.send(result).unwrap();
         app.pending_drop = Some(PendingDrop {
+            retry: None,
             project: app.projects.active(),
             commands: plan.commands.clone(),
             guards: Vec::new(),
@@ -590,6 +1061,7 @@ fn failed_pad_sample_decode_leaves_the_kit_unchanged() {
         let (send, channel) = std::sync::mpsc::channel();
         send.send(decoded).unwrap();
         app.pending_drop = Some(PendingDrop {
+            retry: None,
             project: app.projects.active(),
             commands: plan.commands.clone(),
             guards: Vec::new(),
@@ -738,17 +1210,98 @@ fn a_pads_sampler_publishes_its_waveform_source_at_its_nested_path() {
 }
 
 #[test]
-fn sample_drops_into_empty_device_area_load_sampler() {
-    #[derive(Debug)]
-    struct TestFile(PathBuf);
-    impl egui::DroppedFile for TestFile {
-        fn path(&self) -> &Path {
-            &self.0
-        }
-        fn bytes(&self) -> Result<Vec<u8>, String> {
-            Ok(Vec::new())
-        }
+fn a_pads_sampler_publishes_its_read_heads_at_its_nested_path() {
+    let path = std::env::temp_dir().join(format!("suhina-pad-heads-ui-{}.wav", std::process::id()));
+    let mut writer = hound::WavWriter::create(
+        &path,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for i in 0..9_600 {
+        writer.write_sample(((i as f32 * 0.04).sin() * 8000.0) as i16).unwrap();
     }
+    writer.finalize().unwrap();
+    let mut session = Session::new(suhina_session::blank_project());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    session
+        .execute("pad.loadSample", &json!({ "track": 1, "device": 0, "pad": 36, "path": path.display().to_string() }))
+        .unwrap();
+    let mut renderer =
+        suhina_engine::Renderer::stopped(session.project(), session.audio(), 48_000, suhina_session::devices())
+            .unwrap();
+    session.attach_player(suhina_session::Player::new(renderer.controller(), None));
+    session.execute("preview.noteOn", &json!({ "track": 1, "key": 36, "velocity": 100, "length": 0.5 })).unwrap();
+    renderer.process(&mut [0.0f32; 512 * 2]);
+    assert!(
+        session
+            .player()
+            .unwrap()
+            .meter_monitor()
+            .sample_positions_at(TrackId(1), &[0, 36, 0])
+            .into_iter()
+            .flatten()
+            .next()
+            .is_some()
+    );
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.view.selected = Some(TrackId(1));
+    app.detail_open = true;
+    app.detail_showing = detail_view::Showing::Devices;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run_steps(4);
+    let pad_id = crate::detail::device_canvas::sample_source_id_at(TrackId(1), &[0, 36, 0]);
+    let shown =
+        harness.ctx.data(|data| data.get_temp::<[Option<f32>; 32]>(pad_id.with("position"))).unwrap_or([None; 32]);
+    let first = shown.iter().flatten().next().expect("the open pad's Sampler shows its own read heads");
+    assert!(
+        shown.iter().flatten().all(|position| (0.0..=1.0).contains(position)),
+        "the read heads are normalized sample positions"
+    );
+    let other_id = crate::detail::device_canvas::sample_source_id_at(TrackId(1), &[0, 38, 0]);
+    let other =
+        harness.ctx.data(|data| data.get_temp::<[Option<f32>; 32]>(other_id.with("position"))).unwrap_or([None; 32]);
+    assert_eq!(other, [None; 32], "the other pad's Sampler shows none");
+    let monitor = harness.state().session().unwrap().player().unwrap().meter_monitor();
+    assert_eq!(shown, monitor.sample_positions_at(TrackId(1), &[0, 36, 0]), "the panel reads the full path's heads");
+    // A block later the shown head has moved, and the other pad's stays absent.
+    renderer.process(&mut [0.0f32; 512 * 2]);
+    harness.run_steps(2);
+    let moved =
+        harness.ctx.data(|data| data.get_temp::<[Option<f32>; 32]>(pad_id.with("position"))).unwrap_or([None; 32]);
+    let later = moved.iter().flatten().next().expect("the head stays shown while the sample plays");
+    assert!(later > first, "the shown playhead moves: {first} -> {later}");
+    let other =
+        harness.ctx.data(|data| data.get_temp::<[Option<f32>; 32]>(other_id.with("position"))).unwrap_or([None; 32]);
+    assert_eq!(other, [None; 32], "the other pad's Sampler still shows none");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_busy_sample_position_publication_keeps_the_last_coherent_read_heads() {
+    let ctx = egui::Context::default();
+    let id = egui::Id::unique("test-sample-panel");
+    let mut heads = [None; 32];
+    heads[0] = Some(0.4);
+    detail_area::store_sample_positions(&ctx, id, suhina_engine::SamplePositions::Positions(heads));
+    detail_area::store_sample_positions(&ctx, id, suhina_engine::SamplePositions::Busy);
+    let kept = ctx.data(|d| d.get_temp::<[Option<f32>; 32]>(id.with("position")));
+    assert_eq!(kept, Some(heads), "a busy publication leaves the last coherent display in place");
+    detail_area::store_sample_positions(&ctx, id, suhina_engine::SamplePositions::Absent);
+    let cleared = ctx.data(|d| d.get_temp::<[Option<f32>; 32]>(id.with("position")));
+    assert_eq!(cleared, Some([None; 32]));
+}
+
+#[test]
+fn sample_drops_into_empty_device_area_load_sampler() {
     let path = std::env::temp_dir().join(format!("suhina-device-drop-{}.wav", std::process::id()));
     let mut writer = hound::WavWriter::create(
         &path,
@@ -775,6 +1328,7 @@ fn sample_drops_into_empty_device_area_load_sampler() {
         harness.hover_at(target);
         harness.step();
         if system {
+            harness.hover_at(target);
             harness.input_mut().dropped_files.push(std::sync::Arc::new(TestFile(path.clone())));
         } else {
             harness.drag_at(target);
@@ -783,18 +1337,7 @@ fn sample_drops_into_empty_device_area_load_sampler() {
             harness.drop_at(target);
         }
         harness.step();
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while std::time::Instant::now() < end {
-            harness.step();
-            if harness.state().session().unwrap().project().channels[0]
-                .devices
-                .first()
-                .is_some_and(|d| d.sample_file().is_some())
-            {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        harness.state_mut().finish_drop();
         let session = harness.state().session().unwrap();
         let devices = &session.project().channels[0].devices;
         assert_eq!(devices.len(), 1, "system={system}: {:?}", harness.state().status);
@@ -1373,6 +1916,7 @@ fn pending_drop_is_cancelled_when_another_project_is_active() {
     let (send, decoded) = std::sync::mpsc::channel();
     send.send(Vec::new()).unwrap();
     app.pending_drop = Some(PendingDrop {
+        retry: None,
         project,
         decoded,
         guards: Vec::new(),
@@ -1429,6 +1973,7 @@ fn a_kit_preset_drop_says_when_a_sample_could_not_be_read() {
     let (send, decoded) = std::sync::mpsc::channel();
     send.send(Vec::new()).unwrap();
     app.pending_drop = Some(PendingDrop {
+        retry: None,
         project: app.projects.active(),
         commands: plan.commands,
         guards: Vec::new(),
@@ -1461,8 +2006,14 @@ fn a_pending_drop_is_cancelled_when_its_kit_was_replaced_while_samples_decoded()
         std::sync::Arc::new(suhina_engine::AudioData { sample_rate: 48000, channels: 1, samples: vec![0.25; 480] });
     send.send(vec![(PathBuf::from("/samples/kick.wav"), None, data.clone(), crate::kit::waveform::peaks(&data))])
         .unwrap();
-    app.pending_drop =
-        Some(PendingDrop { project: app.projects.active(), commands: plan.commands, guards, quick_add: None, decoded });
+    app.pending_drop = Some(PendingDrop {
+        retry: None,
+        project: app.projects.active(),
+        commands: plan.commands,
+        guards,
+        quick_add: None,
+        decoded,
+    });
     app.poll_drop(&egui::Context::default());
     assert_eq!(app.session().unwrap().project(), &before, "the replacement kit is left alone");
     assert!(matches!(app.status, Status::Hint(_)));
@@ -3905,7 +4456,8 @@ fn preset_voices_files_and_sdk_instruments_drop_on_pad_targets() {
     app.drop_items(std::slice::from_ref(&fm), target, false);
     let group = app.session().unwrap().project().channels[0].devices[0].as_group().unwrap();
     assert_eq!(group.branches[0].devices.len(), 1);
-    assert_eq!(group.branches[0].devices[0].name, "FM Synth");
+    assert_eq!(group.branches[0].devices[0].name, "Bass");
+    assert_eq!(group.branches[0].devices[0].preset_of(), Some("FM Synth"));
     assert_eq!(group.branches[0].key_low, 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -3988,7 +4540,7 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     assert!(group.branches[80].sends[0] > 0.0, "dragging right raises the send: {:?}", group.branches[80].sends);
     // Selecting an empty pad at the top does not switch on Show empty pads; its own strip is
     // still listed because a selected pad is included by default.
-    let empty_pad = format!("Pad 82 {} (Drop a sample)", crate::interaction::key_name::key_name(81));
+    let empty_pad = format!("Pad 82 {}", crate::interaction::key_name::key_name(81));
     harness.get_by_label(&empty_pad).click();
     harness.run();
     assert!(harness.query_by_label("Show empty pads in the mixer").is_some());
@@ -4032,11 +4584,11 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     assert_eq!(picked, Some(127));
     let scroll = harness.ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("drum-scroll", 1, &at))));
     assert_eq!(scroll, Some(28), "editing a mixer row reveals its bank");
-    assert!(harness.query_by_label("Pad 128 G8 (Drop a sample)").is_some(), "the grid shows bank 8");
+    assert!(harness.query_by_label("Pad 128 G8").is_some(), "the grid shows bank 8");
     assert_eq!(mixer_start(&harness.ctx), mixer_before, "dragging a mixer control leaves its scroll alone");
     harness.get_by_label("Mute pad 128").click();
     harness.run();
-    assert!(harness.query_by_label("Pad 128 G8 (Drop a sample)").is_some(), "the grid stays on bank 8");
+    assert!(harness.query_by_label("Pad 128 G8").is_some(), "the grid stays on bank 8");
     let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
     assert!(group.branches[127].mute);
     assert!(group.branches[127].sends[0] > 0.25, "dragging right raises pad 128's send");
@@ -4059,7 +4611,7 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     assert_eq!(mixer_start(&harness.ctx), Some(0), "manual scrolling moves the mixer off the selected pad");
     harness.run();
     assert_eq!(mixer_start(&harness.ctx), Some(0), "an unchanged selection does not pull the mixer back");
-    harness.get_by_label("Pad 128 G8 (Drop a sample)").click();
+    harness.get_by_label("Pad 128 G8").click();
     harness.run();
     assert_eq!(mixer_start(&harness.ctx), Some(124), "selecting a top pad reveals its mixer strip");
     assert!(harness.query_by_label("Mix pad 128 Pad 128").is_some());
@@ -4120,7 +4672,7 @@ fn midi_follow_selects_reveals_and_never_steals_from_preview_or_playback() {
     let branch = |ctx: &egui::Context| ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("group-branch", 1, &at))));
     let row = |ctx: &egui::Context| ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("drum-scroll", 1, &at))));
     // Click Pad 1 so the selection is known, then turn follow off: a note changes nothing.
-    harness.get_by_label("Pad 1 C-2 (Drop a sample)").click();
+    harness.get_by_label("Pad 1 C-2").click();
     harness.run();
     assert_eq!(branch(&ctx), Some(0));
     let mut off = harness.state().settings().clone();
@@ -4425,6 +4977,7 @@ fn option_dragging_a_pad_layers_it_and_clear_pad_menu_clears_it() {
     harness.run();
     let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
     assert!(group.branches[2].devices.is_empty(), "Clear pad removes the chain in one step");
+    assert!(harness.query_all_by_label_contains("(Empty)").next().is_none(), "a cleared pad carries no Empty text");
 }
 
 /// Clicks a menu slider's rail at `along` (0 to 1) and runs the frame.
@@ -4577,7 +5130,7 @@ fn dragging_a_pad_in_the_grid_moves_its_chain_one_undo_step() {
     harness.get_by_label("Track Drums").click();
     harness.run();
     let from = harness.get_by_label("Pad 1 C-2 (FM Synth)").rect().center();
-    let to = harness.get_by_label("Pad 2 C#-2 (Drop a sample)").rect().center();
+    let to = harness.get_by_label("Pad 2 C#-2").rect().center();
     harness.hover_at(from);
     harness.run();
     harness.drag_at(from);
@@ -4592,6 +5145,11 @@ fn dragging_a_pad_in_the_grid_moves_its_chain_one_undo_step() {
     assert!(group.branches[0].devices.is_empty(), "the source pad is emptied");
     assert_eq!(group.branches[1].devices[0].name, "FM Synth");
     assert_eq!(group.branches[1].key_low, 1, "the moved chain plays the destination key");
+    assert!(harness.query_by_label("Pad 1 C-2").is_some(), "the emptied source pad shows only its number and note");
+    assert!(
+        harness.query_all_by_label_contains("(Empty)").next().is_none(),
+        "an emptied source pad carries no Empty text"
+    );
     // One undo step puts the pad back where it was.
     harness.state_mut().run(&Action::new("edit.undo", json!({})));
     harness.run();
@@ -4626,7 +5184,7 @@ fn dragging_a_pad_switches_banks_and_drops_there() {
     harness.run();
     harness.hover_at(bank);
     harness.run();
-    let to = harness.get_by_label("Pad 17 E-1 (Drop a sample)").rect().center();
+    let to = harness.get_by_label("Pad 17 E-1").rect().center();
     harness.hover_at(to);
     harness.run();
     harness.drop_at(to);

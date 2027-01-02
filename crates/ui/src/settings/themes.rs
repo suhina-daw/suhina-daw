@@ -30,8 +30,8 @@ pub enum FileAction {
     Save { id: String, theme: Box<Theme> },
     /// Rename `<from>.json` to `<to>.json`, before it is saved under its new name.
     Rename { from: String, to: String },
-    /// Read every theme file again.
-    Reload,
+    /// Read every theme file again, and say how many there are unless `quiet`.
+    Reload { quiet: bool },
     /// Show the themes folder in the system's file manager.
     OpenFolder,
     /// Write every theme file into one zip.

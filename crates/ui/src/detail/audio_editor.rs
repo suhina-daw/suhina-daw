@@ -39,8 +39,6 @@ const TABS_WIDTH: f32 = 150.0;
 const MARGIN: f32 = 8.0;
 /// How far the editor's frame stays in from the detail area's right edge, in points.
 const FRAME_INSET: f32 = 6.0;
-/// How much a drag on the ruler zooms: the zoom changes by this much (as an exponent) per point.
-const RULER_ZOOM_PER_POINT: f32 = 0.012;
 /// Zoom limits, in points per beat.
 const BEAT_WIDTHS: std::ops::RangeInclusive<f32> = 0.05..=20_000.0;
 /// Most pixel columns one frame lays out, whatever the area's width.
@@ -370,6 +368,14 @@ fn group_bounds(markers: &[(f64, f64)], moved: &[f64]) -> (f64, f64) {
     (low.min(0.0), high.max(0.0))
 }
 
+/// Measure the whole gesture from the press, including the final move on release.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RulerDrag {
+    origin: Pos2,
+    width: f32,
+    scroll: f32,
+}
+
 /// What the editor keeps between frames: how far it is zoomed in and scrolled, for the clip it
 /// shows (another clip starts fitted), its grid, a marker being dragged, and whether the reset
 /// dialog is up.
@@ -381,6 +387,7 @@ pub struct AudioEditorState {
     scroll: f32,
     /// How wide the whole file and the area were last drawn, in points.
     drawn: (f32, f32),
+    ruler_drag: Option<RulerDrag>,
     /// The clip the zoom belongs to.
     shown: Option<Value>,
     /// The id of the clip shown: a launcher slot keeps its address when its clip is replaced, and
@@ -435,6 +442,7 @@ impl Default for AudioEditorState {
             beat_width: 0.0,
             drawn: (0.0, 0.0),
             scroll: 0.0,
+            ruler_drag: None,
             shown: None,
             shown_id: None,
             grid: default_grid(),
@@ -829,6 +837,7 @@ impl AudioEditorState {
     /// Lets go of the clip shown: a marker drag ends without a move, the reset dialog closes, the
     /// editor gives up the keyboard, and the next clip shown starts fitted. The grid stays.
     pub fn forget_clip(&mut self) {
+        self.ruler_drag = None;
         self.shown = None;
         self.shown_id = None;
         self.drag = None;
@@ -991,8 +1000,23 @@ impl AudioEditorState {
 
     /// Zooms and scrolls so that the file fills `width` points.
     fn fit(&mut self, beats: f64, width: f32) {
+        self.ruler_drag = None;
         self.beat_width = fitted_width(beats, width);
         self.scroll = -MARGIN;
+    }
+
+    fn begin_ruler_drag(&mut self, origin: Pos2) {
+        self.ruler_drag = Some(RulerDrag { origin, width: self.beat_width, scroll: self.scroll });
+    }
+
+    fn drag_ruler(&mut self, pointer: Pos2, left: f32, fitted: f32) {
+        let Some(RulerDrag { origin, width, scroll }) = self.ruler_drag else { return };
+        let total = pointer - origin;
+        self.beat_width = width;
+        self.scroll = scroll;
+        let factor = crate::kit::time_axis::ruler_zoom_factor(total.y);
+        self.zoom(factor.max(fitted / width), origin.x - left);
+        self.scroll -= total.x;
     }
 
     /// Zooms by `factor` keeping the beat under `anchor` points from the area's left where it is.
@@ -1439,7 +1463,7 @@ fn show_one(
         return;
     }
     // The ruler's own response, over the area's: a double-click on it fits the file again.
-    // Hovering it shows a magnifier: drag up to zoom in, down to zoom out (around where the drag
+    // Hovering it shows a magnifier: drag down to zoom in, up to zoom out (around where the drag
     // began), sideways to scroll.
     let ruler_response =
         ui.interact(ruler_rect, egui::Id::unique(("audio-editor-ruler", &key)), Sense::click_and_drag());
@@ -1473,11 +1497,20 @@ fn show_one(
         }
         state.scroll -= if scroll.x != 0.0 { scroll.x } else { scroll.y };
     }
-    if ruler_response.dragged_by(egui::PointerButton::Primary) {
-        let delta = ruler_response.drag_delta();
-        let anchor = ui.input(|i| i.pointer.press_origin()).map_or(area.width() / 2.0, |p| p.x - area.left());
-        state.zoom((-delta.y * RULER_ZOOM_PER_POINT).exp(), anchor);
-        state.scroll -= delta.x;
+    let fitted = fitted_width(last - first, area.width());
+    if ruler_response.drag_started_by(egui::PointerButton::Primary)
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+    {
+        state.begin_ruler_drag(origin);
+    }
+    let dragging = ruler_response.dragged_by(egui::PointerButton::Primary);
+    if (dragging || ruler_response.drag_stopped_by(egui::PointerButton::Primary))
+        && let Some(pointer) = ruler_response.interact_pointer_pos()
+    {
+        state.drag_ruler(pointer, area.left(), fitted);
+    }
+    if !dragging {
+        state.ruler_drag = None;
     }
     // The middle button held down over the editor drags the view along, as in the piano roll and
     // the other views.
@@ -1500,7 +1533,6 @@ fn show_one(
     }
     // The view spans the file and no more: zoomed out it stops where the file fills the area, and
     // a file that became shorter in beats (a faster tempo, a marker moved in) fills it again.
-    let fitted = fitted_width(last - first, area.width());
     if state.beat_width < fitted {
         let anchor = ui.input(|i| i.pointer.hover_pos()).map_or(area.width() / 2.0, |p| p.x - area.left());
         state.zoom(fitted / state.beat_width, anchor);

@@ -240,7 +240,8 @@ pub fn scene(subject: &crate::Subject, scene: &crate::scenes::Scene) -> Result<D
                 // wait for them before the scene settles, or whether the picture's mesh or the
                 // map is in the listing depends on which thread is first.
                 h.state_mut().wait_for_workers();
-                let settled = h.try_run().is_ok();
+                let settled = h.run_ok().is_some();
+                // Instrument panels finish their layout one frame after the last repaint request.
                 h.step();
                 let listing = last_frame(&h);
                 let cut = crate::cut::texts(&h.output().shapes);

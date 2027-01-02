@@ -3,7 +3,7 @@ description: The NAM Amp Modeler and NAM Cab Loader devices: what a .nam model f
 read_when: NAM, Neural Amp Modeler, nam, amp modeler, cab loader, neural amp, .nam file, impulse response, IR, cab, model file, device.setNamFile, nam models folder, IR folder
 type: spec
 status: draft
-last_verified: 2026-12-21
+last_verified: 2026-12-30
 covers:
   - devices/nam-amp-modeler/**
   - devices/nam-cab-loader/**
@@ -396,11 +396,11 @@ A preset of the shared preset format holds the device's parameter values — the
 ([§ The devices' parameters](#the-devices-parameters)) and, since
 [ADR 0036] › **A preset may name a file**, the file the device runs in its optional `file` field.
 A stock preset's `file` names a shipped file by its key (`builtin:<device id>/<file name>`), and a
-user preset's may name the user's own file. Adding a preset adds a separate device with the
-preset's values; it changes no device that is already there, and the file such a one runs stays
-as it is. A preset that names a file starts the new device on it — a stock preset's from the
-pack, the user's with a file that does not load leaving the device without one (the add says
-so). A preset without `file` starts the new device with none through `device.add {stock}`; from
+user preset's may name the user's own file. Adding a preset adds a separate device named after
+the preset, with the preset's values; it changes no device that is already there, and the file
+such a one runs stays as it is. A preset that names a file starts the new device on it — a stock
+preset's from the pack, the user's with a file that does not load leaving the device without one
+(the add says so). A preset without `file` starts the new device with none through `device.add {stock}`; from
 the app it lands on the folder's first file ([§ Commands](#commands) › The file a device starts
 on). The Amp Modeler's five; four of them pair a shipped model, which
 the file's key carries alongside the trimming values ([issue 1279]; the pack's files

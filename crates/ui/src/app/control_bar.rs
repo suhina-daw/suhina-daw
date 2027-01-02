@@ -806,7 +806,9 @@ impl App {
         let ui = &mut *styled_ui;
         let bar = ui.max_rect();
         let painter = ui.painter_at(bar);
-        let (text, color) = if self.session().is_some_and(Session::audio_preparing) {
+        let (text, color) = if let Some(hint) = &self.system_hint {
+            (hint.as_str(), caption_ink())
+        } else if self.session().is_some_and(Session::audio_preparing) {
             ("Preparing audio for playback…", caption_ink())
         } else {
             match &self.status {

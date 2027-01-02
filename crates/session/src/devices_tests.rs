@@ -1157,6 +1157,16 @@ fn a_macro_on_a_samplers_beats_keeps_the_running_samplers_mapped_tempo() {
     }
 }
 
+/// A preset's name becomes the device's shown name, trimmed and bounded to `MAX_DEVICE_NAME`;
+/// a preset without a name keeps the fallback.
+#[test]
+fn a_preset_name_is_the_device_name_within_the_device_name_limit() {
+    assert_eq!(super::preset_device_name(" Warm FM Bass ", "FM Synth"), "Warm FM Bass");
+    assert_eq!(super::preset_device_name("  ", "FM Synth"), "FM Synth");
+    let long = "x".repeat(super::MAX_DEVICE_NAME + 10);
+    assert_eq!(super::preset_device_name(&long, "FM Synth").chars().count(), super::MAX_DEVICE_NAME);
+}
+
 /// A listed range whose bounds are reversed is ordered before clamping, never passed to
 /// `f64::clamp` with `min > max` (which panics).
 #[test]

@@ -3,7 +3,7 @@ description: Key inputs - a device whose detector reads another channel's signal
 read_when: sidechain, key input, key source, tap point, pre FX, post FX, post fader, routing, aux input, aux output, multi-out, multiple outputs, bus, audio port, region version, protocol version, VST2 bus, device input
 type: spec
 status: draft
-last_verified: 2026-11-23
+last_verified: 2027-01-01
 covers:
   - crates/model/src/lib.rs
   - crates/engine/src/chain.rs
@@ -51,8 +51,9 @@ refine.
 - **Its own track.** A key from the reader's own channel is allowed at `PreFx` (the track's signal before its
   devices, as a detector with its own filter reads it); after its devices it is a loop and refused.
 - **Replace, not refuse.** `device.setKey` on a device that has a key replaces it, in one undo step.
-- **Which devices read one.** The built-in `compressor` and every plug-in (`reads_a_key`,
-  `crates/session/src/devices.rs`). A plug-in that has no auxiliary input ignores the key.
+- **Which devices read one.** The built-in `compressor`, `bus-compressor` and `eq` (`KEYED_BUILTINS`,
+  `crates/session/src/devices.rs`), and every plug-in (`reads_a_key`). A plug-in that has no
+  auxiliary input ignores the key.
 - **device-api.** `Device::process_keyed(context, key, buffer)`, defaulting to `process`, instead of an
   `Inputs` value: one key is all a built-in reads today, and the default keeps every other device unchanged.
 - **Plug-ins.** No region table and no protocol change: a plug-in is launched with a 4-channel link, the sound
@@ -362,7 +363,7 @@ fn process(&mut self, context: &ProcessContext, inputs: Inputs<'_>, buffer: &mut
 - `DeviceInfo` gains the ports it declares (`key_ports`, empty for almost every device),
   so the model, the command and the panel agree on what a device can read.
 - Every built-in device is updated mechanically; `devices/compressor` is the first that uses it,
-  and `limiter`, `overdrive` and the planned `bus-compressor` (issue #385) follow.
+  and `limiter`, `overdrive` and `bus-compressor` follow.
 - `crates/device-api/src/conformance.rs` gains the checks that a device with a declared key port reads it (a
   loud key must change its output) and that a device without one is bit-identical to today.
 
@@ -562,8 +563,8 @@ first slice; the boundary work follows and is independent of it.
    render tests (keyed gain reduction, alignment, block sizes 1/333/512/4096, a cycled project file, a keyed bus,
    a key from a branch once device groups run). ADR 0004 › 10 mentions the read edge; ADR 0006 is untouched.
 4. **Compressor reads a key.** `devices/compressor` runs its detector over the key when it has one; contract,
-   behaviour and golden tests; `docs/spec/` for the device if it does not have one. The same change later for
-   `limiter`, `overdrive` and #385's `bus-compressor` (comment there so the work is not done twice: the device's
+   behavior and golden tests; `docs/spec/` for the device if it does not have one. The same change later for
+   `limiter`, `overdrive` and `bus-compressor` (comment there so the work is not done twice: the device's
    own plan has only the side-chain high-pass).
 5. **`device.setKey` / `device.clearKey`,** `track.devices` with the key, loop refusal, undo, malformed
    parameters; session command tests; `docs/mcp.md` and the components spec for the panel row.

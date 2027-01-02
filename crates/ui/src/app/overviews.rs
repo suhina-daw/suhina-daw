@@ -42,9 +42,14 @@ enum Kind {
 /// sheets ([`crate::kit::native_css::look`]).
 type ChainOf = (Option<ProjectId>, u64, TrackId, u64);
 
+/// What of a plug-in changes its panel without changing the project: whether it runs, how many
+/// parameters it lists, and the size of its editor in the panel.
+type PluginShown = (Vec<usize>, suhina_session::PluginStatus, usize, Option<(u32, u32)>);
+
 /// The picture of a track's devices, drawn anew when any of what it is `of` changes.
 struct DevicesPicture {
     of: ChainOf,
+    plugins: Vec<PluginShown>,
     at: f64,
     /// `None` for a track without devices.
     chain: Option<ChainPicture>,
@@ -260,8 +265,15 @@ impl App {
         let Some(track) = self.overview_track() else { return };
         let of = (self.projects.active(), self.revision, track, crate::kit::native_css::look());
         let now = ui.input(|i| i.time);
+        let mut reports = self.plugin_reports(track);
+        let plugins: Vec<PluginShown> = reports
+            .iter()
+            .map(|(path, r)| {
+                (path.clone(), r.status.clone(), r.params.as_ref().map_or(0, |list| list.len()), r.editor_embedded)
+            })
+            .collect();
         if let Some(devices) = &self.overviews.devices {
-            if devices.of == of {
+            if devices.of == of && devices.plugins == plugins {
                 return;
             }
             // Another track or look shows at once; an edit waits.
@@ -277,9 +289,30 @@ impl App {
         }
         let nam = self.nam_lists();
         let Some(session) = self.session() else { return };
-        let chain = detail_view::chain_picture(ui, session.project(), track, nam);
-        self.overviews.devices = Some(DevicesPicture { of, at: now, chain, placed: None });
+        let chain = detail_view::chain_picture(ui, session.project(), track, &mut |_, path| reports.remove(path), nam);
+        self.overviews.devices = Some(DevicesPicture { of, plugins, at: now, chain, placed: None });
         ui.ctx().request_repaint();
+    }
+
+    /// Where each plug-in on `track` stands, by its place in the chain, inside device groups too. Asks
+    /// for the parameters of one that has not listed them.
+    pub(super) fn plugin_reports(
+        &mut self,
+        track: TrackId,
+    ) -> std::collections::BTreeMap<Vec<usize>, suhina_session::PluginReport> {
+        let Ok(session) = self.projects.session_mut(None) else { return Default::default() };
+        let paths: Vec<Vec<usize>> = session.project().channel_of_track(track).map_or_else(Vec::new, |c| {
+            suhina_engine::model::walk_devices(&c.devices).into_iter().map(|(path, _)| path).collect()
+        });
+        let mut reports = std::collections::BTreeMap::new();
+        for path in paths {
+            // Its generated panel follows the parameters it lists (#679).
+            session.list_plugin_params_at(track, &path);
+            if let Some(report) = session.plugin_report_at(track, &path) {
+                reports.insert(path, report);
+            }
+        }
+        reports
     }
 
     fn chain_overview(&mut self, ui: &Ui, painter: &egui::Painter, rect: Rect, ink: egui::Color32) {

@@ -160,6 +160,44 @@ fn a_built_in_devices_parameters_can_be_shown_with_its_lanes() {
     );
 }
 
+/// A built-in parameter that cannot be automated is not offered as a lane, while a legacy lane
+/// stored for it stays visible so it can still be turned off or removed.
+#[test]
+fn a_refused_built_in_parameter_is_left_out_unless_it_has_a_legacy_lane() {
+    let mut project = crate::demo::demo_project();
+    let channel_id = project.tracks[0].channel;
+    let Some(channel) = project.channels.iter_mut().find(|c| Some(c.id) == channel_id) else { return };
+    channel.devices.push(suhina_engine::model::Device {
+        instrument: false,
+        inputs: Vec::new(),
+        id: Default::default(),
+        name: "Bus Compressor".into(),
+        kind: DeviceKind::Builtin("bus-compressor".into()),
+        enabled: true,
+        state: None,
+        params: Vec::new(),
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
+        automation: Vec::new(),
+        clip_host: false,
+        extensions: Default::default(),
+    });
+    let track = project.tracks[0].id;
+    let key = |param: &str| LaneKey { device: Some(0), param: param.into() };
+    let params = Params::build(&project);
+    assert!(params.param(track, &key("threshold")).is_some());
+    assert!(params.param(track, &key("oversample")).is_none(), "oversampling cannot be automated");
+
+    let channel = project.channels.iter_mut().find(|c| Some(c.id) == channel_id).unwrap();
+    let mut lane = AutomationLane::new("oversample");
+    lane.insert(AutomationPoint::new(0.0, 1.0));
+    channel.devices[0].automation.push(lane);
+
+    let params = Params::build(&project);
+    let legacy = params.param(track, &key("oversample")).expect("a legacy refused lane stays visible");
+    assert_eq!(legacy.points.len(), 1);
+}
+
 /// A data-only device's parameters are listed and placed as their controls place them.
 #[test]
 fn sd_parameters_are_listed_and_use_their_control_scale() {

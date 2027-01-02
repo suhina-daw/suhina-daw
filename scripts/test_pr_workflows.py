@@ -23,6 +23,118 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 
+class CiChangesTests(unittest.TestCase):
+    def test_only_older_copies_of_the_same_default_branch_cache_are_retired(self):
+        ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        cleanup = ci.split("\n  cache-cleanup:\n", 1)[1].split("\n  # The render-path", 1)[0]
+        self.assertIn("github.event_name == 'push' && github.ref_name == github.event.repository.default_branch", cleanup)
+        self.assertNotIn("actions/checkout", cleanup)
+        result = subprocess.run(
+            ["node", "-e", CACHE_HARNESS], input=job_script(cleanup), env=workflow_env(),
+            check=True, text=True, capture_output=True,
+        )
+        self.assertEqual(json.loads(result.stdout), [2, 10])
+
+    def test_test_workflow_changes_run_the_full_suite(self):
+        ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        changes = ci.split("\n  changes:\n", 1)[1].split("\n  docs:\n", 1)[0]
+        script = job_script(changes.replace("run: |", "script: |"))
+        # Give the real path filters the file list of a one-file pull request.
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "outputs"
+            for path, full in [
+                (".github/workflows/ci.yml", "true"),
+                (".github/workflows/ci-tests.yml", "true"),
+                (".github/workflows/docs-generated.yml", "false"),
+            ]:
+                with self.subTest(path=path):
+                    output.write_text("", encoding="utf-8")
+                    subprocess.run(
+                        ["bash", "-eo", "pipefail", "-c",
+                         'git() { if [ "$1" = diff ]; then echo "$CHANGED"; fi; }\n' + script],
+                        cwd=folder, check=True,
+                        env=workflow_env(CHANGED=path, GITHUB_OUTPUT=str(output), BASE="base", PROMOTED="false"),
+                    )
+                    flags = dict(line.split("=") for line in output.read_text(encoding="utf-8").splitlines())
+                    self.assertEqual(flags, dict(code=full, deny=full, pack=full, probe="false"))
+
+    def test_partitions_run_whenever_the_test_archive_was_uploaded(self):
+        tests = (WORKFLOWS / "ci-tests.yml").read_text(encoding="utf-8")
+        build = tests.split("\n  build:\n", 1)[1].split("\n  bridge:\n", 1)[0]
+        run = tests.split("\n  run:\n", 1)[1]
+        # The output is the upload's, and the upload comes before every check that may fail after it.
+        self.assertIn("      archive: ${{ steps.archive.outputs.artifact-id }}\n", build)
+        upload = build.index("      - id: archive\n        uses: actions/upload-artifact@")
+        for check in ("Documentation tests", "Native device export runtime", "Native CLAP and VST3 artifacts"):
+            self.assertLess(upload, build.index(f"      - name: {check}"), check)
+        # The job's condition is JavaScript too, so Node answers for each way the build job can end.
+        # It may not ask for the bridge job: `needs` has none here, as on Linux.
+        condition = " ".join(run.split("    if: >-\n", 1)[1].split("\n    name:", 1)[0].split())
+        cases = [
+            (False, "success", "123", True),
+            (False, "failure", "123", True),  # a doc test or a device export check failed
+            (False, "failure", "", False),  # the tests did not compile
+            (False, "success", "", True),  # a successful build is never left untested
+            (True, "failure", "123", False),
+        ]
+        result = subprocess.run(
+            ["node", "-e", CONDITION_HARNESS], input=json.dumps([condition, [case[:3] for case in cases]]),
+            env=workflow_env(), check=True, text=True, capture_output=True,
+        )
+        self.assertEqual(json.loads(result.stdout), [case[3] for case in cases])
+        # Only the steps that need the 32-bit host wait for the job that builds it.
+        bridge_steps = [line for line in run.splitlines() if "matrix.partition == strategy.job-total" in line]
+        self.assertEqual(len(bridge_steps), 2)
+        for line in bridge_steps:
+            self.assertTrue(line.endswith("&& needs.bridge.result == 'success'"), line)
+
+
+CONDITION_HARNESS = r"""
+const [condition, cases] = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+console.log(JSON.stringify(cases.map(([stopped, result, archive]) => {
+  const needs = { build: { result, outputs: { archive } } };
+  return new Function("cancelled", "needs", `return (${condition});`)(() => stopped, needs);
+})));
+"""
+
+
+CACHE_HARNESS = r"""
+const script = require("node:fs").readFileSync(0, "utf8");
+const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+const context = { ref: "refs/heads/next", repo: { owner: "owner", repo: "repo" } };
+const linux = "v0-rust-test-Linux-x64-62c48308-";
+const mac = "v0-rust-check-macos-Darwin-arm64-9046580a-";
+const cache = (id, key, overrides = {}) => ({
+  id, key, ref: context.ref, version: "paths", size_in_bytes: 100,
+  created_at: "2027-01-01T10:00:00Z", ...overrides,
+});
+const recent = { created_at: "2027-01-01T12:00:00Z" };
+const actionCaches = [
+  cache(1, linux + "aaaaaaaa", recent),
+  cache(9, mac + "aaaaaaaa", recent),
+  cache(2, linux + "bbbbbbbb"),
+  cache(3, linux + "cccccccc", { ref: "refs/pull/42/merge" }),
+  cache(4, linux + "dddddddd", { version: "other-paths" }),
+  cache(5, linux.replace("62c48308", "11111111") + "eeeeeeee"),
+  cache(6, linux.replace("Linux", "Windows_NT") + "ffffffff"),
+  cache(7, "v0-rust-test-build-windows-x86_64-Windows_NT-x64-12345678-00000000"),
+  cache(8, "v0-rust-test-build-windows-x86_64-Windows_NT-x64-12345678-11111111",
+        { created_at: "2026-12-01T10:00:00Z" }),
+  cache(10, mac + "bbbbbbbb"),
+];
+const removed = [];
+const github = {
+  request: async (method, options) => {
+    if (method.startsWith("GET ")) return { data: { actions_caches: actionCaches } };
+    if (method === "DELETE /repos/{owner}/{repo}/actions/caches/{cache_id}") removed.push(options.cache_id);
+    else throw new Error(method);
+  },
+};
+new AsyncFunction("github", "context", "core", script)(github, context, { info() {} })
+  .then(() => console.log(JSON.stringify(removed)));
+"""
+
+
 class EnvironmentTests(unittest.TestCase):
     def test_workflow_processes_get_only_tool_paths_and_explicit_inputs(self):
         with mock.patch.dict(os.environ, {"PATH": "tools", "GH_TOKEN": "secret", "BASH_ENV": "hook",

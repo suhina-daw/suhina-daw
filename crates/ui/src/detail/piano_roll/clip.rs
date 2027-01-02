@@ -4,6 +4,7 @@
 //! The clip the piano roll edits, and where it plays: on an arrangement lane or in a slot.
 
 use super::*;
+use suhina_engine::model::{Device, DeviceKind};
 
 /// A MIDI clip as the piano roll shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,12 +32,23 @@ pub struct PianoClip {
     pub ghosts: Ghosts,
     /// The scale of the clip's content, whose keys the rows mark (› Scale and key).
     pub scale: Option<Scale>,
+    /// A drum kit track's playable pads, each tied to its trigger key and named by its sound:
+    /// the rows the piano roll shows in place of the keyboard's 128 keys. `None` on other tracks.
+    pub drum_rows: Option<Vec<(u8, String)>>,
     /// Where the first note of the content's other lanes starts (a pattern's notes for other
     /// tracks), which `clip.setOrigin` checks as it checks this clip's own notes.
     pub others_first: Option<f64>,
     /// Whether the clip plays with swing (its own or the project's), so that `clip.setOrigin`
     /// takes only a first beat on an eighth.
     pub swings: bool,
+}
+
+impl PianoClip {
+    /// The sound name of the drum kit row at `key`, when this clip is on a drum kit track.
+    pub fn drum_row_label(&self, key: u8) -> Option<&str> {
+        let rows = self.drum_rows.as_ref()?;
+        rows.iter().find(|(at, _)| *at == key).map(|(_, name)| name.as_str())
+    }
 }
 
 /// Where a clip plays its content on the arrangement.
@@ -193,9 +205,90 @@ pub(super) fn piano_clip_from(project: &Project, track: TrackId, clip: &Clip) ->
         },
         ghosts: Ghosts::default(),
         scale: content.scale,
+        drum_rows: drum_kit_rows(project, track),
         others_first,
         swings: clip.swing.effective(project.transport.swing) > 0.0,
     })
+}
+
+/// The rows a drum kit track shows in its piano roll: each populated pad's trigger keys, named
+/// by its sound. `None` when the track's instrument is not a drum kit.
+fn drum_kit_rows(project: &Project, track: TrackId) -> Option<Vec<(u8, String)>> {
+    let channel = project.channel_of_track(track)?;
+    let group = channel.devices.iter().find_map(|device| device.as_group().filter(|group| group.drum_kit))?;
+    let mut rows: Vec<(u8, String)> = Vec::new();
+    for branch in &group.branches {
+        let Some(name) = drum_pad_sound(branch) else { continue };
+        for key in branch.key_low..=branch.key_high {
+            if let Some((_, label)) = rows.iter_mut().find(|(at, _)| *at == key) {
+                if !label.split(" + ").any(|already| already == name) {
+                    label.push_str(" + ");
+                    label.push_str(&name);
+                }
+            } else {
+                rows.push((key, name.clone()));
+            }
+        }
+    }
+    rows.sort_unstable_by_key(|(key, _)| *key);
+    Some(rows)
+}
+
+/// Whether `device` is a MIDI effect, from the model alone (no session or plug-in catalog needed).
+fn device_is_midi_effect(device: &Device) -> bool {
+    match &device.kind {
+        DeviceKind::Builtin(id) => {
+            suhina_device_registry::info(id).is_some_and(|info| info.role == suhina_device_api::Role::MidiEffect)
+        }
+        DeviceKind::Sd => device
+            .state
+            .as_deref()
+            .and_then(|state| std::str::from_utf8(state).ok())
+            .and_then(|text| suhina_device_sdk::DeviceGraph::from_sd(text).ok())
+            .is_some_and(|graph| graph.role == suhina_device_sdk::DeviceRole::MidiEffect),
+        _ => false,
+    }
+}
+
+/// The name a pad's sound shows in the piano roll's row, or `None` when the pad has no playable
+/// instrument (an empty chain, leading MIDI effects only, or a Sampler without a sample).
+fn drum_pad_sound(branch: &suhina_engine::model::Branch) -> Option<String> {
+    let first = branch.devices.iter().find(|device| !device_is_midi_effect(device))?;
+    match &first.kind {
+        DeviceKind::Builtin(id) if id == "sampler" => {
+            let file = first.sample_file()?;
+            let path = std::path::Path::new(file);
+            let name = path.file_stem().or_else(|| path.file_name()).map(|stem| stem.to_string_lossy().into_owned())?;
+            (!name.is_empty()).then_some(name)
+        }
+        DeviceKind::Builtin(id) => suhina_device_registry::info(id)
+            .is_some_and(|info| info.role == suhina_device_api::Role::Instrument)
+            .then(|| drum_device_name(first)),
+        DeviceKind::Sd => {
+            let instrument = first
+                .state
+                .as_deref()
+                .and_then(|state| std::str::from_utf8(state).ok())
+                .and_then(|text| suhina_device_sdk::DeviceGraph::from_sd(text).ok())
+                .is_some_and(|graph| graph.role == suhina_device_sdk::DeviceRole::Instrument);
+            instrument.then(|| drum_device_name(first))
+        }
+        DeviceKind::Group(group) => Some(match (first.name.as_str(), group.branches.len()) {
+            ("Layers", 1) if !group.drum_kit => "1 layer".to_string(),
+            ("Layers", count) if !group.drum_kit => format!("{count} layers"),
+            _ => drum_device_name(first),
+        }),
+        DeviceKind::Faust { .. } | DeviceKind::Foreign { .. } => first.instrument.then(|| drum_device_name(first)),
+        DeviceKind::Clap { .. }
+        | DeviceKind::Vst2 { .. }
+        | DeviceKind::Vst3 { .. }
+        | DeviceKind::Au { .. }
+        | DeviceKind::Au3 { .. } => Some(drum_device_name(first)),
+    }
+}
+
+fn drum_device_name(device: &Device) -> String {
+    device.name.rsplit(" · ").next().unwrap_or(&device.name).to_string()
 }
 
 /// Where the part of the content a clip plays ends, in content beats: its loop's end when it

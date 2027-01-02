@@ -54,11 +54,29 @@ const PROBE_NUMBERS: [Stored; 10] = [
 /// took about 2 ms on a desktop, so this many take about a second.
 const MAX_INTERACTING_PARAMETERS: usize = 32;
 
-/// The value the mapping reads at `<name>/Manual` below `node` while it is probed, if that is the
-/// element being probed.
-fn probed(node: Node, name: &str) -> Option<Stored> {
-    let element = path(node, &[name, "Manual"])?.id();
+/// The value the mapping reads at the element at `names` below `node` while it is probed, if that
+/// is the element being probed.
+fn probed(node: Node, names: &[&str]) -> Option<Stored> {
+    let element = path(node, names)?.id();
     PROBE.with(Cell::get).into_iter().flatten().find(|(id, _)| *id == element).map(|(_, stored)| stored)
+}
+
+/// An automatable value at `names`, the path to its `Manual` element: the probed value while an
+/// envelope's points are converted, else the stored one.
+fn manual_at(node: Node, names: &[&str]) -> Option<f64> {
+    match probed(node, names) {
+        Some(Stored::Number(v)) => Some(v),
+        Some(Stored::Flag(on)) => Some(toggle(on)),
+        None => number(node, names),
+    }
+}
+
+fn manual_flag_at(node: Node, names: &[&str]) -> Option<bool> {
+    match probed(node, names) {
+        Some(Stored::Number(v)) => Some(v != 0.0),
+        Some(Stored::Flag(on)) => Some(on),
+        None => boolean(node, names),
+    }
 }
 
 /// A Suhina parameter an envelope drives: its id, and its value for each of the envelope's.
@@ -220,9 +238,11 @@ pub(crate) fn builtin(
         "Reverb" => Some(("reverb", "Reverb", reverb(node, warn))),
         "Delay" => Some(("delay", "Delay", delay(node, warn))),
         "Saturator" => Some(("saturator", "Saturator", saturator(node, warn))),
+        "DrumBuss" => Some(("drum-enhancer", "Drum Enhancer", drum_enhancer(node, warn))),
         "Eq8" => Some(("eq", "EQ", eq(node, warn))),
         "FilterEQ3" => Some(("dj-eq", "DJ EQ", eq3(node, warn))),
         "MultibandDynamics" => Some(("multiband", "Multiband", multiband(node, warn))),
+        "GlueCompressor" => Some(("bus-compressor", "Bus Compressor", bus_compressor(node, warn))),
         "MidiPitcher" => Some(("pitch", "Pitch", pitch(node, warn))),
         _ => None,
     }
@@ -230,19 +250,11 @@ pub(crate) fn builtin(
 
 /// An automatable value: `<name>/Manual@Value`.
 fn manual(node: Node, name: &str) -> Option<f64> {
-    match probed(node, name) {
-        Some(Stored::Number(v)) => Some(v),
-        Some(Stored::Flag(on)) => Some(toggle(on)),
-        None => number(node, &[name, "Manual"]),
-    }
+    manual_at(node, &[name, "Manual"])
 }
 
 fn manual_flag(node: Node, name: &str) -> Option<bool> {
-    match probed(node, name) {
-        Some(Stored::Number(v)) => Some(v != 0.0),
-        Some(Stored::Flag(on)) => Some(on),
-        None => boolean(node, &[name, "Manual"]),
-    }
+    manual_flag_at(node, &[name, "Manual"])
 }
 
 /// A plain (not automatable) flag: `<name>@Value`.
@@ -300,6 +312,8 @@ impl Params {
 /// Lowest level of the reverb's Reflect and Diffuse in dB: Live stores them as linear gains from
 /// 0.03 up.
 const REVERB_MIN_LEVEL_DB: f64 = -30.4576;
+/// Glue Compressor side-chain Gain at its bottom: silence (`-inf` dB), stored as this linear gain.
+const SIDECHAIN_SILENCE_DB: f64 = -70.0;
 
 /// Live's Reverb as Suhina's `reverb` (`docs/spec/reverb.md` › Import).
 fn reverb(node: Node, warn: &mut dyn FnMut(String)) -> Vec<DeviceParam> {
@@ -405,6 +419,33 @@ fn saturator(node: Node, warn: &mut dyn FnMut(String)) -> Vec<DeviceParam> {
     p.set("shaperDamp", manual(node, "WsDamp"));
     p.set("shaperPeriod", manual(node, "WsPeriod"));
     p.set("dcFilter", flag("PreDcFilter"));
+    p.0
+}
+
+/// A stored linear gain as decibels held in `min..=max`; zero or a negative gain is `min`.
+fn linear_gain_db(gain: f64, min: f64, max: f64) -> f64 {
+    if gain.is_finite() && gain > 0.0 { (20.0 * gain.log10()).clamp(min, max) } else { min }
+}
+
+/// The observed drum bus processor (`DrumBuss`) as Suhina's `drum-enhancer`
+/// (`docs/spec/drum-enhancer.md` › Import). Every value is stored in our unit; the linear gains
+/// (trim and output) are stored as linear factors and become decibels.
+fn drum_enhancer(node: Node, warn: &mut dyn FnMut(String)) -> Vec<DeviceParam> {
+    let mut p = Params::default();
+    let flag = |name| manual_flag(node, name).map(toggle);
+    p.set("trim", manual(node, "InputTrim").map(|g| linear_gain_db(g, -70.0, 0.0)));
+    p.set("comp", flag("EnableCompression"));
+    p.set("driveType", step(node, "DriveType", 3, "Drum Enhancer drive type", warn));
+    p.set("drive", manual(node, "DriveAmount"));
+    p.set("crunch", manual(node, "CrunchAmount"));
+    p.set("damp", manual(node, "DampingFrequency"));
+    p.set("transients", manual(node, "TransientShaping"));
+    p.set("boom", manual(node, "BoomAmount"));
+    p.set("boomFrequency", manual(node, "BoomFrequency"));
+    p.set("boomDecay", manual(node, "BoomDecay"));
+    p.set("boomAudition", flag("BoomAudition"));
+    p.set("mix", manual(node, "DryWet"));
+    p.set("output", manual(node, "OutputGain").map(|g| linear_gain_db(g, -40.0, 3.0)));
     p.0
 }
 
@@ -575,6 +616,53 @@ fn multiband(node: Node, warn: &mut dyn FnMut(String)) -> Vec<DeviceParam> {
     if boolean(node, &["SideChain", "OnOff", "Manual"]) == Some(true) {
         warn("Multiband Dynamics: the side-chain is not imported; the device listens to its own input".to_owned());
     }
+    p.0
+}
+
+/// Live's Glue Compressor (`GlueCompressor`) as Suhina's `bus-compressor`
+/// (`docs/spec/device-import.md`, `docs/spec/bus-compressor.md` › Import). Stored dB values stay
+/// dB; the side-chain Gain is stored as a linear volume (1 = 0 dB) and becomes decibels, silence
+/// at the bottom; the EQ type is an index 0..5 in the same order as ours.
+fn bus_compressor(node: Node, warn: &mut dyn FnMut(String)) -> Vec<DeviceParam> {
+    let mut p = Params::default();
+    p.set("threshold", manual(node, "Threshold"));
+    p.set("range", manual(node, "Range"));
+    p.set("makeup", manual(node, "Makeup"));
+    p.set("attack", step(node, "Attack", 7, "Glue Compressor attack", warn));
+    p.set("ratio", step(node, "Ratio", 3, "Glue Compressor ratio", warn));
+    p.set("release", step(node, "Release", 7, "Glue Compressor release", warn));
+    p.set("mix", manual(node, "DryWet"));
+    p.set("softClip", manual_flag(node, "PeakClipIn").map(toggle));
+    p.set("oversample", plain_flag(node, "Oversample").map(toggle));
+    p.set("sidechainListen", plain_flag(node, "SideChainListen").map(toggle));
+    let volume = ["SideChain", "RoutedInput", "Volume", "Manual"];
+    let gain = manual_at(node, &volume).map(|gain| linear_gain_db(gain, SIDECHAIN_SILENCE_DB, 24.0));
+    p.set("sidechainGain", gain);
+    p.set("sidechainMix", manual_at(node, &["SideChain", "DryWet", "Manual"]));
+    let sidechain_on = boolean(node, &["SideChain", "OnOff", "Manual"]) == Some(true);
+    let routed = path(node, &["SideChain", "RoutedInput", "Routable", "Target"])
+        .and_then(|target| target.attribute("Value"))
+        .is_some_and(|target| target != "AudioIn/None");
+    if sidechain_on || routed {
+        warn(
+            "Glue Compressor: the external side-chain routing is not imported; the device listens to its own input"
+                .to_owned(),
+        );
+    }
+    p.set("sidechainEQ", manual_flag_at(node, &["SideChainEq", "On", "Manual"]).map(toggle));
+    let mode = manual_at(node, &["SideChainEq", "Mode", "Manual"]).and_then(|stored| {
+        let index = stored.round();
+        if (0.0..6.0).contains(&index) {
+            Some(index)
+        } else {
+            warn(format!("Glue Compressor S/C EQ type {stored} is not understood; using the default"));
+            None
+        }
+    });
+    p.set("sidechainEQType", mode);
+    p.set("sidechainEQFrequency", manual_at(node, &["SideChainEq", "Freq", "Manual"]));
+    p.set("sidechainEQQ", manual_at(node, &["SideChainEq", "Q", "Manual"]));
+    p.set("sidechainEQGain", manual_at(node, &["SideChainEq", "Gain", "Manual"]));
     p.0
 }
 

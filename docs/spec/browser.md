@@ -3,7 +3,7 @@ description: How the browser behaves: places, categories, search, the tree, prev
 read_when: browser, quick add, quick-add palette, Ctrl+P, add by name, library, samples, drag from the browser, drop files, preview, audition, search, folders, pinned, recent, color tags, tag folders, tag ids, collapsible sections, section order, track.add, clip.addFiles, library commands, preview.play, MIDI file import, .mid, presets, .syx, .sd, new track, empty area
 type: spec
 status: draft
-last_verified: 2026-12-28
+last_verified: 2027-01-01
 covers:
   - crates/library/**
   - crates/media/src/midi.rs
@@ -321,8 +321,13 @@ A single sample dropped on a Sampler's waveform replaces that instrument's sourc
 system; the waveform takes no MIDI file and no several files at once. Dropped on the devices of
 a MIDI track that has none (the detail area showing its chain), a sample adds a Sampler that
 plays it; dropped on that track's lane, header or slot it is a clip, as on any track, and the
-empty MIDI track becomes an audio track for it (#945). A sample still being dropped when another
-project becomes active is cancelled.
+empty MIDI track becomes an audio track for it (#945). On a track header a file goes to that
+track at the play start marker in the Arrangement or to its first empty slot in the Launcher.
+A device dropped on a header still goes to the chain.
+
+Switching projects cancels a pending sample drop. If Suhina is still reading samples when
+another drop needs the decoder, it keeps the first drop and asks for the second one again.
+A completed drop is collected before the window handles the next one.
 
 **Several files** (and a MIDI file's several clips) go onto **one track**, one after another:
 in the Arrangement each starts where the one before ends; in the Launcher they go down the
@@ -348,9 +353,12 @@ sends the window no pointer moves during such a drag, the pointer is read from t
 | A Launcher slot (empty or not) | Clips into that slot and the ones below it; a clip already there is replaced. Scenes are added at the bottom when there are more clips than slots. |
 | The empty area | New tracks, see below. |
 
-**A track takes the files it can play:** samples go to an audio track, MIDI files to a note
-track. Files the dropped-on track cannot take go onto a new track of their kind inserted after
-it (one track for all of them, or one each with Ctrl).
+**A track takes the files it can play.** Samples go to an audio track and MIDI files to a
+note track. An empty track takes the first file's kind. On the header, lane or slot of a track
+already holding clips, a file of the other kind refuses the whole drop (#945). Both the browser
+and the file manager show a refusal instead of an outline, leave the project unchanged and
+give the same explanation on release. A Stems file creates its own group, so it can land
+after an occupied track of either kind. Adding with Enter follows the placement below.
 
 **The empty area** is the space right of the last track in the Launcher (above the scenes, or
 in the scene row dropped on) and the space under the last lane in the Arrangement (at the
@@ -409,10 +417,19 @@ results (`clip.addFiles`, one undo step; files that cannot be read are `skipped`
 hover the window, the target under the pointer is outlined and the label says what a drop does.
 
 Where the pointer is during the drag depends on the system: some report no pointer position
-while files are dragged over a window. Then nothing is outlined, and a drop goes where the
-pointer was when it was dropped; when that is not known either, the files go where Enter puts
-them (*Adding without dragging*). A drop outside the views (on the browser, the bars) says in
-the status bar where files can go. Without an open project nothing is added.
+while files are dragged over a window. On Windows the pointer is read from the screen both
+while the files hover and on the frame they are dropped, so the outline and the drop agree.
+A reported release position takes precedence. Without a screen position, only pointer events
+from this drag count. With no position there is no outline or beat marker. The status bar shows
+where Enter would put the files (*Adding without dragging*), and the drop uses that destination.
+A pointer move that comes only with the drop, as when the pointer reenters an X11 window,
+does not override that hint. An explicit release or a screen position still takes precedence.
+The hint accounts for new tracks after an occupied track of another kind. With a group
+selected, ordinary files go at the end of the regular tracks, outside the group. A Stems file
+creates a group inside the selected group or after the selected regular track. A return cannot
+take clips and the hint says so.
+A drop outside the views (on the browser, the bars) says in the status bar where files can go. Without
+an open project nothing is added.
 
 Folders, projects (`.suhina`, `.als`) and themes (`.json`, `.zip`) dropped on the window are
 not a drag into the project: a folder joins the browser (*Sidebar*), a project opens and a theme
@@ -430,7 +447,7 @@ a new one.
 
 | Dropped on | Result |
 |---|---|
-| A track (its header, an Arrangement lane, a Launcher slot, the detail area showing its chain) | The device is added to that track's chain: an instrument first, an effect last. An instrument on an audio track is refused with a message. A track plays one instrument: an instrument added to a track that has one takes its place (effects after it stay), as one undo step. |
+| A track (its header, an Arrangement lane, a Launcher slot, the detail area showing its chain) | Drop effects on the first half of a device panel or mixer row to insert before it, or the second half to insert after it. A line marks the insertion point for effects and their presets, including installed plug-ins. For an instrument on a MIDI track it marks the fixed slot after the MIDI effects. Moving an existing device also shows the destination in both horizontal and stacked chains. On the track header or away from the list an effect goes last. MIDI effects still precede the instrument and audio effects follow it. An instrument on an audio track is refused with a message. A track plays one instrument: an instrument added to a track that has one takes its place (effects after it stay), as one undo step. |
 | The empty area | A new track with the device: a note track for an instrument, an audio track for an effect, named after the device. |
 
 A **preset** is its device with the preset's values: a DX7 voice is the FM synth playing that
@@ -439,7 +456,11 @@ voice (a bank adds its first voice; a voice row inside the bank adds that voice)
 device twice: a built-in device with presets opens on them with its chevron, and *Stock presets* in
 All and Presets holds a heading per device (search finds them by name and tag). The device's own
 row, dragged or double-clicked, adds it at its defaults, and a preset's row adds it with that
-preset. Several devices dropped together are added in the order they were selected.
+preset. A device added from a preset takes the preset's name as its device name, which its header
+and menus show, and hovering its title says "Preset of <device>" (a plug-in preset file's name is
+its file name without the extension); a device added at its own row keeps the device's own name
+and has no preset hover text. Several devices dropped together are added in the order they were
+selected.
 
 ### Copying samples out
 
@@ -698,7 +719,8 @@ shape — tags without ids, `tagged` by tag names — is read in with the ids ha
 name references mapped onto them, and the next save rewrites it in the new shape; parts the
 shape refuses (an unknown group, a tag without a name, a color that is not `#RRGGBB`, a
 reference to a tag the folder does not hold) are skipped with a warning; lists longer than
-their limits are cut. The file index is kept beside it (ADR 0012). Panel width, side,
+their limits are cut. The file index is kept beside it (ADR 0012), and both move
+with the settings folder (`docs/spec/ui-settings.md`). Panel width, side,
 whether it is shown, auto-play, preview volume, how several files are dropped and the warp mode
 are in `settings.txt`.
 
@@ -787,4 +809,3 @@ the user chooses the browser's folders ([`mcp.md`](../mcp.md)). `library.copyTo`
 - Presets of plug-ins (CLAP preset discovery, VST3 presets).
 - Previewing in time with the project, and hot-swapping a device or sample by double-click.
 - Key detection by analysis.
-

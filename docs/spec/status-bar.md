@@ -30,8 +30,9 @@ than 920 px the two pictures are left out, so the messages keep their room.
   picture right after the name.
 - The picture is the track's device chain as the detail area draws it, made small: every panel with
   its knobs, curves and displays in the theme's own look, the whole chain in the picture however
-  long it is. It is there with the detail area closed too. It is drawn again when the project, the
-  track or the theme changes, once the button of a drag is let go, and at most four times a second;
+  long it is. A plug-in has the sliders of its panel in it, not its own window's look. It is there with
+  the detail area closed too. It is drawn again when the project, the track or the theme changes or a
+  plug-in starts, stops or lists its parameters, once the button of a drag is let go, and at most four times a second;
   meters and other displays of what plays stand still in it.
 - The pointer over a device lights and names it. A click on it shows the devices, picks that one and
   brings it into view. A right-click lists every device by name.

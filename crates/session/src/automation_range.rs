@@ -350,6 +350,7 @@ pub(crate) fn paste(session: &mut Session, params: &Value) -> Result<Value, Comm
 
 fn paste_one(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let target = target(session, params)?;
+    target.ensure_can_write()?;
     let start = Args::new(params).f64("start")?;
     if !(0.0..=MAX_START_BEAT).contains(&start) {
         return Err(format!("start must be from 0 to {MAX_START_BEAT}").into());
@@ -393,6 +394,7 @@ pub(crate) fn duplicate(session: &mut Session, params: &Value) -> Result<Value, 
 
 fn duplicate_one(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let target = target(session, params)?;
+    target.ensure_can_write()?;
     let (start, end) = range(params)?;
     let length = end - start;
     if end + length > MAX_START_BEAT {
@@ -440,6 +442,9 @@ pub(crate) fn under(session: &Session, track: TrackId, start: f64, end: f64) -> 
         .filter(|(_, lane)| lane.points.iter().any(|p| p.beat >= start - SAME && p.beat < end - SAME))
         .filter_map(|(device, lane)| {
             let target = target(session, &lane_params(track, device, &lane.param)).ok()?;
+            // A lane that cannot be automated is not carried with clips or ranges: moving one
+            // would clear its points and could not lay them again.
+            target.ensure_can_write().ok()?;
             let cut = slice(&lane.points, start, end, target.stepped(), &Lane { target: &target, session });
             let points = cut.into_iter().map(|p| AutomationPoint { beat: p.beat - start, ..p }).collect();
             Some(Under { device, param: lane.param.clone(), points })
@@ -458,6 +463,9 @@ pub(crate) fn clear_under(
 ) -> Result<(), CommandError> {
     for lane in lanes {
         let Ok(target) = target(session, &lane_params(track, lane.device, &lane.param)) else { continue };
+        if target.ensure_can_write().is_err() {
+            continue;
+        }
         let points = points_of(session, &target)?;
         let cleared = replace(&points, start, end, Vec::new(), target.stepped(), &Lane { target: &target, session });
         put(session, &target, cleared)?;
@@ -481,6 +489,9 @@ pub(crate) fn lay_under(
             continue;
         }
         let Ok(target) = target(session, &lane_params(track, lane.device, &lane.param)) else { continue };
+        if target.ensure_can_write().is_err() {
+            continue;
+        }
         let inner: Vec<AutomationPoint> =
             lane.points.iter().map(|p| AutomationPoint { beat: at + p.beat, ..*p }).collect();
         let points = points_of(session, &target)?;
@@ -518,6 +529,7 @@ fn curve_through(t: f64, share: f64) -> Option<f64> {
 /// ([`crate::automation_fit`]); so a sine stays a sine.
 pub(crate) fn simplify(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let target = target(session, params)?;
+    target.ensure_can_write()?;
     let (start, end) = range(params)?;
     let tolerance = share(params, "tolerance")?.unwrap_or(0.02);
     let points = points_of(session, &target)?;
@@ -561,6 +573,7 @@ fn turns(a: (f64, f64), p: (f64, f64), b: (f64, f64), span: f64) -> bool {
 /// are smooth already and are left as they are.
 pub(crate) fn smooth(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let target = target(session, params)?;
+    target.ensure_can_write()?;
     let (start, end) = range(params)?;
     let amount = share(params, "amount")?.ok_or("amount must be a number from 0 to 1")?;
     let mut list = points_of(session, &target)?;
@@ -637,6 +650,7 @@ pub(crate) fn smooth(session: &mut Session, params: &Value) -> Result<Value, Com
 /// lane, kept inside the travel.
 pub(crate) fn scale_range(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let target = target(session, params)?;
+    target.ensure_can_write()?;
     let factor = Args::new(params).f64("factor")?;
     if !(0.0..=4.0).contains(&factor) {
         return Err(format!("factor must be from 0 to 4, got {factor}").into());
@@ -853,6 +867,7 @@ pub(crate) fn shape_new_segment(
 /// `cycles` says.
 pub(crate) fn insert_shape(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let target = target(session, params)?;
+    target.ensure_can_write()?;
     let name = Args::new(params).raw_str("shape").ok_or("shape must be a shape's name")?;
     if shape_points(name).is_none() {
         return Err(format!("no shape {name:?}; the shapes are {}", SHAPES.join(", ")).into());

@@ -179,7 +179,7 @@ const WINDOW_ACTIONS: [(&str, &str, &str); 113] = [
     ("track.addMidi", "Add a MIDI track", "Tracks"),
     ("track.addFaust", "Add a Faust device to the selected track", "Tracks"),
     ("clip.insertMidi", "Insert an empty MIDI clip over the time selection", "Edit"),
-    ("view.automation", "Show or hide every track's automation lanes", "View"),
+    ("view.automation", "Show or hide every track's and Main's automation lanes", "View"),
     ("view.gainEnvelope", "Edit the selected audio clip's gain envelope, or stop", "View"),
     ("selection.launch", "Launch the selected clip slot", "Launcher"),
     ("selection.up", "Turn the selected track up 1 dB, or select the clip slot above", "Tracks"),

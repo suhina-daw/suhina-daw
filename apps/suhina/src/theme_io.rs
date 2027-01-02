@@ -197,9 +197,9 @@ fn execute(files: &mut ThemeFiles, actions: Vec<FileAction>) -> Reply {
         let result = match action {
             FileAction::Save { id, theme } => files.write(&id, &theme).map(|()| None),
             FileAction::Rename { from, to } => files.rename(&from, &to).map(|()| None),
-            FileAction::Reload => {
+            FileAction::Reload { quiet } => {
                 reply.replace = true;
-                reload = true;
+                reload = !quiet;
                 Ok(None)
             }
             FileAction::OpenFolder => files.open_folder().map(|()| None),
