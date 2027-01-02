@@ -25,13 +25,19 @@ const MAX_POINTS: usize = 16;
 /// order.
 struct Queue {
     id: Cell<ParamID>,
+    from_engine: Cell<bool>,
     points: [Cell<(int32, ParamValue)>; MAX_POINTS],
     count: Cell<usize>,
 }
 
 impl Queue {
     fn new() -> Self {
-        Self { id: Cell::new(0), points: std::array::from_fn(|_| Cell::new((0, 0.0))), count: Cell::new(0) }
+        Self {
+            id: Cell::new(0),
+            from_engine: Cell::new(false),
+            points: std::array::from_fn(|_| Cell::new((0, 0.0))),
+            count: Cell::new(0),
+        }
     }
 
     /// Starts the queue over for parameter `id`.
@@ -149,7 +155,7 @@ impl BlockChanges {
     /// allocation, and it never waits for a lock.
     pub(crate) fn take(&mut self, extra: impl Iterator<Item = (ParamID, int32, ParamValue)>) -> *mut IParameterChanges {
         let mut count = 0;
-        let mut add = |id: ParamID, offset: int32, value: ParamValue| {
+        let mut add = |id: ParamID, offset: int32, value: ParamValue, from_engine: bool| {
             let queues = &self.changes.queues;
             let found = queues.iter().take(count).position(|q| q.id.get() == id);
             let slot = found.or_else(|| {
@@ -162,22 +168,24 @@ impl BlockChanges {
                 if found.is_none() {
                     queue.reset(id);
                 }
+                queue.from_engine.set(from_engine);
                 queue.push(offset, value);
             }
         };
         let applied = &self.applied;
         self.pending.take(MAX_CHANGES, |id, value, source| {
-            add(id, 0, value);
+            add(id, 0, value, false);
             // Echoing a host set as an editor edit can overwrite a newer set on restart.
             if source == ParamSource::Editor {
                 applied.note(id, value);
             }
         });
         for (id, offset, value) in extra {
-            add(id, offset, value);
+            add(id, offset, value, true);
         }
-        // The last value each parameter took in this block, for the controller to show.
-        for queue in self.changes.queues.iter().take(count) {
+        // Queued values already reach the controller through set_param or the editor
+        // report. Replaying a second copy here could undo a later set.
+        for queue in self.changes.queues.iter().take(count).filter(|q| q.from_engine.get()) {
             let id = queue.id.get();
             let last = (0..queue.count.get()).next_back().and_then(|i| queue.points.get(i)).map(|p| p.get().1);
             if let Some(value) = last {
@@ -208,15 +216,15 @@ mod tests {
     #[test]
     fn only_editor_changes_go_back_to_the_session() {
         let pending = ParamQueue::default();
-        pending.push(0, 1.0);
+        pending.replace(0, 1.0, ParamSource::Host);
         pending.replace(1, 0.5, ParamSource::Editor);
         pending.extend([(2, 0.75), (0, 0.25)]);
         let applied = Notes::new(ParamNotes::new());
         let engine = Notes::new(ParamNotes::new());
         let mut changes = BlockChanges::new(pending, applied.clone(), engine.clone());
-        changes.take(std::iter::empty());
+        changes.take([(3, 5, 0.625)].into_iter());
         assert_eq!(applied.take(&mut ParamNotes::fresh_reads()), [(1, 0.5)]);
-        assert_eq!(engine.take(&mut ParamNotes::fresh_reads()), [(0, 0.25), (1, 0.5), (2, 0.75)]);
+        assert_eq!(engine.take(&mut ParamNotes::fresh_reads()), [(3, 0.625)]);
     }
 
     #[test]

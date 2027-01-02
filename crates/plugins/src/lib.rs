@@ -562,6 +562,9 @@ impl EditWatch {
     /// the plug-in's own range: each once, the latest per id.
     pub fn take_param_edits(&self) -> Vec<(u32, f64)> {
         let mut taken = Vec::new();
+        // Finish recording an edit we take before a concurrent set can replace the
+        // restart value. Neither lock is held while waiting for the host.
+        let mut since = lock(&self.since);
         lock(&self.inbox).retain(|(i, id, value)| {
             if *i != self.instance {
                 return true;
@@ -573,7 +576,6 @@ impl EditWatch {
         // since the state was last read: a restart sets it again, the latest of a parameter
         // winning (ADR 0006, decision 3). Kept only until the state is read again, which
         // holds it.
-        let mut since = lock(&self.since);
         for (id, value) in &taken {
             since.retain(|(other, _)| *other != *id);
             if since.len() < protocol::MAX_PARAMS {
@@ -2274,6 +2276,11 @@ fn read_lines_into(stream: Stream, edits: Option<EditInbox>) -> Receiver<Message
                             take_in_edit(edits, *instance, *id, *value);
                             wake();
                             continue;
+                        }
+                        // A successful set supersedes earlier edits of this control. Do this
+                        // in wire order, before a later edit can arrive behind the reply.
+                        if let (Message::Param { instance, param }, Some(edits)) = (&message, &edits) {
+                            lock(edits).retain(|(i, id, _)| i != instance || *id != param.id);
                         }
                         if sender.send(message).is_err() {
                             return;

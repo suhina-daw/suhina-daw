@@ -1512,7 +1512,9 @@ impl Vst3Plugin {
         let value = value.clamp(0.0, 1.0);
         // SAFETY: a live controller, for a parameter it listed.
         let _ = unsafe { controller.setParamNormalized(id, value) };
-        self.pending.push(id, value);
+        self.pending.replace_with(id, value, ParamSource::Host, || {
+            self.applied.discard(&mut self.reads.0, id);
+        });
         Ok(self.param(controller, &info))
     }
 

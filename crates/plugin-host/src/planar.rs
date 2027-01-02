@@ -132,16 +132,18 @@ struct PendingParam {
 pub(crate) struct ParamQueue(Arc<Mutex<Vec<PendingParam>>>);
 
 impl ParamQueue {
-    /// Adds a value set by the host for the next block. Main thread only: it waits for the lock.
-    pub(crate) fn push(&self, id: u32, value: f64) {
-        self.extend([(id, value)]);
-    }
-
     /// Sets the value `id` gets with the next block, in place of any still waiting for it.
     pub(crate) fn replace(&self, id: u32, value: f64, source: ParamSource) {
+        self.replace_with(id, value, source, || {});
+    }
+
+    /// Main thread only. Retire a superseded report while the audio thread cannot take
+    /// another edit from this queue. A later edit can then be reported as usual.
+    pub(crate) fn replace_with(&self, id: u32, value: f64, source: ParamSource, retire: impl FnOnce()) {
         let mut queue = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         queue.retain(|param| param.id != id);
         queue.push(PendingParam { id, value, source });
+        retire();
     }
 
     /// Adds several values set by the host for the next block, in order. Main thread only.
@@ -224,9 +226,7 @@ mod tests {
     #[test]
     fn values_come_out_in_order_and_past_the_limit_wait_for_the_next_block() {
         let queue = ParamQueue::default();
-        queue.push(3, 0.3);
-        queue.extend([(1, 0.1), (2, 0.2)]);
-        queue.push(3, 0.4);
+        queue.extend([(3, 0.3), (1, 0.1), (2, 0.2), (3, 0.4)]);
         assert!(!queue.is_empty());
         let mut taken = Vec::new();
         queue.clone().take(3, |id, value, _| taken.push((id, value)));
@@ -242,8 +242,7 @@ mod tests {
     #[test]
     fn replacing_drops_the_value_still_waiting_for_that_parameter() {
         let queue = ParamQueue::default();
-        queue.push(1, 0.1);
-        queue.push(2, 0.2);
+        queue.extend([(1, 0.1), (2, 0.2)]);
         queue.replace(1, 0.9, ParamSource::Editor);
         let mut taken = Vec::new();
         queue.take(8, |id, value, _| taken.push((id, value)));
@@ -253,7 +252,7 @@ mod tests {
     #[test]
     fn a_take_while_the_main_thread_holds_the_lock_takes_nothing() {
         let queue = ParamQueue::default();
-        queue.push(1, 0.5);
+        queue.extend([(1, 0.5)]);
         let held = queue.0.lock().unwrap();
         let mut taken = 0;
         queue.take(8, |_, _, _| taken += 1);
