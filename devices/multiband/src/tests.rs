@@ -289,6 +289,126 @@ fn the_readouts_show_the_compressing_band_and_rest_after_a_reset() {
 }
 
 #[test]
+fn every_stock_preset_renders_audibly_and_within_full_scale() {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets/multiband");
+    let mut names: Vec<String> = Vec::new();
+    for file in std::fs::read_dir(&folder).unwrap().flatten() {
+        let file_name = file.file_name().to_string_lossy().into_owned();
+        assert!(file_name.ends_with(".multiband.preset.suhina"), "{file_name}");
+        let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file.path()).unwrap()).unwrap();
+        assert_eq!(doc["device"], "multiband", "{file_name}");
+        let name = doc["name"].as_str().unwrap_or_else(|| panic!("{file_name} has a name")).to_string();
+        let values = doc["params"].as_object().unwrap_or_else(|| panic!("{name} has params"));
+        assert_eq!(values.len(), INFO.params.len(), "{name}: every parameter, and no other");
+        let mut d = Multiband::new();
+        for param in INFO.params.iter() {
+            let value = values
+                .get(&*param.id)
+                .and_then(|v| v.as_f64())
+                .unwrap_or_else(|| panic!("{name}: {} is missing or not a number", param.id));
+            let index = INFO.param_index(&param.id).unwrap_or_else(|| panic!("{name}: unknown {}", param.id));
+            d.set_param(index, value);
+        }
+        d.reset();
+        let mut signal = suhina_device_api::conformance::test_signal(24_000);
+        d.process(&ProcessContext::default(), &mut signal);
+        assert!(signal.iter().all(|v| v.is_finite()), "{name}: a non-finite sample");
+        let peak = signal.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+        let rms = (signal.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>() / signal.len() as f64).sqrt();
+        assert!(rms > 0.01, "{name}: silent or nearly (RMS {rms:.4})");
+        assert!(peak < 1.0, "{name}: peak {peak:.2} is over full scale");
+        names.push(name);
+    }
+    names.sort();
+    assert_eq!(names.len(), 10, "ten stock presets");
+    assert!(names.iter().any(|name| name == "OTT"));
+}
+
+fn stock_device(name: &str) -> Multiband {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../presets/multiband")
+        .join(format!("{name}.multiband.preset.suhina"));
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+            .unwrap();
+    let values = doc["params"].as_object().unwrap_or_else(|| panic!("{name} has params"));
+    assert_eq!(values.len(), INFO.params.len(), "{name}: every parameter, and no other");
+    let mut d = Multiband::new();
+    for param in INFO.params.iter() {
+        let value = values
+            .get(&*param.id)
+            .and_then(|v| v.as_f64())
+            .unwrap_or_else(|| panic!("{name}: {} is missing or not a number", param.id));
+        let index = INFO.param_index(&param.id).unwrap_or_else(|| panic!("{name}: unknown {}", param.id));
+        d.set_param(index, value);
+    }
+    d.reset();
+    d
+}
+
+/// A synthetic drum hit peaking at 0.99: decaying low body, mids and noise, starting at full level.
+fn drum_hit(frames: usize) -> Vec<f32> {
+    let mut seed = 0x2545_f491_u32;
+    let mut out = Vec::with_capacity(frames * 2);
+    for n in 0..frames {
+        let t = n as f64 / SR;
+        let decay = (-t / 0.12).exp();
+        let body = 0.8 * (std::f64::consts::TAU * 70.0 * t).sin()
+            + 0.45 * (std::f64::consts::TAU * 220.0 * t).sin()
+            + 0.25 * (std::f64::consts::TAU * 900.0 * t).sin();
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let noise = f64::from((seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0);
+        let v = ((0.5 * body + 0.7 * noise) * decay) as f32;
+        out.extend([v, v]);
+    }
+    let peak = out.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+    let gain = 0.99 / peak;
+    for v in &mut out {
+        *v *= gain;
+    }
+    out
+}
+
+fn window_rms_db(signal: &[f32], from: usize, to: usize) -> f64 {
+    let frames = &signal.as_chunks::<2>().0[from..to];
+    let power = frames.iter().map(|[l, _]| f64::from(*l).powi(2)).sum::<f64>() / frames.len() as f64;
+    10.0 * power.max(1e-30).log10()
+}
+
+#[test]
+fn drum_punch_keeps_the_hit_start_and_peak_catch_turns_it_down() {
+    let hit = drum_hit((0.25 * SR) as usize);
+    let start = (0.002 * SR) as usize;
+    let body_from = (0.020 * SR) as usize;
+    let body_to = (0.060 * SR) as usize;
+    let gain = |name: &str, from: usize, to: usize| {
+        let render = |amount: f64| {
+            let mut d = stock_device(name);
+            d.set_param(param::AMOUNT, amount);
+            d.reset();
+            let mut out = hit.clone();
+            d.process(&ProcessContext::default(), &mut out);
+            window_rms_db(&out, from, to)
+        };
+        render(1.0) - render(0.0)
+    };
+
+    let drum_start = gain("Drum Punch", 0, start);
+    let drum_body = gain("Drum Punch", body_from, body_to);
+    assert!(
+        drum_start > drum_body + 0.5,
+        "Drum Punch start {drum_start:.2} dB, body {drum_body:.2} dB: the hit's start should stand above its body"
+    );
+
+    let peak_start = gain("Peak Catch", 0, start);
+    let peak_body = gain("Peak Catch", body_from, body_to);
+    assert!(
+        peak_start < peak_body - 0.5,
+        "Peak Catch start {peak_start:.2} dB, body {peak_body:.2} dB: peak control should turn the start down more"
+    );
+}
+
+#[test]
 fn band_peaks_show_their_own_band_and_the_meters_fall_to_the_floor_in_seconds() {
     let mut d = device(&[]);
     let mut signal = sine(1_000.0, -6.0, 24_000);

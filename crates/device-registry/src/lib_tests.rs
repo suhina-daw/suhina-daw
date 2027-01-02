@@ -99,6 +99,32 @@ fn every_stock_preset_reads_and_gives_every_parameter_of_its_device() {
 }
 
 #[test]
+fn the_multiband_ott_stock_preset_matches_the_panels_quick_preset() {
+    let panel = panel("multiband").unwrap();
+    let quick = panel
+        .ui
+        .as_ref()
+        .unwrap()
+        .presets
+        .iter()
+        .find(|preset| preset.name == "OTT")
+        .expect("the panel has the OTT quick preset");
+    let stock = stock_preset("multiband/ott").unwrap();
+    for (id, value) in &quick.values {
+        let (_, preset_value) = stock
+            .preset
+            .params
+            .iter()
+            .find(|(param, _)| *param == id)
+            .unwrap_or_else(|| panic!("the OTT stock preset lacks {id}"));
+        assert_eq!(preset_value, value, "{id}");
+    }
+    let leftover: Vec<&str> =
+        stock.preset.params.iter().map(|(id, _)| *id).filter(|id| !quick.values.contains_key(*id)).collect();
+    assert_eq!(leftover, ["band", "meterRange"], "the quick preset leaves out what changes no sound");
+}
+
+#[test]
 fn every_preset_file_in_the_folder_is_built_in() {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets");
     let mut files = 0;

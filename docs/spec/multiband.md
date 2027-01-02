@@ -6,6 +6,7 @@ status: current
 last_verified: 2026-12-17
 covers:
   - devices/multiband/**
+  - presets/multiband/**
   - scripts/multiband_panel.py
   - crates/als/src/devices.rs
 ---
@@ -179,6 +180,34 @@ What `Device::readouts` holds, from the block's last frame:
 | 8 – 31 | the input spectrum: 24 bands spaced evenly in log frequency from 20 Hz to 20 kHz, each a band-pass with an RMS follower that rises in 10 ms and falls in 300 ms (`suhina_dsp::Analyser`), dB |
 | 32, 33, 34 | the low, mid and high band's peak after its gain stages, dBFS, falling like the output's |
 
+## Stock presets
+
+Ten starting points ship in `presets/multiband/` (CC0, [ADR 0014](../decisions/0014-stock-presets.md)),
+built into the app as stock presets (`device.add {stock}`) and listed under the browser's *Stock
+presets*:
+
+- **OTT**: the panel's OTT quick preset values, heavy upward and downward compression on all three
+  bands.
+- **Gentle Glue**: gentle downward compression on all three bands for a mix bus, with slow times
+  and light makeup.
+- **Drum Punch**: downward compression with slow attacks that let the start of a hit through,
+  low lift and a soft upward stage on a drum bus.
+- **Bass Anchor**: firm low-band compression and upward lift with gentler mid and high control.
+- **Voice Forward**: mid-band compression and upward lift for quiet detail, with low taming and
+  fast high-band control.
+- **Sibilance Guard**: fast downward compression on the high band only; the low and mid bands
+  pass untouched.
+- **Upward Lift**: upward compression on every band, with the above stages off, to raise quiet
+  detail and tails.
+- **Tight Tails**: downward expansion under the threshold on every band, with fast attack and
+  short release, to shorten room and noise.
+- **Peak Catch**: fast peak control above the threshold on every band, with the below stages off.
+- **Broadcast Leveler**: moderate upward and downward compression on every band for steady
+  leveling.
+
+Each preset names every parameter within its range, and the OTT stock preset holds the same
+values as the panel's OTT quick preset.
+
 ## Import
 
 The observed device is stored as `MultibandDynamics`; every value is a `Manual` value in a
@@ -255,5 +284,11 @@ the below stage's at 0.5 and 4 against the formulas; the knee; Amount 0 is a pla
 50 % halves the gain change; Time scales the attack; Peak and RMS read a sine alike; the limit
 holds at 36 dB; the follower's attack reaches 63 % in about `attack / 8`; a soloed band plays
 alone and soloing all three changes nothing; the readouts show the compressing band's level and
-cut, the output meter and the tone's spectrum band, and rest after a reset. `crates/als/src/devices_tests.rs`:
-the stored elements import with the conversions above. `crates/device-registry/src/lib_tests.rs`: the panel loads, fits the device row, reaches every parameter, switches bands by its tabs and has an expanded canvas; every layout loads (`layout_errors` is empty).
+cut, the output meter and the tone's spectrum band, and rest after a reset; every stock preset in
+`presets/multiband/` loads, names every parameter and renders audibly within full scale on the
+test signal; Drum Punch lets a hit's first 2 ms stand above its 20 to 60 ms body while Peak Catch
+turns the start down more. `crates/als/src/devices_tests.rs`: the stored elements import with the conversions
+above. `crates/device-registry/src/lib_tests.rs`: the panel loads, fits the device row, reaches
+every parameter, switches bands by its tabs and has an expanded canvas; every layout loads
+(`layout_errors` is empty); every stock preset reads and names every parameter, and the OTT stock
+preset matches the panel's OTT quick preset.
